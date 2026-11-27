@@ -59,8 +59,8 @@ really_inline static void replace_newline(char *buf)
 static void flush(char *buf, bool is_error)
 {
     FILE *out_stream = is_error
-        ? diag_error_memstream
-        : diag_warn_memstream;
+        ? diag_error_memstream ?: stdout
+        : diag_warn_memstream  ?: stdout;
 
     fputs(buf, out_stream);
     fflush(out_stream);

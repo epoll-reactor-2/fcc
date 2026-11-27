@@ -6,6 +6,7 @@
 
 #include "middle_end/ir/ddg.h"
 #include "middle_end/ir/ir_dump.h"
+#include "middle_end/ir/ssa.h"
 #include "middle_end/opt/opt.h"
 #include "utils/test_utils.h"
 
@@ -13,6 +14,10 @@ void *diag_error_memstream = NULL;
 void *diag_warn_memstream = NULL;
 
 void (*opt_fn)(struct ir_unit *);
+
+/* Some optimizations consume SSA form. Computing it also builds the
+   dominator tree and the dominance frontier. */
+bool opt_needs_ssa;
 
 char current_output_dir[128];
 
@@ -56,6 +61,9 @@ void __opt_test(const char *path, const char *filename, FILE *out_stream)
         it = it->next;
     }
 
+    if (opt_needs_ssa)
+        ir_compute_ssa(ir.fn_decls);
+
     opt_fn(&ir);
 
     it = ir.fn_decls;
@@ -84,6 +92,17 @@ int run(const char *dir)
     cfg_dir(dir, current_output_dir);
 
     return do_on_each_file(dir, opt_test);
+}
+
+int run_ssa(const char *dir)
+{
+    int rc = 0;
+
+    opt_needs_ssa = 1;
+    rc = run(dir);
+    opt_needs_ssa = 0;
+
+    return rc;
 }
 
 int main()
@@ -121,6 +140,12 @@ int main()
 #if 1
     opt_fn = ir_opt_data_flow;
     if (run("data_flow") < 0)
+        return -1;
+#endif
+
+#if 1
+    opt_fn = ir_opt_motion;
+    if (run_ssa("motion") < 0)
         return -1;
 #endif
 
