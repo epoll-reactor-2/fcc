@@ -90,15 +90,22 @@ do { \
     (vec).count++; \
 } while(0)
 
+// `pos` is latched into a local, since it is often an expression
+// depending on the vector itself (e.g. `count - 1`), which would be
+// re-evaluated after `count` has already been decremented.
 #define vector_erase(vec, pos) \
 do { \
-    if (pos < (vec).count) { \
+    size_t _vec_pos = (pos); \
+    if (_vec_pos < (vec).count) { \
         (vec).count--; \
-        for (size_t _vec_i=pos; _vec_i<(vec).count; ++_vec_i) (vec).data[_vec_i] = (vec).data[_vec_i+1]; \
+        for (size_t _vec_i=_vec_pos; _vec_i<(vec).count; ++_vec_i) (vec).data[_vec_i] = (vec).data[_vec_i+1]; \
     } \
 } while(0)
 
-#define vector_pop_back(vec) vector_erase((vec), (vec).count - 1)
+#define vector_pop_back(vec) \
+do { \
+    if ((vec).count > 0) (vec).count--; \
+} while(0)
 
 // Be sure to break loop after vector_erase() since it invalidates forward iterators
 #define vector_foreach(vec, iter) \

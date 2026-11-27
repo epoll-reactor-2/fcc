@@ -295,12 +295,31 @@ struct ir_fn_call {
     struct type      type_info;
 };
 
-struct ir_phi {
-    uint64_t         sym_idx;
+/** Symbol version which is not defined on a given control
+    flow path (e.g. an operand of a phi node coming from a
+    predecessor where the symbol was never assigned). */
+#define IR_NO_SSA_IDX ((uint64_t) -1)
+
+/** Maximum number of control flow predecessors a join point
+    can have. */
+#define IR_PHI_MAX_ARGS 16
+
+struct ir_phi_arg {
+    /** Instruction index of the control flow predecessor this
+        operand comes from. */
+    uint64_t         instr_idx;
+    /** Version of the symbol which is live at the end of that
+        predecessor, or IR_NO_SSA_IDX if the symbol is not
+        defined on this path. */
     uint64_t         ssa_idx;
-    uint64_t         op_1_idx;
-    uint64_t         op_2_idx;
-    int              args[128];
+};
+
+struct ir_phi {
+    uint64_t          sym_idx;
+    uint64_t          ssa_idx;
+    /** One operand per control flow predecessor of the join point. */
+    uint64_t          args_count;
+    struct ir_phi_arg args[IR_PHI_MAX_ARGS];
 };
 
 void ir_reset_state();
@@ -345,9 +364,9 @@ wur struct ir_node *ir_fn_decl_init(
 wur struct ir_node *ir_fn_call_init(char *name, struct ir_node *args);
 
 wur struct ir_node *ir_phi_init(
-    uint64_t sym_idx,
-    uint64_t op_1_idx,
-    uint64_t op_2_idx
+    uint64_t  sym_idx,
+    uint64_t *preds,
+    uint64_t  preds_count
 );
 
 void ir_node_cleanup(struct ir_node *ir);

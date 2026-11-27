@@ -47,7 +47,7 @@
         close(diff_fd_2); \
         fprintf(stderr, "Strings mismatch:\n"); \
         system("diff --color=always /tmp/fcc_diff_1 /tmp/fcc_diff_2"); \
-        return 0;                      \
+        exit(1);                        \
     }                                   \
 } while(0);
 
@@ -134,6 +134,22 @@ int compare_with_comment(
         get_init_comment(yyin, expected_stream, NULL);
 
         fflush(generated_stream);
+
+        /* With FCC_TEST_REGEN=<dir> the generated output is written to
+           <dir>/<test input name> instead of being compared. Used to
+           regenerate the expected output embedded as a comment in the
+           test inputs. */
+        const char *regen = getenv("FCC_TEST_REGEN");
+        if (regen) {
+            char out[1024] = {0};
+            snprintf(out, sizeof (out) - 1, "%s/%s", regen, filename);
+            FILE *f = fopen(out, "w");
+            if (f) {
+                fputs(generated, f);
+                fclose(f);
+            }
+            goto exit;
+        }
 
         ASSERT_STREQ(generated, expected);
     } else {

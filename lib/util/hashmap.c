@@ -74,8 +74,8 @@ void hashmap_put(hashmap_t *map, uint64_t key, uint64_t val)
 
     while (map->buckets[index].is_occupied) {
         if (!map->buckets[index].is_deleted && map->buckets[index].key == key) {
+            /* Update of an existing key: size is unchanged. */
             map->buckets[index].val = val;
-            map->size++;
             return;
         }
 

@@ -98,6 +98,14 @@ static void ir_dump_string(FILE *mem, struct ir_string *ir)
     fprintf(mem, "\"%s\"", ir->imm);
 }
 
+static void ir_dump_ssa_idx(FILE *mem, uint64_t sym_idx, uint64_t ssa_idx)
+{
+    if (ssa_idx == IR_NO_SSA_IDX)
+        fprintf(mem, "t%lu.undef", sym_idx);
+    else
+        fprintf(mem, "t%lu.%lu", sym_idx, ssa_idx);
+}
+
 static void ir_dump_sym(FILE *mem, struct ir_node *ir)
 {
     struct ir_sym *sym = ir->ir;
@@ -232,7 +240,16 @@ static void ir_dump_fn_call(FILE *mem, struct ir_fn_call *ir)
 
 static void ir_dump_phi(FILE *mem, struct ir_phi *ir)
 {
-    fprintf(mem, "t%lu.%lu = φ(%lu, %lu)", ir->sym_idx, ir->ssa_idx, ir->op_1_idx, ir->op_2_idx);
+    ir_dump_ssa_idx(mem, ir->sym_idx, ir->ssa_idx);
+    fprintf(mem, " = φ(");
+
+    for (uint64_t i = 0; i < ir->args_count; ++i) {
+        if (i > 0)
+            fprintf(mem, ", ");
+        ir_dump_ssa_idx(mem, ir->sym_idx, ir->args[i].ssa_idx);
+    }
+
+    fprintf(mem, ")");
 }
 
 unused static void type_dump(struct type *t)

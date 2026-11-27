@@ -37,10 +37,15 @@ struct array_decl_info {
 
 static uint64_t  scope_depth;
 static hashmap_t storage;
+/** Counter of the implicit iteration indices (`__i1`, `__i2`, ...).
+    Reset for each translation unit, otherwise the generated names
+    depend on everything lowered before. */
+static int32_t   iter_idx;
 
 static void storage_init()
 {
     scope_depth = 0;
+    iter_idx    = 0;
     hashmap_init(&storage, 100);
 }
 
@@ -354,9 +359,8 @@ static void visit_for_range(struct ast_node **ast)
 
     assertion(range, decl);
 
-    static int32_t i = 0;
     char __i[256] = {0};
-    snprintf(__i, sizeof (__i), "__i%d", ++i);
+    snprintf(__i, sizeof (__i), "__i%d", ++iter_idx);
 
     struct ast_node *iterator = make_iter_index(__i, iter->line_no, iter->col_no);
 

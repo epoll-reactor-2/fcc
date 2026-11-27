@@ -293,14 +293,23 @@ struct ir_node *ir_fn_call_init(char *name, struct ir_node *args)
 }
 
 wur struct ir_node *ir_phi_init(
-    uint64_t sym_idx,
-    uint64_t op_1_idx,
-    uint64_t op_2_idx
+    uint64_t  sym_idx,
+    uint64_t *preds,
+    uint64_t  preds_count
 ) {
     struct ir_phi *ir = weak_calloc(1, sizeof (struct ir_phi));
+
+    assert(preds_count <= IR_PHI_MAX_ARGS);
+
     ir->sym_idx = sym_idx;
-    ir->op_1_idx = op_1_idx;
-    ir->op_2_idx = op_2_idx;
+    ir->ssa_idx = IR_NO_SSA_IDX;
+    ir->args_count = preds_count;
+
+    for (uint64_t i = 0; i < preds_count; ++i) {
+        ir->args[i].instr_idx = preds[i];
+        ir->args[i].ssa_idx   = IR_NO_SSA_IDX;
+    }
+
     ++ir_instr_idx;
     return ir_node_init(IR_PHI, ir);
 }

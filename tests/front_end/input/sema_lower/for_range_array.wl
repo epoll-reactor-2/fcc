@@ -8,55 +8,55 @@
 //        ArrayDecl int [1][2][3] `mem`
 //        ForStmt
 //          ForStmtInit
-//            VarDecl int `__i2`
+//            VarDecl int `__i1`
 //              Number 0
 //          ForStmtCondition
 //            BinaryOperator <
-//              Symbol `__i2`
+//              Symbol `__i1`
 //              Number 3
 //          ForStmtIncrement
 //            Prefix UnaryOperator ++
-//              Symbol `__i2`
+//              Symbol `__i1`
 //          ForStmtBody
 //            CompoundStmt
 //              ArrayDecl int * [1][2] `arr1`
 //                Prefix UnaryOperator &
 //                  ArrayAccess `mem`
-//                    Symbol `__i2`
+//                    Symbol `__i1`
 //              ForStmt
 //                ForStmtInit
-//                  VarDecl int `__i3`
+//                  VarDecl int `__i2`
 //                    Number 0
 //                ForStmtCondition
 //                  BinaryOperator <
-//                    Symbol `__i3`
+//                    Symbol `__i2`
 //                    Number 2
 //                ForStmtIncrement
 //                  Prefix UnaryOperator ++
-//                    Symbol `__i3`
+//                    Symbol `__i2`
 //                ForStmtBody
 //                  CompoundStmt
 //                    ArrayDecl int * [1] `arr2`
 //                      Prefix UnaryOperator &
 //                        ArrayAccess `arr1`
-//                          Symbol `__i3`
+//                          Symbol `__i2`
 //                    ForStmt
 //                      ForStmtInit
-//                        VarDecl int `__i4`
+//                        VarDecl int `__i3`
 //                          Number 0
 //                      ForStmtCondition
 //                        BinaryOperator <
-//                          Symbol `__i4`
+//                          Symbol `__i3`
 //                          Number 1
 //                      ForStmtIncrement
 //                        Prefix UnaryOperator ++
-//                          Symbol `__i4`
+//                          Symbol `__i3`
 //                      ForStmtBody
 //                        CompoundStmt
 //                          VarDecl int * `i`
 //                            Prefix UnaryOperator &
 //                              ArrayAccess `arr2`
-//                                Symbol `__i4`
+//                                Symbol `__i3`
 //                          BinaryOperator =
 //                            Prefix UnaryOperator *
 //                              Symbol `i`

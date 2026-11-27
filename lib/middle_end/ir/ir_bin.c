@@ -125,7 +125,8 @@ static void read_string(unused FILE *mem, unused struct ir_node *ir)
     ir->ir = s;
 
     ir_fread(s->len);
-    s->imm = weak_calloc(1, s->len);
+    /* +1 for the null terminator, which is not stored in the file. */
+    s->imm = weak_calloc(1, s->len + 1);
     ir_fread_bytes(s->imm, s->len);
 }
 
@@ -295,7 +296,8 @@ static void read_fn_call(unused FILE *mem, unused struct ir_node *ir)
 
     uint64_t len = 0;
     ir_fread(len);
-    call->name = weak_calloc(1, len);
+    /* +1 for the null terminator, which is not stored in the file. */
+    call->name = weak_calloc(1, len + 1);
     ir_fread_bytes(call->name, len);
 
     uint64_t args_num = 0;
@@ -345,7 +347,8 @@ static void read_fn_decl_header(FILE *mem, struct ir_fn_decl *decl)
 {
     uint64_t len = 0;
     ir_fread(len);
-    decl->name = weak_calloc(1, len);
+    /* +1 for the null terminator, which is not stored in the file. */
+    decl->name = weak_calloc(1, len + 1);
     ir_fread_bytes(decl->name, len);
     ir_fread(decl->ret_type);
     ir_fread(decl->ptr_depth);
