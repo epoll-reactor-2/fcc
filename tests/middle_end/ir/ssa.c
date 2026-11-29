@@ -34,7 +34,7 @@ void __ssa_test(const char *path, const char *filename, FILE *out_stream)
     }
 
     it = ir.fn_decls;
-    ir_compute_ssa(it);
+    ir_ssa_build(it);
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;

@@ -13,12 +13,10 @@
 #include "front_end/parse/parse.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/gen.h"
-#include "util/compiler.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
 #include <assert.h>
 #include <dirent.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>

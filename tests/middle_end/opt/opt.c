@@ -41,8 +41,8 @@ void ddg_dump(FILE *stream, struct ir_fn_decl *decl)
 
 void __opt_test(const char *path, const char *filename, FILE *out_stream)
 {
-    char    before_opt_path[256] = {0};
-    char     after_opt_path[256] = {0};
+    char before_opt_path[256] = {0};
+    char  after_opt_path[256] = {0};
 
     snprintf(before_opt_path, 255, "%s/%s.dot",           current_output_dir, filename);
     snprintf( after_opt_path, 255, "%s/%s_optimized.dot", current_output_dir, filename);
@@ -62,7 +62,7 @@ void __opt_test(const char *path, const char *filename, FILE *out_stream)
     }
 
     if (opt_needs_ssa)
-        ir_compute_ssa(ir.fn_decls);
+        ir_ssa_build(ir.fn_decls);
 
     opt_fn(&ir);
 

@@ -12,6 +12,6 @@
 
 struct ir_node;
 
-void ir_compute_ssa(struct ir_node *functions);
+void ir_ssa_build(struct ir_node *decls);
 
 #endif // WEAK_COMPILER_MIDDLE_END_SSA_H

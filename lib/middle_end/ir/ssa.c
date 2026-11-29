@@ -8,13 +8,11 @@
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/dom.h"
 #include "middle_end/ir/gen.h"
-#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ir_ops.h"
 #include "util/alloc.h"
 #include "util/hashmap.h"
 #include "util/vector.h"
 #include <assert.h>
-#include <stdio.h>
 #include <string.h>
 
 static void assigns_collect(struct ir_fn_decl *decl, hashmap_t *out)
@@ -431,7 +429,7 @@ static void ssa_rename(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack,
         vector_pop_back(*stack);
 }
 
-void ir_compute_ssa(struct ir_node *decls)
+void ir_ssa_build(struct ir_node *decls)
 {
     struct ir_node *it = decls;
     while (it) {

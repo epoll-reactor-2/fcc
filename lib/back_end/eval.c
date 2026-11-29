@@ -15,6 +15,7 @@
 #include "util/vector.h"
 #include "execution.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 

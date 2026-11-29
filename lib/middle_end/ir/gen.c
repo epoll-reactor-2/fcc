@@ -6,6 +6,7 @@
 
 #include "middle_end/ir/gen.h"
 #include "front_end/ast/ast.h"
+#include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/storage.h"
 #include "util/crc32.h"
@@ -49,11 +50,11 @@ static hashmap_t          ir_fn_return_types;
    On the top of stack sits most recent loop (loop with maximum
    current depth). This complication used to store correct states
    for all nested loops where we are located now.
-  
+
    When
      - break   , jumps to the first statement after current loop.
      - continue, jumps to the loop header (for, while, do-while conditions).
-  
+
    Note, that there is no stack for continue statements. Indices for them
    computed immediately from `ir_loop_header_stack`. */
 static ir_vector_t        ir_break_stack;
@@ -204,7 +205,7 @@ static bool logical(enum token_type t)
     }
 }
 
-static void emit_bin(struct ast_binary *ast)
+static void emit_bin(struct ast_binary *ast, enum token_type op)
 {
     ir_last = ir_alloca_init(D_T_UNKNOWN, /*ptr_depth=*/0, ir_var_idx++);
     struct ir_alloca *alloca = ir_last->ir;
@@ -217,7 +218,7 @@ static void emit_bin(struct ast_binary *ast)
     visit(ast->rhs);
     struct ir_node *rhs = ir_last;
 
-    if (logical(ast->op)) {
+    if (logical(op)) {
         alloca->dt = D_T_INT; /* Or bool. */
         ir_last_type = D_T_INT;
     } else
@@ -225,19 +226,75 @@ static void emit_bin(struct ast_binary *ast)
 
     ir_last = ir_store_sym_init(
         alloca_idx,
-        ir_bin_init(ast->op, lhs, rhs)
+        ir_bin_init(op, lhs, rhs)
     );
     insert_last();
     ir_last = ir_sym_init(alloca_idx);
 }
 
+static enum token_type parse_assign_to_arithmetic(enum token_type op)
+{
+    switch (op) {
+    case TOK_MUL_ASSIGN:     return TOK_STAR;
+    case TOK_DIV_ASSIGN:     return TOK_SLASH;
+    case TOK_MOD_ASSIGN:     return TOK_MOD;
+    case TOK_PLUS_ASSIGN:    return TOK_PLUS;
+    case TOK_MINUS_ASSIGN:   return TOK_MINUS;
+    case TOK_SHL_ASSIGN:     return TOK_SHL;
+    case TOK_SHR_ASSIGN:     return TOK_SHR;
+    case TOK_BIT_AND_ASSIGN: return TOK_BIT_AND;
+    case TOK_BIT_OR_ASSIGN:  return TOK_BIT_OR;
+    case TOK_XOR_ASSIGN:     return TOK_XOR;
+    default:
+        weak_unreachable("Should not reach there.");
+    }
+}
+
+static void emit_assign_arith(struct ast_binary *ast, enum token_type op)
+{
+    /* Schema:
+
+       x *= b + c + d
+       %1 = evaluated <b + c + d>
+       %2 = %0 (x) * %1 */
+    visit(ast->lhs);
+    struct ir_node *lhs = ir_last;
+    visit(ast->rhs);
+    struct ir_node *rhs = ir_last;
+
+    assert(lhs->type == IR_SYM);
+    struct ir_sym *sym = lhs->ir;
+    ir_last = ir_store_sym_init(
+        sym->idx,
+        ir_bin_init(parse_assign_to_arithmetic(op), lhs, rhs)
+    );
+    insert_last();
+    ir_last = ir_sym_init(sym->idx);
+}
+
 static void visit_binary(struct ast_binary *ast)
 {
     /* Symbol. */
-    if (ast->op == TOK_ASSIGN)
+    switch (ast->op) {
+    case TOK_ASSIGN:
         emit_assign(ast);
-    else
-        emit_bin(ast);
+        break;
+    case TOK_MUL_ASSIGN:
+    case TOK_DIV_ASSIGN:
+    case TOK_MOD_ASSIGN:
+    case TOK_PLUS_ASSIGN:
+    case TOK_MINUS_ASSIGN:
+    case TOK_SHL_ASSIGN:
+    case TOK_SHR_ASSIGN:
+    case TOK_BIT_AND_ASSIGN:
+    case TOK_BIT_OR_ASSIGN:
+    case TOK_XOR_ASSIGN:
+        emit_assign_arith(ast, ast->op);
+        break;
+    default:
+        emit_bin(ast, ast->op);
+        break;
+    }
 }
 
 static void visit_break(unused struct ast_break *ast)
@@ -255,10 +312,10 @@ static void visit_continue(unused struct ast_continue *ast)
 
 /* To emit correct `break`, we just attach it to the next
    statement after the loop.
-  
+
    To emit correct `continue` we taking last (deepest right now)
    loop header index from stack and then remove it from stack.
-  
+
    while () {
      continue;         | Level 0
      while () {
@@ -295,7 +352,7 @@ static struct ir_node *zero_cond_immediate()
 static void visit_for(struct ast_for *ast)
 {
     /* Schema:
-      
+
        L0:  init variable
        L1:  if condition is true jump to L3
        L2:  jump to L7 (exit label)
@@ -304,7 +361,7 @@ static void visit_for(struct ast_for *ast)
        L5:  increment
        L6:  jump to L1 (condition)
        L7:  after for instr
-       
+
        Initial part is optional. */
 
     ir_meta_is_loop = 1;
@@ -370,7 +427,7 @@ static void visit_for(struct ast_for *ast)
 static void visit_while(struct ast_while *ast)
 {
     /* Schema:
-      
+
        L0: if condition is true jump to L2
        L1: jump to L5 (exit label)
        L2: body instr 1
@@ -416,7 +473,7 @@ static void visit_while(struct ast_while *ast)
 static void visit_do_while(struct ast_do_while *ast)
 {
     /* Schema:
-      
+
        L0: body instr 1
        L1: body instr 2
        L2: allocate temporary for condition
@@ -464,13 +521,13 @@ static void visit_do_while(struct ast_do_while *ast)
 static void visit_if(struct ast_if *ast)
 {
     /* Schema:
-      
+
             if condition is true jump to L1
        L0:  jump to L3 (exit label)
        L1:  body instr 1 (first if stmt)
        L2:  body instr 2
        L3:  after if
-      
+
        or
             if condition is true jump to L1
        L0:  jump to L4 (else label)
@@ -489,7 +546,7 @@ static void visit_if(struct ast_if *ast)
     ) && ("Immediate value or symbol required."));
 
     /* Condition always looks like comparison with 0.
-      
+
        Possible cases:
                           v Binary operation result.
        - if (1 + 1) -> if sym neq $0 goto ...

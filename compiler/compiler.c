@@ -8,6 +8,7 @@
 #include "middle_end/ir/gen.h"
 #include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ir_bin.h"
+#include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
 #include "util/diagnostic.h"
@@ -122,7 +123,10 @@ void opt(struct ir_unit *ir)
 {
     ir_type_pass(ir);
     ir_opt_reorder(ir);
-    ir_opt_arith(ir);
+    ir_opt_motion(ir);
+    /* This optimization breaks
+       data types.
+       ir_opt_arith(ir); */
 
     struct ir_node *it = ir->fn_decls;
     while (it) {

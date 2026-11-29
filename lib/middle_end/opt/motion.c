@@ -29,7 +29,7 @@
    phi node).
 
    \pre Computed CFG                       (ir_cfg_build()).
-   \pre Computed dominator tree, SSA form  (ir_compute_ssa()).
+   \pre Computed dominator tree, SSA form  (ir_ssa_build()).
 
    \note Instruction indices are left untouched, as in the other
          optimizations of this directory. They no longer reflect the
