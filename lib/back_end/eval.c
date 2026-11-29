@@ -75,7 +75,7 @@ static inline void set(uint64_t sym_idx, struct value *v, struct type *traits)
 static inline void set_string(uint64_t sym_idx, char *imm)
 {
     uint64_t sp_ptr = stack_map[sym_idx];
-    strcpy(&stack[sp_ptr], imm);
+    strcpy((char *) &stack[sp_ptr], imm);
 }
 
 static inline struct value get(uint64_t sym_idx, struct type *traits)
