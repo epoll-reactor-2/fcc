@@ -148,3 +148,40 @@
 #define risc_v_reg_ft9              29
 #define risc_v_reg_ft10             30
 #define risc_v_reg_ft11             31
+
+/**********************************************
+ **            ISA-agnostic API              **
+ **********************************************/
+
+static const int back_end_reg_pool[] = {
+    risc_v_reg_s1,  risc_v_reg_s2,  risc_v_reg_s3,
+    risc_v_reg_s4,  risc_v_reg_s5,  risc_v_reg_s6,
+    risc_v_reg_s7,  risc_v_reg_s8,  risc_v_reg_s9,
+    risc_v_reg_s10, risc_v_reg_s11
+};
+static const int back_end_freg_pool[] = {
+    risc_v_reg_fs1,  risc_v_reg_fs2,  risc_v_reg_fs3,
+    risc_v_reg_fs4,  risc_v_reg_fs5,  risc_v_reg_fs6,
+    risc_v_reg_fs7,  risc_v_reg_fs8,  risc_v_reg_fs9,
+    risc_v_reg_fs10, risc_v_reg_fs11
+};
+
+#define back_end_reg_pool_size      __weak_array_size(back_end_reg_pool)
+#define back_end_freg_pool_size     __weak_array_size(back_end_freg_pool)
+#define back_end_frame_size         ((back_end_reg_pool_size + back_end_freg_pool_size) * 8)
+#define back_end_f_frame_size        (back_end_reg_pool_size * 8)
+#define back_end_locals_off           back_end_frame_size
+
+/* Scratch integer register, used to materialize floating point
+   immediates. Never holds a value across instructions. */
+#define back_end_reg_scratch    risc_v_reg_t0
+#define back_end_reg_sp         risc_v_reg_sp
+
+#define back_end_max_call_args  8
+#define back_end_max_symbols    4096
+#define back_end_max_instrs     8192
+
+/* `_start` is a fixed size stub generated twice: once to reserve
+   the space (`main` offset is not known yet) and once more at the
+   very end, when every function is laid out. */
+#define back_end_start_size     (11 * 4)

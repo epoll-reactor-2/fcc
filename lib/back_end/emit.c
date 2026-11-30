@@ -7,68 +7,20 @@
 #include "back_end/emit.h"
 #include "back_end/back_end.h"
 
-/*** Temporary ***/
-#include "back_end/risc_v.h"
-/***           ***/
-
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_dump.h"
-#include "util/compiler.h"
 #include "util/hashmap.h"
 #include "util/crc32.h"
 #include "util/unreachable.h"
 #include "util/vector.h"
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 #include <asm-generic/unistd.h>
 
-/**********************************************
- * Layout                                     *
- **********************************************/
-
-/* Expression temporaries live in callee-saved registers, so a
-   function call in the middle of an expression cannot destroy
-   a partially computed value. The whole pool is spilled in the
-   function prologue and reloaded in the epilogue. */
-static const int reg_pool[] = {
-    risc_v_reg_s1,  risc_v_reg_s2,  risc_v_reg_s3,
-    risc_v_reg_s4,  risc_v_reg_s5,  risc_v_reg_s6,
-    risc_v_reg_s7,  risc_v_reg_s8,  risc_v_reg_s9,
-    risc_v_reg_s10, risc_v_reg_s11
-};
-
-/* Same, for single precision floating point temporaries. */
-static const int freg_pool[] = {
-    risc_v_reg_fs1,  risc_v_reg_fs2,  risc_v_reg_fs3,
-    risc_v_reg_fs4,  risc_v_reg_fs5,  risc_v_reg_fs6,
-    risc_v_reg_fs7,  risc_v_reg_fs8,  risc_v_reg_fs9,
-    risc_v_reg_fs10, risc_v_reg_fs11
-};
-
-#define REG_POOL_SIZE  ((int) __weak_array_size(reg_pool))
-#define FREG_POOL_SIZE ((int) __weak_array_size(freg_pool))
-/* Stack area reserved to spill `reg_pool` and `freg_pool`. */
-#define SAVE_BYTES     ((REG_POOL_SIZE + FREG_POOL_SIZE) * 8)
-#define FSAVE_OFF      (REG_POOL_SIZE * 8)
-/* Variables start right after the spill area. */
-#define LOCALS_OFF     SAVE_BYTES
-
-/* Scratch integer register, used to materialize floating point
-   immediates. Never holds a value across instructions. */
-#define SCRATCH_REG    risc_v_reg_t0
-
-/* First 8 integer arguments are passed in a0 - a7, exactly as
-   the RISC-V calling convention requires. */
-#define MAX_REG_ARGS   8
-
-#define MAX_SYMS       4096
-#define MAX_INSTRS     8192
-
-/* `_start` is a fixed size stub generated twice: once to reserve
-   the space (`main` offset is not known yet) and once more at the
-   very end, when every function is laid out. */
-#define START_INSTRS   11
-#define START_SIZE     (START_INSTRS * 4)
+#ifdef CONFIG_USE_BACKEND_RISC_V
+#include "back_end/risc_v.h"
+#endif
 
 /**********************************************
  * Per unit / per function state              *
@@ -98,11 +50,11 @@ static jmp_fixup_vector_t  jmp_fixups;
 static call_fixup_vector_t call_fixups;
 
 /* Stack offset (relative to `sp`) of each symbol. */
-static int64_t sym_off  [MAX_SYMS];
+static int64_t sym_off  [back_end_max_symbols];
 /* Width in bytes used to load/store the symbol. */
-static int     sym_bytes[MAX_SYMS];
+static int     sym_bytes[back_end_max_symbols];
 /* .text offset of each IR instruction of the current function. */
-static int64_t instr_off[MAX_INSTRS];
+static int64_t instr_off[back_end_max_instrs];
 
 /* Size of the current stack frame, `sp` relative. */
 static int frame_size;
@@ -115,7 +67,7 @@ static enum data_type fn_ret_type;
 
 static int64_t offset_of(uint64_t idx)
 {
-    if (idx >= MAX_SYMS || sym_off[idx] < 0)
+    if (idx >= back_end_max_symbols || sym_off[idx] < 0)
         weak_fatal_error("Cannot get stack offset for `t%lu`", idx);
 
     return sym_off[idx];
@@ -123,7 +75,7 @@ static int64_t offset_of(uint64_t idx)
 
 static int bytes_of(uint64_t idx)
 {
-    if (idx >= MAX_SYMS || sym_off[idx] < 0)
+    if (idx >= back_end_max_symbols || sym_off[idx] < 0)
         weak_fatal_error("Cannot get size for `t%lu`", idx);
 
     return sym_bytes[idx];
@@ -149,20 +101,20 @@ static void store_scalar(int src, int base, int off, int bytes)
     }
 }
 
-static int pool_reg(int depth)
+static int pool_reg(uint64_t depth)
 {
-    if (depth >= REG_POOL_SIZE)
-        weak_fatal_error("Expression is too deep (%d), no free registers", depth);
+    if (depth >= back_end_reg_pool_size)
+        weak_fatal_error("Expression is too deep (%lu), no free registers", depth);
 
-    return reg_pool[depth];
+    return back_end_reg_pool[depth];
 }
 
-static int fpool_reg(int depth)
+static int fpool_reg(uint64_t depth)
 {
-    if (depth >= FREG_POOL_SIZE)
-        weak_fatal_error("Expression is too deep (%d), no free registers", depth);
+    if (depth >= back_end_freg_pool_size)
+        weak_fatal_error("Expression is too deep (%lu), no free registers", depth);
 
-    return freg_pool[depth];
+    return back_end_freg_pool[depth];
 }
 
 /**********************************************
@@ -251,7 +203,7 @@ static uint64_t align_up_8(uint64_t v)
 
 static void reserve_slot(uint64_t idx, uint64_t bytes, uint64_t *off)
 {
-    if (idx >= MAX_SYMS)
+    if (idx >= back_end_max_symbols)
         weak_fatal_error("Too many symbols (t%lu)", idx);
 
     sym_off[idx]   = (int64_t) *off;
@@ -264,7 +216,7 @@ static void reserve_slot(uint64_t idx, uint64_t bytes, uint64_t *off)
    Returns size of the variable area in bytes. */
 static uint64_t assign_slots(struct ir_fn_decl *fn)
 {
-    uint64_t off = LOCALS_OFF;
+    uint64_t off = back_end_locals_off;
 
     for (struct ir_node *it = fn->args; it; it = it->next) {
         if (it->type != IR_ALLOCA)
@@ -293,25 +245,27 @@ static uint64_t assign_slots(struct ir_fn_decl *fn)
         }
     }
 
-    return off - LOCALS_OFF;
+    return off - back_end_locals_off;
 }
 
+/* BUG: Stupid as hell. */
 static void spill_pool()
 {
-    for (int i = 0; i < REG_POOL_SIZE; ++i)
-        back_end_native_sd(reg_pool[i], risc_v_reg_sp, i * 8);
+    for (uint64_t i = 0; i < back_end_reg_pool_size; ++i)
+        back_end_native_sd(back_end_reg_pool[i], back_end_reg_sp, i * 8);
 
-    for (int i = 0; i < FREG_POOL_SIZE; ++i)
-        back_end_native_fsw(freg_pool[i], risc_v_reg_sp, FSAVE_OFF + i * 8);
+    for (uint64_t i = 0; i < back_end_freg_pool_size; ++i)
+        back_end_native_fsw(back_end_freg_pool[i], back_end_reg_sp, back_end_f_frame_size + i * 8);
 }
 
+/* BUG: Stupid as hell. */
 static void reload_pool()
 {
-    for (int i = 0; i < REG_POOL_SIZE; ++i)
-        back_end_native_ld(reg_pool[i], risc_v_reg_sp, i * 8);
+    for (uint64_t i = 0; i < back_end_reg_pool_size; ++i)
+        back_end_native_ld(back_end_reg_pool[i], back_end_reg_sp, i * 8);
 
-    for (int i = 0; i < FREG_POOL_SIZE; ++i)
-        back_end_native_flw(freg_pool[i], risc_v_reg_sp, FSAVE_OFF + i * 8);
+    for (uint64_t i = 0; i < back_end_freg_pool_size; ++i)
+        back_end_native_flw(back_end_freg_pool[i], back_end_reg_sp, back_end_f_frame_size + i * 8);
 }
 
 /**********************************************
@@ -351,8 +305,8 @@ static void emit_fimm(struct ir_imm *imm, int fdst)
         weak_fatal_error("Unknown immediate type (numeric: %d)", imm->type);
     }
 
-    back_end_native_li(SCRATCH_REG, u.bits);
-    back_end_native_fmv_w_x(fdst, SCRATCH_REG);
+    back_end_native_li(back_end_reg_scratch, u.bits);
+    back_end_native_fmv_w_x(fdst, back_end_reg_scratch);
 }
 
 static void emit_sym(struct ir_sym *sym, int dst)
@@ -360,7 +314,7 @@ static void emit_sym(struct ir_sym *sym, int dst)
     int64_t off = offset_of(sym->idx);
 
     if (sym->addr_of) {
-        back_end_native_addi(dst, risc_v_reg_sp, (int) off);
+        back_end_native_addi(dst, back_end_reg_sp, (int) off);
         return;
     }
 
@@ -370,12 +324,12 @@ static void emit_sym(struct ir_sym *sym, int dst)
             : ir_type_size(sym->type_info.dt);
 
         /* Load the pointer itself, then the pointee. */
-        back_end_native_ld(dst, risc_v_reg_sp, (int) off);
+        back_end_native_ld(dst, back_end_reg_sp, (int) off);
         load_scalar(dst, dst, 0, (int) bytes);
         return;
     }
 
-    load_scalar(dst, risc_v_reg_sp, (int) off, bytes_of(sym->idx));
+    load_scalar(dst, back_end_reg_sp, (int) off, bytes_of(sym->idx));
 }
 
 static void emit_fsym(struct ir_sym *sym, int fdst)
@@ -383,12 +337,12 @@ static void emit_fsym(struct ir_sym *sym, int fdst)
     int64_t off = offset_of(sym->idx);
 
     if (sym->deref) {
-        back_end_native_ld(SCRATCH_REG, risc_v_reg_sp, (int) off);
-        back_end_native_flw(fdst, SCRATCH_REG, 0);
+        back_end_native_ld(back_end_reg_scratch, back_end_reg_sp, (int) off);
+        back_end_native_flw(fdst, back_end_reg_scratch, 0);
         return;
     }
 
-    back_end_native_flw(fdst, risc_v_reg_sp, (int) off);
+    back_end_native_flw(fdst, back_end_reg_sp, (int) off);
 }
 
 static void emit_binop(enum token_type op, int dst, int l, int r)
@@ -413,6 +367,7 @@ static void emit_binop(enum token_type op, int dst, int l, int r)
         back_end_native_sltiu(dst, dst, 1);
         break;
     case TOK_NEQ:
+        /* BUG: Not each ISA provides zero register. */
         back_end_native_sub (dst, l, r);
         back_end_native_sltu(dst, risc_v_reg_zero, dst);
         break;
@@ -425,11 +380,13 @@ static void emit_binop(enum token_type op, int dst, int l, int r)
         back_end_native_xori(dst, dst, 1);
         break;
     case TOK_AND:
+        /* BUG: Not each ISA provides zero register. */
         back_end_native_sltu(dst, risc_v_reg_zero, l);
         back_end_native_sltu(r,   risc_v_reg_zero, r);
         back_end_native_and (dst, dst, r);
         break;
     case TOK_OR:
+        /* BUG: Not each ISA provides zero register. */
         back_end_native_or  (dst, l, r);
         back_end_native_sltu(dst, risc_v_reg_zero, dst);
         break;
@@ -469,18 +426,19 @@ static void emit_fcmp(enum token_type op, int dst, int l, int r)
     case TOK_AND:
     case TOK_OR: {
         /* Compare both operands against 0.0 and fold as integers. */
-        int zero = fpool_reg(FREG_POOL_SIZE - 1);
+        int zero = fpool_reg(back_end_freg_pool_size - 1);
 
+        /* BUG: Not each ISA provides zero register. */
         back_end_native_fmv_w_x(zero, risc_v_reg_zero);
         back_end_native_feq (dst, l, zero);
         back_end_native_xori(dst, dst, 1);
-        back_end_native_feq (SCRATCH_REG, r, zero);
-        back_end_native_xori(SCRATCH_REG, SCRATCH_REG, 1);
+        back_end_native_feq (back_end_reg_scratch, r, zero);
+        back_end_native_xori(back_end_reg_scratch, back_end_reg_scratch, 1);
 
         if (op == TOK_AND)
-            back_end_native_and(dst, dst, SCRATCH_REG);
+            back_end_native_and(dst, dst, back_end_reg_scratch);
         else
-            back_end_native_or (dst, dst, SCRATCH_REG);
+            back_end_native_or (dst, dst, back_end_reg_scratch);
         break;
     }
     default:
@@ -548,7 +506,7 @@ static void emit_call(struct ir_fn_call *call)
             ? risc_v_reg_fa0 + fargc
             : risc_v_reg_a0  + argc;
 
-        if ((is_float ? fargc : argc) >= MAX_REG_ARGS)
+        if ((is_float ? fargc : argc) >= back_end_max_call_args)
             weak_fatal_error("Too many arguments to `%s`", call->name);
 
         switch (arg->type) {
@@ -669,10 +627,10 @@ static void emit_store(struct ir_store *store)
         emit_fexpr(store->body, fsrc, 0);
 
         if (to->deref) {
-            back_end_native_ld(SCRATCH_REG, risc_v_reg_sp, (int) offset_of(to->idx));
-            back_end_native_fsw(fsrc, SCRATCH_REG, 0);
+            back_end_native_ld(back_end_reg_scratch, back_end_reg_sp, (int) offset_of(to->idx));
+            back_end_native_fsw(fsrc, back_end_reg_scratch, 0);
         } else {
-            back_end_native_fsw(fsrc, risc_v_reg_sp, (int) offset_of(to->idx));
+            back_end_native_fsw(fsrc, back_end_reg_sp, (int) offset_of(to->idx));
         }
         return;
     }
@@ -687,12 +645,12 @@ static void emit_store(struct ir_store *store)
             : ir_type_size(to->type_info.dt);
         int addr = pool_reg(1);
 
-        back_end_native_ld(addr, risc_v_reg_sp, (int) offset_of(to->idx));
+        back_end_native_ld(addr, back_end_reg_sp, (int) offset_of(to->idx));
         store_scalar(src, addr, 0, (int) bytes);
         return;
     }
 
-    store_scalar(src, risc_v_reg_sp, (int) offset_of(to->idx), bytes_of(to->idx));
+    store_scalar(src, back_end_reg_sp, (int) offset_of(to->idx), bytes_of(to->idx));
 }
 
 static void emit_epilogue()
@@ -769,7 +727,7 @@ static void apply_jmp_fixups()
     vector_foreach(jmp_fixups, i) {
         struct jmp_fixup *f = &vector_at(jmp_fixups, i);
 
-        if (f->instr_idx >= MAX_INSTRS || instr_off[f->instr_idx] < 0)
+        if (f->instr_idx >= back_end_max_instrs || instr_off[f->instr_idx] < 0)
             weak_fatal_error("Jump to unknown instruction %lu", f->instr_idx);
 
         back_end_seek_set(f->seek);
@@ -795,7 +753,7 @@ static void emit_fn(struct ir_fn_decl *fn)
 
     fn_ret_type = fn->ret_type;
     locals      = assign_slots(fn);
-    frame_size  = (int) (SAVE_BYTES + locals);
+    frame_size  = (int) (back_end_frame_size + locals);
 
     back_end_native_prologue(frame_size);
     spill_pool();
@@ -807,7 +765,7 @@ static void emit_fn(struct ir_fn_decl *fn)
         if (a->dt == D_T_FLOAT && a->ptr_depth == 0) {
             back_end_native_fsw(
                 risc_v_reg_fa0 + fargc,
-                risc_v_reg_sp,
+                back_end_reg_sp,
                 (int) offset_of(a->idx)
             );
             ++fargc;
@@ -816,7 +774,7 @@ static void emit_fn(struct ir_fn_decl *fn)
 
         store_scalar(
             risc_v_reg_a0 + argc,
-            risc_v_reg_sp,
+            back_end_reg_sp,
             (int) offset_of(a->idx),
             bytes_of(a->idx)
         );
@@ -824,7 +782,7 @@ static void emit_fn(struct ir_fn_decl *fn)
     }
 
     for (struct ir_node *it = fn->body; it; it = it->next) {
-        if (it->instr_idx < MAX_INSTRS)
+        if (it->instr_idx < back_end_max_instrs)
             instr_off[it->instr_idx] = (int64_t) back_end_seek();
 
         emit_instr(it);
@@ -848,24 +806,25 @@ static void emit_start(uint64_t main_off)
 {
     uint64_t at = back_end_seek();
 
-    back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, -16);
+    back_end_native_addi(back_end_reg_sp, back_end_reg_sp, -16);
     back_end_native_call((int) (main_off - (at + back_end_instr_size())));
-    back_end_native_sw(back_end_return_reg(), risc_v_reg_sp, 0);
+    back_end_native_sw(back_end_return_reg(), back_end_reg_sp, 0);
 
+    /* BUG: Ugly syscall API. Currently only immediate is accepted.
+     *      To be honest, this is only a stub to test the result.
+     *      Remove instead of inventing bizarre mechanisms. */
     back_end_native_li(risc_v_reg_a0, 1); /* stdout */
-    back_end_native_addi(risc_v_reg_a1, risc_v_reg_sp, 0);
+    back_end_native_addi(risc_v_reg_a1, back_end_reg_sp, 0);
     back_end_native_li(risc_v_reg_a2, 4);
     back_end_native_li(risc_v_reg_a7, __NR_write);
     back_end_native_ecall();
 
-    back_end_native_li(risc_v_reg_a0, 0);
-    back_end_native_li(risc_v_reg_a7, __NR_exit);
-    back_end_native_ecall();
+    back_end_native_syscall_1(__NR_exit, 0);
 
-    if (back_end_seek() - at != START_SIZE)
+    if (back_end_seek() - at != back_end_start_size)
         weak_fatal_error(
             "_start stub size mismatch: %lu != %d",
-            back_end_seek() - at, START_SIZE
+            back_end_seek() - at, back_end_start_size
         );
 }
 
