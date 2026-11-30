@@ -19,13 +19,20 @@ void back_end_seek_set(uint64_t seek)
 
 void put(uint8_t *code, uint64_t size)
 {
-    uint64_t s = back_end_seek();
-
+    /* Writes `size` bytes at the current seek. Already emitted
+       bytes are overwritten in place (needed to patch jumps and
+       to lay out the `_start` stub once `main` offset is known),
+       the vector only grows when we write past its end. */
     for (uint64_t i = 0; i < size; ++i) {
-        vector_emplace(*text_section, back_end_seek());
-        vector_at(*text_section, s + i) = code[i];
-        ++text_seek;
+        uint64_t at = text_seek + i;
+
+        while (text_section->count <= at)
+            vector_push_back(*text_section, (uint8_t) 0);
+
+        vector_at(*text_section, at) = code[i];
     }
+
+    text_seek += size;
 }
 
 static uint64_t calculate_strtab_size(symtab_vector_t *v)
@@ -53,6 +60,7 @@ void back_end_emit_sym(const char *name, uint64_t off)
 void back_end_init(struct codegen_output *output)
 {
     output_code = output;
+    text_seek   = 0;
 
     hashmap_init(&output_code->fn_offsets, 32);
 

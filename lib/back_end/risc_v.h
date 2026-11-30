@@ -66,7 +66,22 @@
 #define risc_v_M_div                (0b0110011 + (1 << 25) + (4 << 12))
 #define risc_v_M_mod                (0b0110011 + (1 << 25) + (6 << 12))
 
-/* Registers */
+#define risc_v_F_flw                (0b0000111 + (2 << 12))
+#define risc_v_F_fsw                (0b0100111 + (2 << 12))
+#define risc_v_F_fadd_s             (0b1010011 + (0x00u << 25))
+#define risc_v_F_fsub_s             (0b1010011 + (0x04u << 25))
+#define risc_v_F_fmul_s             (0b1010011 + (0x08u << 25))
+#define risc_v_F_fdiv_s             (0b1010011 + (0x0Cu << 25))
+#define risc_v_F_fsgnj_s            (0b1010011 + (0x10u << 25) + (0 << 12))
+#define risc_v_F_fle_s              (0b1010011 + (0x50u << 25) + (0 << 12))
+#define risc_v_F_flt_s              (0b1010011 + (0x50u << 25) + (1 << 12))
+#define risc_v_F_feq_s              (0b1010011 + (0x50u << 25) + (2 << 12))
+#define risc_v_F_fcvt_w_s           (0b1010011 + (0x60u << 25) + (1 << 12))
+#define risc_v_F_fcvt_s_w           (0b1010011 + (0x68u << 25) + (0 << 12))
+#define risc_v_F_fmv_x_w            (0b1010011 + (0x70u << 25) + (0 << 12))
+#define risc_v_F_fmv_w_x            (0b1010011 + (0x78u << 25) + (0 << 12))
+
+/* Integral registers */
 #define risc_v_reg_zero              0
 #define risc_v_reg_ra                1
 #define risc_v_reg_sp                2
@@ -99,3 +114,37 @@
 #define risc_v_reg_t4               29
 #define risc_v_reg_t5               30
 #define risc_v_reg_t6               31
+
+/* Floating point registers */
+#define risc_v_reg_ft0               0
+#define risc_v_reg_ft1               1
+#define risc_v_reg_ft2               2
+#define risc_v_reg_ft3               3
+#define risc_v_reg_ft4               4
+#define risc_v_reg_ft5               5
+#define risc_v_reg_ft6               6
+#define risc_v_reg_ft7               7
+#define risc_v_reg_fs0               8
+#define risc_v_reg_fs1               9
+#define risc_v_reg_fa0              10
+#define risc_v_reg_fa1              11
+#define risc_v_reg_fa2              12
+#define risc_v_reg_fa3              13
+#define risc_v_reg_fa4              14
+#define risc_v_reg_fa5              15
+#define risc_v_reg_fa6              16
+#define risc_v_reg_fa7              17
+#define risc_v_reg_fs2              18
+#define risc_v_reg_fs3              19
+#define risc_v_reg_fs4              20
+#define risc_v_reg_fs5              21
+#define risc_v_reg_fs6              22
+#define risc_v_reg_fs7              23
+#define risc_v_reg_fs8              24
+#define risc_v_reg_fs9              25
+#define risc_v_reg_fs10             26
+#define risc_v_reg_fs11             27
+#define risc_v_reg_ft8              28
+#define risc_v_reg_ft9              29
+#define risc_v_reg_ft10             30
+#define risc_v_reg_ft11             31

@@ -37,8 +37,44 @@ void back_end_native_and    (int dst, int reg1, int reg2);
 void back_end_native_or     (int dst, int reg1, int reg2);
 void back_end_native_sra    (int dst, int reg1, int reg2);
 void back_end_native_srl    (int dst, int reg1, int reg2);
+void back_end_native_sll    (int dst, int reg1, int reg2);
+void back_end_native_mod    (int dst, int reg1, int reg2);
+void back_end_native_slt    (int dst, int reg1, int reg2);
+void back_end_native_sltu   (int dst, int reg1, int reg2);
+void back_end_native_slti   (int dst, int reg1, int imm);
+void back_end_native_sltiu  (int dst, int reg1, int imm);
+void back_end_native_andi   (int dst, int reg1, int imm);
+void back_end_native_ori    (int dst, int reg1, int imm);
+void back_end_native_mv     (int dst, int reg1);
 
 void back_end_native_li     (int dst,           int imm);
+
+/**********************************************
+ * Floating point (single precision)          *
+ **********************************************/
+int  back_end_float_return_reg();
+
+void back_end_native_flw    (int fdst, int addr, int off);
+void back_end_native_fsw    (int fsrc, int addr, int off);
+
+void back_end_native_fadd   (int fdst, int freg1, int freg2);
+void back_end_native_fsub   (int fdst, int freg1, int freg2);
+void back_end_native_fmul   (int fdst, int freg1, int freg2);
+void back_end_native_fdiv   (int fdst, int freg1, int freg2);
+
+void back_end_native_feq    (int dst,  int freg1, int freg2);
+void back_end_native_flt    (int dst,  int freg1, int freg2);
+void back_end_native_fle    (int dst,  int freg1, int freg2);
+
+/* Bitwise moves between integer and floating point registers. */
+void back_end_native_fmv_w_x(int fdst, int reg);
+void back_end_native_fmv_x_w(int dst,  int freg);
+/* Floating point register copy. */
+void back_end_native_fmv    (int fdst, int freg);
+
+/* Value preserving conversions. */
+void back_end_native_fcvt_s_w(int fdst, int reg);
+void back_end_native_fcvt_w_s(int dst,  int freg);
 void back_end_native_lb     (int dst, int addr, int off);
 void back_end_native_lbu    (int dst, int addr, int off);
 void back_end_native_lh     (int dst, int addr, int off);
@@ -54,7 +90,16 @@ void back_end_native_sd     (int dst, int addr, int off);
 
 void back_end_native_ret    ();
 void back_end_native_call   (int off);
+void back_end_native_jmp    (int off);
 void back_end_native_jmp_reg(int reg);
+
+void back_end_native_ecall  ();
+
+void back_end_native_beq    (int reg1, int reg2, int off);
+void back_end_native_bne    (int reg1, int reg2, int off);
+
+/* Size in bytes of one native instruction. */
+int  back_end_instr_size();
 
 void back_end_native_syscall_0(int syscall);
 void back_end_native_syscall_1(int syscall, int _1);

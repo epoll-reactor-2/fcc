@@ -1,4 +1,4 @@
-/* gen.c - Tests for code generator.
+/* emit.c - Tests for the native code generator.
  * Copyright (C) 2024 epoll-reactor <glibcxx.chrono@gmail.com>
  *
  * This file is distributed under the MIT license.
@@ -28,26 +28,72 @@ void configure_ast(bool simple)
     ast_dump_set_config(&ast_config);
 }
 
-void __gen_test(const char *path, unused const char *filename, FILE *out_stream)
+static int32_t run_executable(const char *elf_path)
+{
+    char  cmd[512] = {0};
+    FILE *proc     = NULL;
+    union {
+        uint8_t bytes[4];
+        int32_t value;
+    } ret = {0};
+    size_t got = 0;
+    int    rc  = 0;
+
+    snprintf(cmd, sizeof (cmd) - 1, "%s %s", __target_exec, elf_path);
+
+    printf("Running: %s\n", cmd);
+
+    proc = popen(cmd, "r");
+    if (!proc)
+        weak_fatal_error("Cannot run `%s`", cmd);
+
+    got = fread(ret.bytes, 1, sizeof (ret.bytes), proc);
+    rc  = pclose(proc);
+
+    if (rc != 0)
+        weak_fatal_error("`%s` terminated with %d", cmd, rc);
+
+    if (got != sizeof (ret.bytes))
+        weak_fatal_error(
+            "`%s` produced %zu bytes of output, 4 expected",
+            cmd, got
+        );
+
+    return ret.value;
+}
+
+/* Manual run: qemu-riscv64-static build/outputs/gen/fib.wl.elf | od -An -td4 */
+void __gen_test(const char *path, const char *filename, FILE *out_stream)
 {
     char elf_path[256] = {0};
-    snprintf(elf_path, sizeof (elf_path) - 1, "%s/__gen.o", current_output_dir);
+    snprintf(
+        elf_path, sizeof (elf_path) - 1,
+        "%s/%s.elf", current_output_dir, filename
+    );
 
     struct codegen_output output = {0};
     back_end_init(&output);
 
     struct ir_unit ir = gen_ir(path);
+    ir_type_pass(&ir);
     ir_opt_reorder(&ir);
+    ir_cfg_build(&ir);
     ir_dump_unit(stdout, &ir);
     back_end_gen(&ir);
     ir_unit_cleanup(&ir);
 
     back_end_emit(&output, elf_path);
 
+    if (chmod(elf_path, 0755) < 0)
+        weak_fatal_errno("chmod()");
+
     char buf[8192 * 16];
     system_read(buf, "%s -D --section=.text %s", __target_objdump, elf_path);
+    fputs(buf, stdout);
 
-    fputs(buf, out_stream);
+    int return_code = run_executable(elf_path);
+    printf("Returned code: %d\n", return_code);
+    fprintf(out_stream, "%d\n", return_code);
 }
 
 int gen_test(const char *path, const char *filename)
@@ -57,10 +103,8 @@ int gen_test(const char *path, const char *filename)
 
 int main()
 {
-    cfg_dir("gen", current_output_dir);
+    cfg_dir("emit", current_output_dir);
     configure_ast(/*simple=*/0);
 
-    do_on_each_file("gen", gen_test);
-
-    return 1;
+    return do_on_each_file("eval", gen_test);
 }

@@ -95,6 +95,24 @@ static void risc_v_jal(int reg, int off)
     put(u.code, 4);
 }
 
+static void risc_v_b_op(int op, int rs1, int rs2, int off)
+{
+    uint32_t imm = (uint32_t) off;
+    uint8_t  code[4] = {0};
+
+    write_uint32_le_m(
+        code,
+          (uint32_t) op
+        | (((imm >> 11) & 0x1 ) <<  7)
+        | (((imm >>  1) & 0xF ) <<  8)
+        | (((uint32_t) rs1 & 0x1F) << 15)
+        | (((uint32_t) rs2 & 0x1F) << 20)
+        | (((imm >>  5) & 0x3F) << 25)
+        | (((imm >> 12) & 0x1 ) << 31)
+    );
+    put(code, 4);
+}
+
 /* Load [31:12] bits of the register from 20-bit imm, signextend & zero lower bits */
 static void risc_v_lui(int32_t reg, int32_t imm)
 {
@@ -102,7 +120,7 @@ static void risc_v_lui(int32_t reg, int32_t imm)
 }
 
 /* Load PC + [31:12] imm to register */
-static void risc_v_auipc(int32_t reg, int32_t imm)
+unused static void risc_v_auipc(int32_t reg, int32_t imm)
 {
     risc_v_20_imm_op(0x17, reg, imm);
 }
@@ -161,7 +179,7 @@ static void risc_v_native_setreg32s(int reg, int imm)
     }
 }
 
-static void risc_v_native_setreg32(int reg, int imm)
+unused static void risc_v_native_setreg32(int reg, int imm)
 {
     risc_v_native_setreg32s(reg, imm);
 }
@@ -231,6 +249,24 @@ static void risc_v_i_op(int op, int rds, int r, int32_t imm)
 }
 
 /**********************************************
+ **        Floating point encoding           **
+ **********************************************/
+
+static void risc_v_fp_r_op(uint32_t op, int rd, int rs1, int rs2)
+{
+    uint8_t code[4] = {0};
+
+    write_uint32_le_m(
+        code,
+          op
+        | (((uint32_t) rd  & 0x1F) <<  7)
+        | (((uint32_t) rs1 & 0x1F) << 15)
+        | (((uint32_t) rs2 & 0x1F) << 20)
+    );
+    put(code, 4);
+}
+
+/**********************************************
  **         Generic instructions             **
  **********************************************/
 
@@ -294,9 +330,139 @@ void back_end_native_srl(int dst, int reg1, int reg2)
     risc_v_r_op(risc_v_R_srl, dst, reg1, reg2);
 }
 
+void back_end_native_xori(int dst, int reg1, int imm)
+{
+    risc_v_i_op(risc_v_I_xori, dst, reg1, imm);
+}
+
+void back_end_native_sll(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_sll, dst, reg1, reg2);
+}
+
+void back_end_native_mod(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_M_mod, dst, reg1, reg2);
+}
+
+void back_end_native_slt(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_slt, dst, reg1, reg2);
+}
+
+void back_end_native_sltu(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_sltu, dst, reg1, reg2);
+}
+
+void back_end_native_slti(int dst, int reg1, int imm)
+{
+    risc_v_i_op(risc_v_I_slti, dst, reg1, imm);
+}
+
+void back_end_native_sltiu(int dst, int reg1, int imm)
+{
+    risc_v_i_op(risc_v_I_sltiu, dst, reg1, imm);
+}
+
+void back_end_native_andi(int dst, int reg1, int imm)
+{
+    risc_v_i_op(risc_v_I_andi, dst, reg1, imm);
+}
+
+void back_end_native_ori(int dst, int reg1, int imm)
+{
+    risc_v_i_op(risc_v_I_ori, dst, reg1, imm);
+}
+
+void back_end_native_mv(int dst, int reg1)
+{
+    risc_v_i_op_internal(risc_v_I_addi, dst, reg1, 0);
+}
+
+int back_end_instr_size()
+{
+    return 4;
+}
+
 void back_end_native_li(int dst, int imm)
 {
-    back_end_native_addi(dst, risc_v_reg_zero, imm);
+    risc_v_native_setreg32s(dst, imm);
+}
+
+int back_end_float_return_reg()
+{
+    return risc_v_reg_fa0;
+}
+
+void back_end_native_flw(int fdst, int addr, int off)
+{
+    risc_v_i_op(risc_v_F_flw, fdst, addr, off);
+}
+
+void back_end_native_fsw(int fsrc, int addr, int off)
+{
+    risc_v_s_op(risc_v_F_fsw, fsrc, addr, off);
+}
+
+void back_end_native_fadd(int fdst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_fadd_s, fdst, freg1, freg2);
+}
+
+void back_end_native_fsub(int fdst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_fsub_s, fdst, freg1, freg2);
+}
+
+void back_end_native_fmul(int fdst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_fmul_s, fdst, freg1, freg2);
+}
+
+void back_end_native_fdiv(int fdst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_fdiv_s, fdst, freg1, freg2);
+}
+
+void back_end_native_feq(int dst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_feq_s, dst, freg1, freg2);
+}
+
+void back_end_native_flt(int dst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_flt_s, dst, freg1, freg2);
+}
+
+void back_end_native_fle(int dst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_fle_s, dst, freg1, freg2);
+}
+
+void back_end_native_fmv_w_x(int fdst, int reg)
+{
+    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, reg, 0);
+}
+
+void back_end_native_fmv_x_w(int dst, int freg)
+{
+    risc_v_fp_r_op(risc_v_F_fmv_x_w, dst, freg, 0);
+}
+
+void back_end_native_fmv(int fdst, int freg)
+{
+    risc_v_fp_r_op(risc_v_F_fsgnj_s, fdst, freg, freg);
+}
+
+void back_end_native_fcvt_s_w(int fdst, int reg)
+{
+    risc_v_fp_r_op(risc_v_F_fcvt_s_w, fdst, reg, 0);
+}
+
+void back_end_native_fcvt_w_s(int dst, int freg)
+{
+    risc_v_fp_r_op(risc_v_F_fcvt_w_s, dst, freg, 0);
 }
 
 void back_end_native_lb(int dst, int addr, int off)
@@ -362,6 +528,28 @@ void back_end_native_ret()
 void back_end_native_call(int off)
 {
     risc_v_jal(risc_v_reg_ra, off);
+}
+
+void back_end_native_jmp(int off)
+{
+    risc_v_jal(risc_v_reg_zero, off);
+}
+
+void back_end_native_beq(int reg1, int reg2, int off)
+{
+    risc_v_b_op(risc_v_B_beq, reg1, reg2, off);
+}
+
+void back_end_native_bne(int reg1, int reg2, int off)
+{
+    risc_v_b_op(risc_v_B_bne, reg1, reg2, off);
+}
+
+void back_end_native_ecall()
+{
+    uint8_t code[4] = {0};
+    write_uint32_le_m(code, risc_v_I_ecall);
+    put(code, 4);
 }
 
 void back_end_native_jmp_reg(int reg)

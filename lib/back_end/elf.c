@@ -229,7 +229,7 @@ static void emit_text(
 
     /* TODO: Pretty large text section smashes ELF by overriding
              some parts. */
-    emit_bytes_cnt(text_off, text_data->data, text_data->size);
+    emit_bytes_cnt(text_off, text_data->data, text_data->count);
 }
 
 static void emit_symtab(
