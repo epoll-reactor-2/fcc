@@ -429,9 +429,9 @@ static void ssa_rename(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack,
         vector_pop_back(*stack);
 }
 
-void ir_ssa_build(struct ir_node *decls)
+void ir_ssa_build(struct ir_unit *unit)
 {
-    struct ir_node *it = decls;
+    struct ir_node *it = unit->fn_decls;
     while (it) {
         struct ir_fn_decl *decl = it->ir;
         /* Key:   sym_idx

@@ -101,38 +101,43 @@ static void ddg_sort(struct ir_node *ir)
     qsort(ddgs->data, ddgs->count, sizeof (struct ir_node *), qsort_cmp);
 }
 
-void ir_ddg_build(struct ir_fn_decl *decl)
+void ir_ddg_build(struct ir_unit *unit)
 {
-    struct ir_node *it = decl->body;
-
-    hashmap_reset(&stores, 512);
-
-    ddg_cleanup(it);
-
+    struct ir_node *it = unit->fn_decls;
     while (it) {
-        ddg_node(it);
-        it = it->next;
-    }
+        struct ir_fn_decl *decl = it->ir;
+        struct ir_node *body = decl->body;
 
-    it = decl->body;
-    while (it) {
-        ddg_sort(it);
-        it = it->next;
-    }
+        hashmap_reset(&stores, 512);
 
-    __weak_debug({
-        it = decl->body;
+        ddg_cleanup(body);
 
-        while (it) {
-            printf("For instr %lu, Required by = (", it->instr_idx);
-            vector_foreach(it->ddg_stmts, i) {
-                struct ir_node *stmt = vector_at(it->ddg_stmts, i);
-                printf("%lu ", stmt->instr_idx);
-            }
-            printf(")\n");
-            it = it->next;
+        while (body) {
+            ddg_node(body);
+            body = body->next;
         }
-    });
 
-    hashmap_destroy(&stores);
+        body = decl->body;
+        while (body) {
+            ddg_sort(body);
+            body = body->next;
+        }
+
+        __weak_debug({
+            it = decl->body;
+
+            while (it) {
+                printf("For instr %lu, Required by = (", it->instr_idx);
+                vector_foreach(it->ddg_stmts, i) {
+                    struct ir_node *stmt = vector_at(it->ddg_stmts, i);
+                    printf("%lu ", stmt->instr_idx);
+                }
+                printf(")\n");
+                it = it->next;
+            }
+        });
+
+        hashmap_destroy(&stores);
+        it = it->next;
+    }
 }

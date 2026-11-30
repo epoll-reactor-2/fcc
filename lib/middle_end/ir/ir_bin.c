@@ -437,7 +437,6 @@ static void read_fn_decl_body(FILE *mem, struct ir_fn_decl *decl)
     }
 
     decl->body = vector_at(stmts, 0);
-    ir_cfg_build(decl);
 }
 
 /**********************************************
@@ -570,6 +569,7 @@ static struct ir_unit read_unit(FILE *mem)
 
     for (uint64_t i = 0; i < num_fns; ++i)
         read_fn_decl(mem, unit.fn_decls);
+    ir_cfg_build(&unit);
 
     return unit;
 }

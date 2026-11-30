@@ -1062,24 +1062,30 @@ static void link(struct ir_fn_decl *decl)
     hashmap_destroy(&stmt_map);
 }
 
-void ir_cfg_build(struct ir_fn_decl *decl)
+void ir_cfg_build(struct ir_unit *unit)
 {
-    struct ir_node *it     = decl->body;
-    uint64_t        cfg_no = 0;
-
-    link(decl);
-
+    struct ir_node *it = unit->fn_decls;
     while (it) {
-        bool new = 0;
-        new |= it->cfg.preds.count == 0; /* Very beginning. */
-        new |= it->cfg.preds.count >= 2; /* Branch. */
-        new |= it->type == IR_JUMP;
-        new |= it->type == IR_COND;
+        struct ir_fn_decl *decl = it->ir;
+        struct ir_node *body = decl->body;
+        uint64_t        cfg_no = 0;
 
-        it->cfg_block_no = cfg_no;
+        link(decl);
 
-        if (new)
-            ++cfg_no;
+        while (body) {
+            bool new = 0;
+            new |= body->cfg.preds.count == 0; /* Very beginning. */
+            new |= body->cfg.preds.count >= 2; /* Branch. */
+            new |= body->type == IR_JUMP;
+            new |= body->type == IR_COND;
+
+            body->cfg_block_no = cfg_no;
+
+            if (new)
+                ++cfg_no;
+
+            body = body->next;
+        }
 
         it = it->next;
     }

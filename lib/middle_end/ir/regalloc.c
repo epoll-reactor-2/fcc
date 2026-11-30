@@ -33,7 +33,7 @@ struct live_range {
 
 struct live_range_info {
     struct live_range ranges[REG_ALLOC_VARS_LIMIT];
-    int               count;
+    uint64_t          count;
 };
 
 struct reg_allocator {
@@ -203,7 +203,7 @@ static void ir_insert_before(struct ir_node *curr, struct ir_node *new)
 
 static int select_spill_reg(struct reg_allocator *allocator)
 {
-    for (int i = 0; i < reg_alloc_max_regs; i++) {
+    for (uint64_t i = 0; i < reg_alloc_max_regs; i++) {
         if (!allocator->reg_free[i]) {
             return i;
         }
@@ -238,8 +238,7 @@ static void put_reload(struct ir_node *ir, struct reg_allocator *allocator, int 
 static void handle_spill(
     struct ir_node         *parent,
     struct ir_node         *ir,
-    struct reg_allocator   *allocator,
-    struct live_range_info *live_range
+    struct reg_allocator   *allocator
 ) {
     if (ir->type != IR_SYM)
         return;
@@ -288,7 +287,7 @@ static void reg_alloc_assign_claimed_reg(
         reg_alloc_assign_claimed_reg(store->idx, allocator, live_range);
         reg_alloc_assign_claimed_reg(store->body, allocator, live_range);
 
-        handle_spill(ir, store->idx, allocator, live_range);
+        handle_spill(ir, store->idx, allocator);
         break;
     }
     case IR_BIN: {
@@ -296,15 +295,15 @@ static void reg_alloc_assign_claimed_reg(
         reg_alloc_assign_claimed_reg(bin->lhs, allocator, live_range);
         reg_alloc_assign_claimed_reg(bin->rhs, allocator, live_range);
 
-        handle_spill(bin->parent, bin->lhs, allocator, live_range);
-        handle_spill(bin->parent, bin->rhs, allocator, live_range);
+        handle_spill(bin->parent, bin->lhs, allocator);
+        handle_spill(bin->parent, bin->rhs, allocator);
         break;
     }
     case IR_COND: {
         struct ir_cond *cond = ir->ir;
         reg_alloc_assign_claimed_reg(cond->cond, allocator, live_range);
 
-        handle_spill(ir, cond->cond, allocator, live_range);
+        handle_spill(ir, cond->cond, allocator);
         break;
     }
     case IR_RET: {

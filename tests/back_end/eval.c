@@ -20,16 +20,7 @@ void __eval_test(const char *path, unused const char *filename, FILE *out_stream
 
     ir_opt_reorder(&ir);
     ir_opt_arith(&ir);
-    while (it) {
-        struct ir_fn_decl *decl = it->ir;
-        /* Reordering before building CFG links. */
-        ir_cfg_build(decl);
-
-        /* Wrong
-            ir_opt_unreachable_code(decl); */
-        it = it->next;
-    }
-
+    ir_cfg_build(&ir);
     ir_dump_unit(stdout, &ir);
 
     int32_t exit_code = eval(&ir);

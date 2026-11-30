@@ -53,20 +53,13 @@ void __opt_test(const char *path, const char *filename, FILE *out_stream)
     struct ir_unit ir = gen_ir(path);
     struct ir_node *it = ir.fn_decls;
 
-    while (it) {
-        struct ir_fn_decl *decl = it->ir;
-        ir_cfg_build(decl);
-        ir_ddg_build(decl);
-
-        it = it->next;
-    }
+    ir_cfg_build(&ir);
+    ir_ddg_build(&ir);
 
     if (opt_needs_ssa)
-        ir_ssa_build(ir.fn_decls);
+        ir_ssa_build(&ir);
 
     opt_fn(&ir);
-
-    it = ir.fn_decls;
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;

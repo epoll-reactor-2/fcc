@@ -43,10 +43,11 @@ void __dom_test(const char *path, const char *filename, FILE *out_stream)
     struct ir_unit  ir = gen_ir(path);
     struct ir_node *it = ir.fn_decls;
 
+    ir_cfg_build(&ir);
+
     while (it) {
         struct ir_fn_decl *decl = it->ir;
 
-        ir_cfg_build(decl);
         ir_dominator_tree(decl);
         ir_dominance_frontier(decl);
         ir_dump_dom_tree(dom_stream, decl);

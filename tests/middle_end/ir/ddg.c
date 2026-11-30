@@ -34,11 +34,12 @@ void __ddg_test(const char *path, unused const char *filename, FILE *out_stream)
     struct ir_unit  ir = gen_ir(path);
     struct ir_node *it = ir.fn_decls;
 
+    ir_cfg_build(&ir);
+    ir_ddg_build(&ir);
+
     while (it) {
         struct ir_fn_decl *decl = it->ir;
 
-        ir_ddg_build(decl);
-        ir_cfg_build(decl);
         ir_dump(out_stream, decl);
         fprintf(out_stream, "--------\n");
         ddg_dump(out_stream, decl);
