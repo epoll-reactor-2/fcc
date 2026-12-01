@@ -6,125 +6,227 @@
 
 #include "middle_end/ir/regalloc.h"
 #include "middle_end/ir/ir.h"
+#include "util/alloc.h"
+#include "util/unreachable.h"
+#include "util/vector.h"
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
 
+/* Theoretically possible number of instructions in a function. */
+#define REG_ALLOC_INSTRS_LIMIT 8192
+
 /**********************************************
- **       Graph-coloring allocator           **
+ **            Per function state            **
  **********************************************/
 
-/* This sets theoretically possible size of registers and
-   variables for static arrays. */
-#define REG_ALLOC_VARS_LIMIT 512
-#define REG_ALLOC_REGS_LIMIT  32
-
-static uint64_t reg_alloc_max_regs =  -1;
-
-struct interference_graph {
-    int graph[REG_ALLOC_VARS_LIMIT][REG_ALLOC_VARS_LIMIT];
-    int degree[REG_ALLOC_VARS_LIMIT];
+struct reg_alloc_entry {
+    struct ir_fn_decl   *fn;
+    struct ir_reg_alloc *info;
 };
 
-struct live_range {
-    int start;
-    int end;
-};
+typedef vector_t(struct reg_alloc_entry) reg_alloc_entry_vector_t;
 
-struct live_range_info {
-    struct live_range ranges[REG_ALLOC_VARS_LIMIT];
-    uint64_t          count;
-};
+static reg_alloc_entry_vector_t reg_alloc_map;
 
-struct reg_allocator {
-    int  color[REG_ALLOC_VARS_LIMIT];
-    bool spill[REG_ALLOC_VARS_LIMIT];
-    int  reg_free[REG_ALLOC_REGS_LIMIT];
-};
-
-static void reg_alloc_add_edge(struct interference_graph *g, int u, int v)
+static struct ir_reg_alloc *reg_alloc_info_of(struct ir_fn_decl *fn, bool create)
 {
-    if (!g->graph[u][v]) {
-        g->graph[u][v] = 1;
-        g->graph[v][u] = 1;
-        g->degree[u]++;
-        g->degree[v]++;
+    vector_foreach(reg_alloc_map, i) {
+        if (vector_at(reg_alloc_map, i).fn == fn)
+            return vector_at(reg_alloc_map, i).info;
     }
+
+    if (!create)
+        return NULL;
+
+    struct reg_alloc_entry e = {
+        .fn   = fn,
+        .info = weak_calloc(1, sizeof (struct ir_reg_alloc))
+    };
+    vector_push_back(reg_alloc_map, e);
+
+    return e.info;
 }
 
-static void reg_alloc_build_graph(struct interference_graph *g, struct live_range_info *info)
+void ir_reg_alloc_reset()
 {
-    for (uint64_t i = 0; i < info->count; ++i) {
-        for (uint64_t j = i + 1; j < info->count; ++j) {
-            if (info->ranges[i].start <= info->ranges[j].end &&
-                info->ranges[j].start <= info->ranges[i].end)
-                reg_alloc_add_edge(g, i, j);
-        }
-    }
+    vector_foreach(reg_alloc_map, i)
+        weak_free(vector_at(reg_alloc_map, i).info);
+
+    vector_free(reg_alloc_map);
 }
 
-static void reg_alloc(struct interference_graph *g, struct reg_allocator *allocator)
+const struct ir_reg_alloc *ir_reg_alloc_info(struct ir_fn_decl *fn)
 {
-    for (uint64_t i = 0; i < REG_ALLOC_VARS_LIMIT; ++i) {
-        allocator->color[i] = -1;
-        allocator->spill[i] =  0;
-    }
-
-    bool available[REG_ALLOC_REGS_LIMIT] = {0};
-
-    for (uint64_t i = 0; i < REG_ALLOC_VARS_LIMIT; ++i) {
-        for (uint64_t j = 0; j < reg_alloc_max_regs; ++j) {
-            available[j] = 1;
-        }
-
-        for (uint64_t j = 0; j < REG_ALLOC_VARS_LIMIT; ++j) {
-            if (g->graph[i][j] && allocator->color[j] != -1)
-                available[allocator->color[j]] = 0;
-        }
-
-        int reg = -1;
-        for (uint64_t j = 0; j < reg_alloc_max_regs; ++j) {
-            if (available[j]) {
-                reg = j;
-                break;
-            }
-        }
-
-        if (reg != -1)
-            allocator->color[i] = reg;
-        else
-            allocator->spill[i] = 1;
-    }
+    return reg_alloc_info_of(fn, /*create=*/0);
 }
 
 /**********************************************
- **        Allocator initialization          **
+ **         Program points and loops         **
  **********************************************/
 
-static void reg_alloc_store_op_idx(struct ir_node *ir, int *lhs, int *rhs)
+/* The IR list order is the execution order, while `instr_idx` is
+   just a label (passes are free to reorder the list). Live
+   intervals are therefore expressed in list positions. */
+struct reg_alloc_layout {
+    struct ir_node *nodes[REG_ALLOC_INSTRS_LIMIT];
+    /* instr_idx -> list position, -1 when unreachable. */
+    int             pos_of[REG_ALLOC_INSTRS_LIMIT];
+    uint64_t        count;
+};
+
+static void layout_build(struct reg_alloc_layout *l, struct ir_fn_decl *fn)
 {
-    *lhs = -1;
-    *rhs = -1;
+    memset(l->pos_of, 0xFF, sizeof (l->pos_of));
+    l->count = 0;
+
+    for (struct ir_node *it = fn->body; it; it = it->next) {
+        if (l->count >= REG_ALLOC_INSTRS_LIMIT)
+            weak_fatal_error("Too many instructions in `%s`", fn->name);
+
+        l->nodes[l->count] = it;
+
+        if (it->instr_idx < REG_ALLOC_INSTRS_LIMIT)
+            l->pos_of[it->instr_idx] = (int) l->count;
+
+        ++l->count;
+    }
+}
+
+static int layout_target_pos(struct reg_alloc_layout *l, struct ir_node *stmt)
+{
+    uint64_t idx = 0;
+
+    switch (stmt->type) {
+    case IR_JUMP: idx = ((struct ir_jump *) stmt->ir)->idx;        break;
+    case IR_COND: idx = ((struct ir_cond *) stmt->ir)->goto_label; break;
+    default:
+        return -1;
+    }
+
+    if (idx >= REG_ALLOC_INSTRS_LIMIT)
+        return -1;
+
+    return l->pos_of[idx];
+}
+
+/**********************************************
+ **            Variable gathering            **
+ **********************************************/
+
+static enum ir_reg_class class_of_type(enum data_type dt, uint64_t ptr_depth)
+{
+    if (ptr_depth > 0)
+        return IR_REG_CLASS_INT;
+
+    return dt == D_T_FLOAT ? IR_REG_CLASS_FLOAT : IR_REG_CLASS_INT;
+}
+
+/* A register may hold a variable only if assigning to it needs no
+   extra narrowing: 4 byte integers are sign extended by the code
+   generator, anything narrower would need a mask on every
+   assignment and is cheaper to keep in memory. */
+static bool width_fits_register(enum data_type dt, uint64_t ptr_depth, uint64_t bytes)
+{
+    if (ptr_depth > 0)
+        return 1;
+
+    switch (dt) {
+    case D_T_INT:
+    case D_T_FLOAT:
+        return bytes == 4;
+    default:
+        return 0;
+    }
+}
+
+static void var_declare(
+    struct ir_reg_alloc *info,
+    uint64_t             idx,
+    enum data_type       dt,
+    uint64_t             ptr_depth,
+    bool                 memory_only
+) {
+    struct ir_reg_var *v = NULL;
+
+    if (idx >= IR_REG_MAX_VARS)
+        weak_fatal_error("Too many variables (t%lu)", idx);
+
+    v = &info->vars[idx];
+
+    v->used  = 1;
+    v->class = class_of_type(dt, ptr_depth);
+    v->bytes = ptr_depth > 0 ? 8 : ir_type_size(dt);
+    v->reg   = -1;
+
+    if (memory_only || !width_fits_register(dt, ptr_depth, v->bytes))
+        v->memory_only = 1;
+
+    if (idx + 1 > info->vars_count)
+        info->vars_count = idx + 1;
+}
+
+static void collect_vars(struct ir_reg_alloc *info, struct ir_fn_decl *fn)
+{
+    for (struct ir_node *it = fn->args; it; it = it->next) {
+        if (it->type != IR_ALLOCA)
+            continue;
+
+        struct ir_alloca *a = it->ir;
+        var_declare(info, a->idx, a->dt, a->ptr_depth, /*memory_only=*/0);
+    }
+
+    for (struct ir_node *it = fn->body; it; it = it->next) {
+        switch (it->type) {
+        case IR_ALLOCA: {
+            struct ir_alloca *a = it->ir;
+            var_declare(info, a->idx, a->dt, a->ptr_depth, /*memory_only=*/0);
+            break;
+        }
+        case IR_ALLOCA_ARRAY: {
+            struct ir_alloca_array *a = it->ir;
+            /* Arrays are addressed through their base, never kept
+               in a register. */
+            var_declare(info, a->idx, a->dt, /*ptr_depth=*/1, /*memory_only=*/1);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+/**********************************************
+ **             Symbol traversal             **
+ **********************************************/
+
+typedef void (*sym_visitor_t)(void *user, struct ir_node *sym, bool is_def);
+
+static void visit_sym(sym_visitor_t cb, void *user, struct ir_node *ir, bool is_def)
+{
+    if (ir && ir->type == IR_SYM)
+        cb(user, ir, is_def);
+}
+
+static void visit_operands(sym_visitor_t cb, void *user, struct ir_node *ir)
+{
+    if (!ir)
+        return;
 
     switch (ir->type) {
-    case IR_SYM: {
-        struct ir_sym *sym = ir->ir;
-        *lhs = sym->idx;
+    case IR_SYM:
+        cb(user, ir, /*is_def=*/0);
         break;
-    }
     case IR_BIN: {
         struct ir_bin *bin = ir->ir;
-
-        if (bin->lhs->type == IR_SYM) {
-            struct ir_sym *sym = bin->lhs->ir;
-            *lhs = sym->idx;
-        }
-
-        if (bin->rhs->type == IR_SYM) {
-            struct ir_sym *sym = bin->rhs->ir;
-            *rhs = sym->idx;
-        }
-
+        visit_sym(cb, user, bin->lhs, 0);
+        visit_sym(cb, user, bin->rhs, 0);
+        break;
+    }
+    case IR_FN_CALL: {
+        struct ir_fn_call *call = ir->ir;
+        for (struct ir_node *arg = call->args; arg; arg = arg->next)
+            visit_sym(cb, user, arg, 0);
         break;
     }
     default:
@@ -132,199 +234,470 @@ static void reg_alloc_store_op_idx(struct ir_node *ir, int *lhs, int *rhs)
     }
 }
 
-static void reg_alloc_live_range_store(struct live_range_info *info, struct ir_node *ir)
+/* Reports every symbol referenced by a statement. A store to a
+   plain symbol is the only definition the IR has; a store through
+   a dereferenced symbol reads the pointer and writes memory. */
+static void visit_stmt_syms(sym_visitor_t cb, void *user, struct ir_node *stmt)
 {
-    struct ir_store *store = ir->ir;
-    assert(store->idx->type == IR_SYM);
+    switch (stmt->type) {
+    case IR_STORE: {
+        struct ir_store *store = stmt->ir;
+        struct ir_sym   *to    = store->idx->type == IR_SYM ? store->idx->ir : NULL;
 
-    struct ir_sym *sym = store->idx->ir;
-    int            res = sym->idx;
-    int            i   = ir->instr_idx; /* Usage place in code. */
-    int            lhs = 0;
-    int            rhs = 0;
-
-    reg_alloc_store_op_idx(store->body, &lhs, &rhs);
-
-    /* Result. */
-    if (info->ranges[res].start == -1) {
-        info->ranges[res].start = i;
+        visit_sym(cb, user, store->idx, to && !to->deref);
+        visit_operands(cb, user, store->body);
+        break;
     }
-    info->ranges[res].end = i;
-
-    /* Left argument. */
-    if (lhs != -1) {
-        if (info->ranges[lhs].start == -1) {
-            info->ranges[lhs].start = i;
-        }
-        info->ranges[lhs].end = i;
+    case IR_BIN:
+    case IR_FN_CALL:
+        visit_operands(cb, user, stmt);
+        break;
+    case IR_COND:
+        visit_operands(cb, user, ((struct ir_cond *) stmt->ir)->cond);
+        break;
+    case IR_RET: {
+        struct ir_ret *ret = stmt->ir;
+        if (ret->body)
+            visit_operands(cb, user, ret->body);
+        break;
     }
-
-    /* Right argument. */
-    if (rhs != -1) {
-        if (info->ranges[rhs].start == -1) {
-            info->ranges[rhs].start = i;
-        }
-        info->ranges[rhs].end = i;
+    default:
+        break;
     }
 }
 
-static void reg_alloc_live_ranges(struct live_range_info *info, struct ir_node *ir)
+/**********************************************
+ **            Live interval pass            **
+ **********************************************/
+
+struct liveness_ctx {
+    struct ir_reg_alloc *info;
+    int                  pos;
+    uint64_t             weight;
+};
+
+static void liveness_visitor(void *user, struct ir_node *sym_node, bool unused is_def)
 {
-    for (uint64_t i = 0; i < REG_ALLOC_VARS_LIMIT; ++i) {
-        info->ranges[i].start = -1;
-        info->ranges[i].end   = -1;
+    struct liveness_ctx *ctx = user;
+    struct ir_sym       *sym = sym_node->ir;
+    struct ir_reg_var   *v   = NULL;
+
+    if (sym->idx >= IR_REG_MAX_VARS)
+        weak_fatal_error("Too many variables (t%lu)", sym->idx);
+
+    v = &ctx->info->vars[sym->idx];
+
+    if (!v->used) {
+        /* Referenced without a declaration (globals, SSA
+           artifacts). Keep it in memory. */
+        v->used        = 1;
+        v->memory_only = 1;
+        v->reg         = -1;
+        v->start       = -1;
+        v->end         = -1;
+
+        if (sym->idx + 1 > ctx->info->vars_count)
+            ctx->info->vars_count = sym->idx + 1;
     }
 
-    while (ir) {
-        if (ir->type == IR_STORE)
-            reg_alloc_live_range_store(info, ir);
+    /* Code generator computes the address of such a variable, so
+       it has to be in memory. */
+    if (sym->addr_of)
+        v->memory_only = 1;
 
-        ir = ir->next;
+    if (v->start == -1)
+        v->start = ctx->pos;
+
+    v->end     = ctx->pos;
+    v->weight += ctx->weight;
+}
+
+static void live_intervals(
+    struct ir_reg_alloc     *info,
+    struct reg_alloc_layout *l,
+    struct ir_fn_decl       *fn
+) {
+    struct liveness_ctx ctx = { .info = info };
+
+    for (uint64_t i = 0; i < info->vars_count; ++i) {
+        info->vars[i].start = -1;
+        info->vars[i].end   = -1;
     }
 
-    info->count = REG_ALLOC_VARS_LIMIT;
+    /* Arguments are defined by the prologue. */
+    for (struct ir_node *it = fn->args; it; it = it->next) {
+        if (it->type != IR_ALLOCA)
+            continue;
+
+        struct ir_alloca *a = it->ir;
+        info->vars[a->idx].start = 0;
+        info->vars[a->idx].end   = 0;
+    }
+
+    for (uint64_t i = 0; i < l->count; ++i) {
+        struct ir_node *stmt = l->nodes[i];
+        uint64_t        depth = stmt->meta.block_depth;
+
+        ctx.pos = (int) i;
+        /* Deeper nesting means more dynamic references, hence a
+           worse spill candidate. */
+        ctx.weight = 1ULL << (depth > 8 ? 8 : depth);
+
+        visit_stmt_syms(liveness_visitor, &ctx, stmt);
+    }
+
+    /* A value live anywhere inside a loop is live across the
+       whole loop. Iterate to a fixed point so that nested loops
+       are covered too. */
+    for (uint64_t round = 0; round < l->count + 1; ++round) {
+        bool changed = 0;
+
+        for (uint64_t i = 0; i < l->count; ++i) {
+            int to = layout_target_pos(l, l->nodes[i]);
+
+            if (to < 0 || to > (int) i)
+                continue;
+
+            for (uint64_t v = 0; v < info->vars_count; ++v) {
+                struct ir_reg_var *var = &info->vars[v];
+
+                if (!var->used || var->start == -1)
+                    continue;
+
+                if (var->start > (int) i || var->end < to)
+                    continue;
+
+                if (var->start > to) {
+                    var->start = to;
+                    changed    = 1;
+                }
+
+                if (var->end < (int) i) {
+                    var->end = (int) i;
+                    changed  = 1;
+                }
+            }
+        }
+
+        if (!changed)
+            break;
+    }
+}
+
+/**********************************************
+ **       Graph-coloring allocator           **
+ **********************************************/
+
+struct interference_graph {
+    uint8_t  adj[IR_REG_MAX_VARS][IR_REG_MAX_VARS];
+    uint64_t degree[IR_REG_MAX_VARS];
+};
+
+/* Big to be a local. One function is colored at a time. */
+static struct interference_graph graph;
+
+static bool overlaps(struct ir_reg_var *a, struct ir_reg_var *b)
+{
+    return a->start <= b->end && b->start <= a->end;
+}
+
+static bool is_candidate(struct ir_reg_var *v, enum ir_reg_class class)
+{
+    return v->used && !v->memory_only && v->class == class && v->start != -1;
+}
+
+static void build_graph(struct ir_reg_alloc *info, enum ir_reg_class class)
+{
+    memset(&graph, 0, sizeof (graph));
+
+    for (uint64_t i = 0; i < info->vars_count; ++i) {
+        if (!is_candidate(&info->vars[i], class))
+            continue;
+
+        for (uint64_t j = i + 1; j < info->vars_count; ++j) {
+            if (!is_candidate(&info->vars[j], class))
+                continue;
+
+            if (!overlaps(&info->vars[i], &info->vars[j]))
+                continue;
+
+            graph.adj[i][j] = 1;
+            graph.adj[j][i] = 1;
+            graph.degree[i]++;
+            graph.degree[j]++;
+        }
+    }
+}
+
+/* Chaitin-Briggs: simplify nodes of insignificant degree, break
+   the deadlock by optimistically removing the cheapest node, then
+   color in reverse removal order. A node left without a color is
+   an actual spill. */
+static void color(struct ir_reg_alloc *info, enum ir_reg_class class, uint64_t regs)
+{
+    uint64_t order[IR_REG_MAX_VARS];
+    bool     removed[IR_REG_MAX_VARS] = {0};
+    uint64_t count = 0;
+    uint64_t total = 0;
+
+    build_graph(info, class);
+
+    for (uint64_t i = 0; i < info->vars_count; ++i)
+        if (is_candidate(&info->vars[i], class))
+            ++total;
+
+    while (count < total) {
+        int64_t pick = -1;
+
+        for (uint64_t i = 0; i < info->vars_count; ++i) {
+            if (removed[i] || !is_candidate(&info->vars[i], class))
+                continue;
+
+            if (graph.degree[i] < regs) {
+                pick = (int64_t) i;
+                break;
+            }
+        }
+
+        if (pick == -1) {
+            /* Everything left interferes with at least `regs`
+               neighbours. Remove the one whose spill costs the
+               least: rarely referenced, long living, blocking
+               many others. */
+            double best = -1.0;
+
+            for (uint64_t i = 0; i < info->vars_count; ++i) {
+                if (removed[i] || !is_candidate(&info->vars[i], class))
+                    continue;
+
+                struct ir_reg_var *v    = &info->vars[i];
+                double             cost =
+                    (double) (graph.degree[i] + 1) *
+                    (double) (v->end - v->start + 1) /
+                    (double) (v->weight ? v->weight : 1);
+
+                if (cost > best) {
+                    best = cost;
+                    pick = (int64_t) i;
+                }
+            }
+        }
+
+        assert(pick != -1 && "Candidate set is not empty");
+
+        removed[pick] = 1;
+        order[count++] = (uint64_t) pick;
+
+        for (uint64_t j = 0; j < info->vars_count; ++j)
+            if (graph.adj[pick][j] && !removed[j])
+                graph.degree[j]--;
+    }
+
+    /* Select phase. */
+    for (int64_t i = (int64_t) count - 1; i >= 0; --i) {
+        uint64_t v = order[i];
+        bool     taken[IR_REG_MAX_REGS] = {0};
+
+        for (uint64_t j = 0; j < info->vars_count; ++j) {
+            if (!graph.adj[v][j])
+                continue;
+
+            int reg = info->vars[j].reg;
+
+            if (reg >= 0 && reg < IR_REG_MAX_REGS)
+                taken[reg] = 1;
+        }
+
+        info->vars[v].reg = -1;
+
+        for (uint64_t r = 0; r < regs && r < IR_REG_MAX_REGS; ++r) {
+            if (!taken[r]) {
+                info->vars[v].reg = (int) r;
+                break;
+            }
+        }
+
+        info->vars[v].spilled = info->vars[v].reg == -1;
+    }
 }
 
 /**********************************************
  **       Register -> IR assignment          **
  **********************************************/
 
+static void mark_used(struct ir_reg_alloc *info, enum ir_reg_class class, int reg)
+{
+    if (reg < 0 || reg >= 32)
+        return;
+
+    if (class == IR_REG_CLASS_FLOAT)
+        info->float_used |= 1u << reg;
+    else
+        info->int_used |= 1u << reg;
+}
+
 static void ir_insert_before(struct ir_node *curr, struct ir_node *new)
 {
     struct ir_node *prev = curr->prev;
 
-    prev->next = new;
-    new->prev = prev;
-    new->next = curr;
+    if (prev)
+        prev->next = new;
+
+    new->prev  = prev;
+    new->next  = curr;
     curr->prev = new;
 
     memcpy(&new->meta, &curr->meta, sizeof (struct meta));
 }
 
-static int select_spill_reg(struct reg_allocator *allocator)
+static void ir_insert_after(struct ir_node *curr, struct ir_node *new)
 {
-    for (uint64_t i = 0; i < reg_alloc_max_regs; i++) {
-        if (!allocator->reg_free[i]) {
-            return i;
-        }
+    struct ir_node *next = curr->next;
+
+    curr->next = new;
+    new->prev  = curr;
+    new->next  = next;
+
+    if (next)
+        next->prev = new;
+
+    memcpy(&new->meta, &curr->meta, sizeof (struct meta));
+}
+
+/* Scratch registers handed out inside a single statement. */
+struct assign_ctx {
+    struct ir_reg_alloc *info;
+    struct ir_fn_decl   *fn;
+    struct ir_node      *stmt;
+    /* Variable -> scratch register, for the statement being
+       rewritten. Several references to one variable share a
+       single reload. */
+    int                  scratch_of[IR_REG_MAX_VARS];
+    /* Variable was already reloaded by this statement. */
+    bool                 loaded[IR_REG_MAX_VARS];
+    uint64_t             taken[2];
+    /* Spill of the defined variable, appended after the
+       statement. */
+    struct ir_node      *spill;
+};
+
+static int scratch_claim(struct assign_ctx *ctx, enum ir_reg_class class)
+{
+    uint64_t regs = class == IR_REG_CLASS_FLOAT
+        ? ctx->info->float_regs
+        : ctx->info->int_regs;
+
+    if (ctx->taken[class] >= IR_REG_SCRATCH)
+        return -1;
+
+    return (int) (regs + ctx->taken[class]++);
+}
+
+static void assign_visitor(void *user, struct ir_node *sym_node, bool is_def)
+{
+    struct assign_ctx   *ctx  = user;
+    struct ir_reg_alloc *info = ctx->info;
+    struct ir_sym       *sym  = sym_node->ir;
+    struct ir_reg_var   *v    = NULL;
+    bool                 fp   = 0;
+
+    if (sym->idx >= info->vars_count)
+        return;
+
+    v  = &info->vars[sym->idx];
+    fp = v->class == IR_REG_CLASS_FLOAT;
+
+    if (v->memory_only)
+        return;
+
+    if (!v->spilled) {
+        sym_node->claimed_reg = v->reg;
+        return;
     }
-    return -1;
-}
 
-/** @{                */
-/**    push regN      */
-/**    regN = 0       */
-/**    pop regN       */
-/**                   */
-/** TODO: Update      */
-/**       store index */
-static void put_spill(struct ir_node *ir, struct reg_allocator *allocator, int reg)
-{
-    ir_insert_before(ir, ir_push_init(reg));
-    /* TODO: Correct mark spill. */
-    allocator->reg_free[reg] = 1;
-}
+    /* Spilled: the value lives in memory and is brought into a
+       scratch register around the statement. */
+    if (ctx->scratch_of[sym->idx] == -1) {
+        int reg = scratch_claim(ctx, v->class);
 
-static void put_reload(struct ir_node *ir, struct reg_allocator *allocator, int reg)
-{
-    ir_insert_before(ir, ir_pop_init(reg));
-    /* TODO: Correct mark spill. */
-    allocator->reg_free[reg] = 0;
-}
-/** @} */
-
-/* TODO: Insert push and pop before and after live range bounds? */
-/* TODO: What if one variable has two non-intersecting lifetimes? */
-static void handle_spill(
-    struct ir_node         *parent,
-    struct ir_node         *ir,
-    struct reg_allocator   *allocator
-) {
-    if (ir->type != IR_SYM)
-        return;
-
-    if (ir->claimed_reg != IR_NO_CLAIMED_REG)
-        return;
-
-    struct ir_sym *sym = ir->ir;
-    if (allocator->spill[sym->idx]) {
-        int reg_to_spill = select_spill_reg(allocator);
-
-        if (reg_to_spill == -1)
+        if (reg == -1)
+            /* Out of scratch registers. The code generator
+               addresses the slot directly. */
             return;
 
-        put_spill(parent, allocator, reg_to_spill);
+        ctx->scratch_of[sym->idx] = reg;
+        mark_used(info, v->class, reg);
+    }
 
-        allocator->spill[sym->idx] = reg_to_spill;
-        allocator->color[sym->idx] = reg_to_spill;
+    /* A definition does not read the old value, every other
+       reference does. */
+    if (!is_def && !ctx->loaded[sym->idx]) {
+        struct ir_node *reload = ir_pop_init(
+            ctx->scratch_of[sym->idx], sym->idx, fp
+        );
 
-        put_reload(parent->next, allocator, reg_to_spill);
+        ir_insert_before(ctx->stmt, reload);
 
-        parent->claimed_reg = reg_to_spill;
+        if (ctx->fn->body == ctx->stmt)
+            ctx->fn->body = reload;
+
+        ctx->loaded[sym->idx] = 1;
+        ++info->reloads;
+    }
+
+    sym_node->claimed_reg = ctx->scratch_of[sym->idx];
+
+    if (is_def && !ctx->spill) {
+        ctx->spill = ir_push_init(sym_node->claimed_reg, sym->idx, fp);
+        ++info->spills;
     }
 }
 
-static void reg_alloc_assign_claimed_reg(
-    struct ir_node         *ir,
-    struct reg_allocator   *allocator,
-    struct live_range_info *live_range
-) {
-    switch (ir->type) {
-    case IR_SYM: {
-        struct ir_sym *sym = ir->ir;
-        if (!allocator->spill[sym->idx])
-            ir->claimed_reg = allocator->color[sym->idx];
-        break;
-    }
-    case IR_ALLOCA: {
-        struct ir_alloca *alloca = ir->ir;
-        if (!allocator->spill[alloca->idx])
-            ir->claimed_reg = allocator->color[alloca->idx];
-        break;
-    }
-    case IR_STORE: {
-        struct ir_store *store = ir->ir;
-        reg_alloc_assign_claimed_reg(store->idx, allocator, live_range);
-        reg_alloc_assign_claimed_reg(store->body, allocator, live_range);
+static void assign_registers(struct ir_reg_alloc *info, struct ir_fn_decl *fn)
+{
+    struct ir_node *it = fn->body;
 
-        handle_spill(ir, store->idx, allocator);
-        break;
-    }
-    case IR_BIN: {
-        struct ir_bin *bin = ir->ir;
-        reg_alloc_assign_claimed_reg(bin->lhs, allocator, live_range);
-        reg_alloc_assign_claimed_reg(bin->rhs, allocator, live_range);
+    for (uint64_t i = 0; i < info->vars_count; ++i) {
+        struct ir_reg_var *v = &info->vars[i];
 
-        handle_spill(bin->parent, bin->lhs, allocator);
-        handle_spill(bin->parent, bin->rhs, allocator);
-        break;
+        if (v->used && !v->memory_only && !v->spilled && v->reg >= 0)
+            mark_used(info, v->class, v->reg);
     }
-    case IR_COND: {
-        struct ir_cond *cond = ir->ir;
-        reg_alloc_assign_claimed_reg(cond->cond, allocator, live_range);
 
-        handle_spill(ir, cond->cond, allocator);
-        break;
-    }
-    case IR_RET: {
-        struct ir_ret *ret = ir->ir;
-        if (ret->body)
-            reg_alloc_assign_claimed_reg(ret->body, allocator, live_range);
-        break;
-    }
-    default:
-        break;
-    }
-}
+    /* Home register of every allocation. */
+    for (struct ir_node *arg = fn->args; arg; arg = arg->next) {
+        if (arg->type != IR_ALLOCA)
+            continue;
 
-static void reg_alloc_assign_claimed_regs(
-    struct ir_node         *it,
-    struct reg_allocator   *allocator,
-    struct live_range_info *live_range
-) {
+        struct ir_alloca  *a = arg->ir;
+        struct ir_reg_var *v = &info->vars[a->idx];
+
+        if (!v->memory_only && !v->spilled && v->reg >= 0)
+            arg->claimed_reg = v->reg;
+    }
+
     while (it) {
-        reg_alloc_assign_claimed_reg(it, allocator, live_range);
-        it = it->next;
+        struct ir_node   *next = it->next;
+        struct assign_ctx ctx  = { .info = info, .fn = fn, .stmt = it };
+
+        if (it->type == IR_ALLOCA) {
+            struct ir_alloca  *a = it->ir;
+            struct ir_reg_var *v = &info->vars[a->idx];
+
+            if (!v->memory_only && !v->spilled && v->reg >= 0)
+                it->claimed_reg = v->reg;
+
+            it = next;
+            continue;
+        }
+
+        memset(ctx.scratch_of, 0xFF, sizeof (ctx.scratch_of));
+        visit_stmt_syms(assign_visitor, &ctx, it);
+
+        if (ctx.spill)
+            ir_insert_after(it, ctx.spill);
+
+        it = next;
     }
 }
 
@@ -332,44 +705,70 @@ static void reg_alloc_assign_claimed_regs(
  **                Traversal                 **
  **********************************************/
 
-static void reg_alloc_dump_lifetimes(struct live_range_info *live_range)
+void ir_reg_alloc_dump(FILE *stream, struct ir_fn_decl *fn)
 {
-    for (uint64_t i = 0; i < live_range->count; ++i) {
-        if (live_range->ranges[i].start == -1 ||
-            live_range->ranges[i].end   == -1 )
-            break;
+    const struct ir_reg_alloc *info = ir_reg_alloc_info(fn);
 
-        printf(
-            "Lifetime for t%-2lu = { %-2d - %-2d }\n",
+    if (!info) {
+        fprintf(stream, "`%s` is not register allocated\n", fn->name);
+        return;
+    }
+
+    fprintf(
+        stream,
+        "fun %s: %lu integer, %lu floating point registers, "
+        "%lu spills, %lu reloads\n",
+        fn->name, info->int_regs, info->float_regs,
+        info->spills, info->reloads
+    );
+
+    for (uint64_t i = 0; i < info->vars_count; ++i) {
+        const struct ir_reg_var *v = &info->vars[i];
+
+        if (!v->used || v->start == -1)
+            continue;
+
+        fprintf(
+            stream, "  t%-3lu %-5s [%3d, %3d] weight %-4lu ",
             i,
-            live_range->ranges[i].start,
-            live_range->ranges[i].end
+            v->class == IR_REG_CLASS_FLOAT ? "float" : "int",
+            v->start, v->end, v->weight
         );
+
+        if (v->memory_only)
+            fprintf(stream, "memory\n");
+        else if (v->spilled)
+            fprintf(stream, "spilled\n");
+        else
+            fprintf(stream, "#reg%d\n", v->reg);
     }
 }
 
-static void reg_alloc_fn(struct ir_fn_decl *ir)
+void ir_reg_alloc_fn(struct ir_fn_decl *fn, uint64_t int_regs, uint64_t float_regs)
 {
-    /* TODO: function args. */
-    struct interference_graph graph           = {0};
-    struct live_range_info    live_range_info = {0};
-    struct reg_allocator      allocator       = {0};
+    struct ir_reg_alloc     *info   = reg_alloc_info_of(fn, /*create=*/1);
+    struct reg_alloc_layout *layout = weak_calloc(1, sizeof (*layout));
 
-    reg_alloc_live_ranges(&live_range_info, ir->body);
-    reg_alloc_build_graph(&graph, &live_range_info);
-    reg_alloc(&graph, &allocator);
-    reg_alloc_assign_claimed_regs(ir->body, &allocator, &live_range_info);
-    reg_alloc_dump_lifetimes(&live_range_info);
+    memset(info, 0, sizeof (*info));
+    info->int_regs   = int_regs   > IR_REG_MAX_REGS ? IR_REG_MAX_REGS : int_regs;
+    info->float_regs = float_regs > IR_REG_MAX_REGS ? IR_REG_MAX_REGS : float_regs;
+
+    layout_build(layout, fn);
+    collect_vars(info, fn);
+    live_intervals(info, layout, fn);
+
+    color(info, IR_REG_CLASS_INT,   info->int_regs);
+    color(info, IR_REG_CLASS_FLOAT, info->float_regs);
+
+    assign_registers(info, fn);
+
+    weak_free(layout);
 }
 
-void ir_reg_alloc(struct ir_unit *unit, uint64_t hardware_regs)
+void ir_reg_alloc(struct ir_unit *unit, uint64_t int_regs, uint64_t float_regs)
 {
-    reg_alloc_max_regs = hardware_regs;
+    ir_reg_alloc_reset();
 
-    struct ir_node *it = unit->fn_decls;
-    while (it) {
-        struct ir_fn_decl *decl = it->ir;
-        reg_alloc_fn(decl);
-        it = it->next;
-    }
+    for (struct ir_node *it = unit->fn_decls; it; it = it->next)
+        ir_reg_alloc_fn(it->ir, int_regs, float_regs);
 }

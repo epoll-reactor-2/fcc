@@ -8,50 +8,25 @@
 #include "back_end/risc_v.h"
 
 /**********************************************
- **          Register allocation             **
+ **            Scratch registers             **
  **********************************************/
 
-#define MAX_REGISTERS  32
-#define FREE_REG_START  5  // Start from `t0` (register 5)
-#define FREE_REG_END   31  // End at `t6` (register 31)
+/* Materializing an immediate which does not fit the instruction
+   needs a register. Everything but `t0` and `t1` either holds a
+   value of the function being generated (the register allocator
+   owns the `s*` pool) or belongs to the calling convention, so
+   those two are the only ones free to be taken, and only for the
+   duration of a single instruction.
 
-static int reg_lru[MAX_REGISTERS] = {0};
-
-__attribute__ ((constructor)) static void init_lru()
+   `t0` is also `back_end_reg_scratch`, which the code generator
+   may be using as an operand of the very instruction being
+   encoded, hence the fallback. */
+static int scratch_reg(int rds, int r)
 {
-    int idx = 0;
-    for (int i = FREE_REG_START; i <= FREE_REG_END; i++) {
-        reg_lru[idx++] = i;
-    }
-}
+    if (r == risc_v_reg_t0 || rds == risc_v_reg_t0)
+        return risc_v_reg_t1;
 
-static void update_lru(int reg)
-{
-    int i;
-    for (i = 0; i < MAX_REGISTERS; i++) {
-        if (reg_lru[i] == reg) {
-            break;
-        }
-    }
-    /* Shift elements to the left */
-    for (int j = i; j < MAX_REGISTERS - 1; j++) {
-        reg_lru[j] = reg_lru[j + 1];
-    }
-    /* Place the used register at the end */
-    reg_lru[MAX_REGISTERS - 1] = reg;
-}
-
-static int allocate_register()
-{
-    for (int i = FREE_REG_START; i <= FREE_REG_END; i++) {
-        /* Reclaim the least recently used register */
-        if (reg_lru[0] == i) {
-            int reg = reg_lru[0];
-            update_lru(reg);
-            return reg;
-        }
-    }
-    return -1;
+    return risc_v_reg_t0;
 }
 
 /**********************************************
@@ -153,13 +128,22 @@ static void risc_v_s_op_internal(int op, int reg, int addr, int off)
     put(code, 4);
 }
 
+static void risc_v_native_setreg32s(int reg, int imm);
+
 static void risc_v_s_op(int op, int reg, int addr, int off)
 {
     if (risc_v_is_valid_imm(off)) {
         risc_v_s_op_internal(op, reg, addr, off);
-    } else {
-        /* TODO: Claim regs. */
+        return;
     }
+
+    /* Form the address in a scratch register and store at
+       offset 0 of it. */
+    int rtmp = scratch_reg(reg, addr);
+
+    risc_v_native_setreg32s(rtmp, off);
+    risc_v_r_op(risc_v_R_add, rtmp, rtmp, addr);
+    risc_v_s_op_internal(op, reg, rtmp, 0);
 }
 
 /* Set native register reg to sign-extended 32-bit imm */
@@ -209,42 +193,23 @@ static void risc_v_i_op(int op, int rds, int r, int32_t imm)
             risc_v_i_op_internal(op, rds, r, imm >> 1);
             risc_v_i_op_internal(op, rds, rds, imm - (imm >> 1));
         } else {
-            fflush(stdout);
-            /* Reclaim register, load 32-bit imm, use in R-type op. */
-            int rtmp = allocate_register();
-            if (rtmp == -1) {
-                printf("No regs\n");
-                fflush(stdout);
-                abort();
-            }
-            printf("1 Allocated %d\n", rtmp);
-            fflush(stdout);
+            /* Materialize the immediate, then use the R-type
+               flavour of the operation. */
+            int rtmp = scratch_reg(rds, r);
+
             risc_v_native_setreg32(rtmp, imm);
             risc_v_r_op(risc_v_i_to_r(op), rds, r, rtmp);
-            update_lru(rtmp);
         }
     } else {
+        /* Load from an offset which does not fit: add its upper
+           part to the base and keep the lower part in the
+           instruction. */
         int32_t imm_lo = sign_extend(imm, 12);
-        printf("%x sign extend %x\n", imm, imm_lo);
-        int rtmp = allocate_register();
-        if (rtmp == -1) {
-            printf("No regs\n");
-            fflush(stdout);
-            abort();
-        }
-        printf("2 Allocated %d\n", rtmp);
-        fflush(stdout);
+        int     rtmp   = scratch_reg(rds, r);
 
         risc_v_lui(rtmp, imm - imm_lo);
-        printf("lui %d, %x\n", rtmp, imm - imm_lo);
-
         risc_v_r_op(risc_v_R_add, rtmp, rtmp, r);
-        printf("add %d, %d, %d\n", rtmp, rtmp, r);
-
         risc_v_i_op_internal(op, rds, rtmp, imm_lo);
-        printf("lb %d, %d, %x\n", rds, rtmp, imm_lo);
-
-        update_lru(rtmp);
     }
 }
 

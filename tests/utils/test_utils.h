@@ -59,6 +59,11 @@
 #define __target_exec    "./"
 #endif /* CONFIG_USE_BACKEND_* */
 
+/* Seconds a generated program is given to run. A miscompiled
+   program may never reach the exit syscall, and the test suite
+   must not hang on it. */
+#define __target_exec_timeout 5
+
 extern FILE *yyin;
 extern int yylex();
 extern int yylex_destroy();

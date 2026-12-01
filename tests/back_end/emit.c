@@ -39,7 +39,10 @@ static int32_t run_executable(const char *elf_path)
     size_t got = 0;
     int    rc  = 0;
 
-    snprintf(cmd, sizeof (cmd) - 1, "%s %s", __target_exec, elf_path);
+    snprintf(
+        cmd, sizeof (cmd) - 1,
+        "timeout %d %s %s", __target_exec_timeout, __target_exec, elf_path
+    );
 
     printf("Running: %s\n", cmd);
 
@@ -76,8 +79,9 @@ void __gen_test(const char *path, const char *filename, FILE *out_stream)
 
     struct ir_unit ir = gen_ir(path);
     ir_type_pass(&ir);
-    ir_opt_reorder(&ir);
     ir_cfg_build(&ir);
+    ir_opt_reorder(&ir);
+    ir_opt_motion(&ir);
     ir_dump_unit(stdout, &ir);
     back_end_gen(&ir);
     ir_unit_cleanup(&ir);

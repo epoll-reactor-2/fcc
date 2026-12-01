@@ -134,12 +134,12 @@ static void ir_dump_store(FILE *mem, struct ir_store *ir)
 
 static void ir_dump_push(FILE *mem, struct ir_push *ir)
 {
-    fprintf(mem, "push #reg%d", ir->reg);
+    fprintf(mem, "spill #reg%d -> t%lu", ir->reg, ir->sym_idx);
 }
 
-static void ir_dump_pop(FILE *mem, struct ir_push *ir)
+static void ir_dump_pop(FILE *mem, struct ir_pop *ir)
 {
-    fprintf(mem, "pop #reg%d", ir->reg);
+    fprintf(mem, "reload #reg%d <- t%lu", ir->reg, ir->sym_idx);
 }
 
 static void ir_dump_bin(FILE *mem, struct ir_bin *ir)
@@ -214,7 +214,7 @@ static void ir_dump_fn_decl(FILE *mem, struct ir_fn_decl *ir)
 
     it = ir->body;
     while (it) {
-        if (it->type == IR_PHI)
+        if (it->type == IR_PHI || it->instr_idx == IR_NO_INSTR_IDX)
             fprintf(mem, "\n            ");
         else
             fprintf(mem, "\n% 8lu:   ", it->instr_idx);

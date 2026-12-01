@@ -148,18 +148,34 @@ struct ir_node *ir_store_sym_init(uint64_t idx, struct ir_node *body)
     return ir_store_init(ir_sym_init(idx), body);
 }
 
-struct ir_node *ir_push_init(int reg)
+struct ir_node *ir_push_init(int reg, uint64_t sym_idx, bool is_float)
 {
     struct ir_push *push = weak_calloc(1, sizeof (struct ir_push));
-    push->reg = reg;
-    return ir_node_init(IR_PUSH, push);
+    struct ir_node *node = NULL;
+
+    push->reg      = reg;
+    push->sym_idx  = sym_idx;
+    push->is_float = is_float;
+
+    node              = ir_node_init(IR_PUSH, push);
+    node->instr_idx   = IR_NO_INSTR_IDX;
+    node->claimed_reg = reg;
+    return node;
 }
 
-struct ir_node *ir_pop_init(int reg)
+struct ir_node *ir_pop_init(int reg, uint64_t sym_idx, bool is_float)
 {
-    struct ir_pop *pop = weak_calloc(1, sizeof (struct ir_pop));
-    pop->reg = reg;
-    return ir_node_init(IR_POP, pop);
+    struct ir_pop  *pop  = weak_calloc(1, sizeof (struct ir_pop));
+    struct ir_node *node = NULL;
+
+    pop->reg      = reg;
+    pop->sym_idx  = sym_idx;
+    pop->is_float = is_float;
+
+    node              = ir_node_init(IR_POP, pop);
+    node->instr_idx   = IR_NO_INSTR_IDX;
+    node->claimed_reg = reg;
+    return node;
 }
 
 struct ir_node *ir_bin_init(enum token_type op, struct ir_node *lhs, struct ir_node *rhs)

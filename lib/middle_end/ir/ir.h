@@ -30,9 +30,11 @@ enum ir_type {
         \note Unary operators such as ++ and -- are transformed
               to binary operator. */
     IR_BIN,
-    /** Push to RAM. */
+    /** Spill: store a hardware register to the stack slot of
+        a variable. Inserted by the register allocator. */
     IR_PUSH,
-    /** Pop from RAM. */
+    /** Reload: load the stack slot of a variable into a
+        hardware register. Inserted by the register allocator. */
     IR_POP,
     /** Unconditional jump. */
     IR_JUMP,
@@ -65,9 +67,26 @@ enum {
     /** Special value used to indicate that `claimed_reg`
         is not suitable for given IR node.
 
-        TODO: Specify where is used. */
+        Set on every node by ir_node_init(). The register
+        allocator (middle_end/ir/regalloc.h) replaces it with a
+        virtual register number on the nodes it was able to keep
+        in a register:
+        - IR_ALLOCA        the home register of the variable;
+        - IR_SYM           register holding the value at this
+                           point of the program (either the home
+                           register of the variable or a scratch
+                           register filled by a preceding IR_POP);
+        - IR_PUSH/IR_POP   register being spilled / reloaded.
+
+        Nodes left at IR_NO_CLAIMED_REG refer to memory and are
+        to be loaded/stored by the code generator itself. */
     IR_NO_CLAIMED_REG = 0xFFFF
 };
+
+/** Instruction index of a node which was not produced by the IR
+    generator (spill and reload code), hence cannot be a branch
+    target. */
+#define IR_NO_INSTR_IDX ((uint64_t) -1)
 
 /** This IR node designed to be able to represent
     Control Flow Graph (CFG). Each concrete IR node has
@@ -213,12 +232,24 @@ struct ir_bin {
     struct ir_node  *parent;
 };
 
+/** Spill. Stores \c reg to the stack slot of the variable
+    \c sym_idx.
+
+    \note `reg` is a virtual register number, exactly as
+          `ir_node::claimed_reg`. */
 struct ir_push {
-    int reg;
+    int      reg;
+    uint64_t sym_idx;
+    /** Floating point register class. */
+    bool     is_float;
 };
 
+/** Reload. Loads the stack slot of the variable \c sym_idx
+    into \c reg. */
 struct ir_pop {
-    int reg;
+    int      reg;
+    uint64_t sym_idx;
+    bool     is_float;
 };
 
 struct ir_jump {
@@ -345,8 +376,8 @@ wur struct ir_node *ir_sym_ptr_init(uint64_t idx);
 wur struct ir_node *ir_store_init(struct ir_node *idx, struct ir_node *body);
 wur struct ir_node *ir_store_sym_init(uint64_t idx, struct ir_node *body);
 
-wur struct ir_node *ir_push_init(int reg);
-wur struct ir_node *ir_pop_init(int reg);
+wur struct ir_node *ir_push_init(int reg, uint64_t sym_idx, bool is_float);
+wur struct ir_node *ir_pop_init(int reg, uint64_t sym_idx, bool is_float);
 
 wur struct ir_node *ir_bin_init(enum token_type op, struct ir_node *lhs, struct ir_node *rhs);
 wur struct ir_node *ir_jump_init(uint64_t idx);

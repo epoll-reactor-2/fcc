@@ -168,9 +168,6 @@ static const int back_end_freg_pool[] = {
 
 #define back_end_reg_pool_size      __weak_array_size(back_end_reg_pool)
 #define back_end_freg_pool_size     __weak_array_size(back_end_freg_pool)
-#define back_end_frame_size         ((back_end_reg_pool_size + back_end_freg_pool_size) * 8)
-#define back_end_f_frame_size        (back_end_reg_pool_size * 8)
-#define back_end_locals_off           back_end_frame_size
 
 /* Scratch integer register, used to materialize floating point
    immediates. Never holds a value across instructions. */
