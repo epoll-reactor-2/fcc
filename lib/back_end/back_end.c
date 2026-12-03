@@ -1,3 +1,9 @@
+/* back_end.c - ISA-agnostic basic utilities.
+ * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
+ *
+ * This file is distributed under the MIT license.
+ */
+
 #include "back_end/back_end.h"
 #include "back_end/elf.h"
 #include "util/compiler.h"
@@ -17,7 +23,7 @@ void back_end_seek_set(uint64_t seek)
     text_seek = seek;
 }
 
-void put(uint8_t *code, uint64_t size)
+void back_end_put(const uint8_t *code, uint64_t size)
 {
     /* Writes `size` bytes at the current seek. Already emitted
        bytes are overwritten in place (needed to patch jumps and
@@ -96,4 +102,5 @@ void back_end_emit(struct codegen_output *output, const char *path)
 
     output_code = NULL;
     text_section = NULL;
+    text_seek = 0;
 }

@@ -6,10 +6,6 @@ LIB     = libweak_compiler.so
 LEX_SRC = ../build/src/lex.yy.c
 LEX_OBJ = $(LEX_SRC:.c=.o)
 
-ifeq ($(USE_BACKEND_RISC_V), 1)
-SRC += back_end/risc_v.c
-endif
-
 ifeq ($(USE_BACKEND_X86_64), 1)
 endif
 

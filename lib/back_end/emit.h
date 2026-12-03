@@ -7,8 +7,6 @@
 #ifndef WEAK_COMPILER_BACKEND_EMIT_H
 #define WEAK_COMPILER_BACKEND_EMIT_H
 
-#include "back_end/elf.h"
-
 struct ir_unit;
 
 void back_end_gen(struct ir_unit *unit);

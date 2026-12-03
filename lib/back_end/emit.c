@@ -7,6 +7,12 @@
 #include "back_end/emit.h"
 #include "back_end/back_end.h"
 
+#ifdef CONFIG_USE_BACKEND_RISC_V
+# include "back_end/risc_v.h"
+#else
+# error "No target ISA selected"
+#endif
+
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/regalloc.h"
@@ -19,7 +25,7 @@
 #include <string.h>
 
 /**********************************************
- * Per unit / per function state              *
+ ** Per unit / per function state            **
  **********************************************/
 
 /* key:   CRC-32 name of a function
@@ -63,7 +69,7 @@ static struct ir_node            *back_end_fn_last_stmt; /* Last statement being
 static int64_t                    back_end_fn_epilogue;  /* .text offset of the epilogue. */
 
 /**********************************************
- * Register budget                            *
+ ** Register budget                          **
  **********************************************/
 
 /* Registers of each pool reserved for intermediate results of
@@ -114,11 +120,10 @@ static int back_end_hw_reg(int virtual_reg)
 {
     uint64_t idx = (uint64_t) (back_end_tmp_regs + virtual_reg);
 
-    if (virtual_reg < 0 || idx >= back_end_reg_pool_size)
+    if (virtual_reg < 0 || idx >= back_end_reg_pool_size) {
         weak_fatal_error("Bad virtual register #reg%d", virtual_reg);
-
+    }
     back_end_reg_touch(idx);
-
     return back_end_reg_pool[idx];
 }
 
@@ -126,11 +131,10 @@ static int back_end_hw_freg(int virtual_reg)
 {
     uint64_t idx = (uint64_t) (back_end_ftmp_regs + virtual_reg);
 
-    if (virtual_reg < 0 || idx >= back_end_freg_pool_size)
+    if (virtual_reg < 0 || idx >= back_end_freg_pool_size) {
         weak_fatal_error("Bad virtual floating point register #reg%d", virtual_reg);
-
+    }
     back_end_freg_touch(idx);
-
     return back_end_freg_pool[idx];
 }
 
@@ -139,9 +143,9 @@ static int back_end_hw_freg(int virtual_reg)
    integer as far as registers are concerned. */
 static bool back_end_var_in_float_reg(uint64_t idx)
 {
-    if (!back_end_fn_regs || idx >= back_end_fn_regs->vars_count)
+    if (!back_end_fn_regs || idx >= back_end_fn_regs->vars_count) {
         return 0;
-
+    }
     return back_end_fn_regs->vars[idx].class == IR_REG_CLASS_FLOAT;
 }
 
@@ -154,15 +158,15 @@ static int back_end_sym_hw_reg(struct ir_node *node)
 {
     struct ir_sym *sym = NULL;
 
-    if (node->type != IR_SYM || node->claimed_reg == IR_NO_CLAIMED_REG)
+    if (node->type != IR_SYM || node->claimed_reg == IR_NO_CLAIMED_REG) {
         return -1;
-
+    }
     sym = node->ir;
 
     /* Taking an address requires a stack slot. */
-    if (sym->addr_of)
+    if (sym->addr_of) {
         return -1;
-
+    }
     return back_end_var_in_float_reg(sym->idx)
          ? back_end_hw_freg(node->claimed_reg)
          : back_end_hw_reg(node->claimed_reg);
@@ -174,37 +178,37 @@ static int back_end_operand_reg(struct ir_node *node, bool want_float)
 {
     struct ir_sym *sym = NULL;
 
-    if (node->type != IR_SYM)
+    if (node->type != IR_SYM) {
         return -1;
-
+    }
     sym = node->ir;
 
-    if (sym->deref || sym->addr_of)
+    if (sym->deref || sym->addr_of) {
         return -1;
-
-    if (back_end_var_in_float_reg(sym->idx) != want_float)
+    }
+    if (back_end_var_in_float_reg(sym->idx) != want_float) {
         return -1;
-
+    }
     return back_end_sym_hw_reg(node);
 }
 
 /**********************************************
- * Helpers                                    *
+ ** Helpers                                  **
  **********************************************/
 
 static int64_t back_end_offset_of(uint64_t idx)
 {
-    if (idx >= back_end_max_symbols || back_end_sym_off[idx] < 0)
+    if (idx >= back_end_max_symbols || back_end_sym_off[idx] < 0) {
         weak_fatal_error("Cannot get stack offset for `t%lu`", idx);
-
+    }
     return back_end_sym_off[idx];
 }
 
 static int back_end_bytes_of(uint64_t idx)
 {
-    if (idx >= back_end_max_symbols || back_end_sym_bytes[idx] <= 0)
+    if (idx >= back_end_max_symbols || back_end_sym_bytes[idx] <= 0) {
         weak_fatal_error("Cannot get size for `t%lu`", idx);
-
+    }
     return back_end_sym_bytes[idx];
 }
 
@@ -212,14 +216,14 @@ static int back_end_array_elem_of(struct ir_node *node)
 {
     struct ir_sym *sym = NULL;
 
-    if (node->type != IR_SYM)
+    if (node->type != IR_SYM) {
         return 0;
-
+    }
     sym = node->ir;
 
-    if (sym->deref || sym->idx >= back_end_max_symbols)
+    if (sym->deref || sym->idx >= back_end_max_symbols) {
         return 0;
-
+    }
     return back_end_sym_elem[sym->idx];
 }
 
@@ -253,9 +257,9 @@ static void back_end_store_scalar(int src, int base, int off, int bytes)
 
 static int back_end_pool_reg(uint64_t depth)
 {
-    if (depth >= back_end_tmp_regs)
+    if (depth >= back_end_tmp_regs) {
         weak_fatal_error("Expression is too deep (%lu), no free registers", depth);
-
+    }
     back_end_reg_touch(depth);
 
     return back_end_reg_pool[depth];
@@ -263,9 +267,9 @@ static int back_end_pool_reg(uint64_t depth)
 
 static int back_end_fpool_reg(uint64_t depth)
 {
-    if (depth + 1 >= back_end_ftmp_regs)
+    if (depth + 1 >= back_end_ftmp_regs) {
         weak_fatal_error("Expression is too deep (%lu), no free registers", depth);
-
+    }
     back_end_freg_touch(depth);
 
     return back_end_freg_pool[depth];
@@ -280,7 +284,7 @@ static int back_end_fpool_zero_reg()
 }
 
 /**********************************************
- * Expression types                           *
+ ** Expression types                         **
  **********************************************/
 
 static bool back_end_tok_is_cmp(enum token_type op)
@@ -324,8 +328,9 @@ static bool back_end_is_float_expr(struct ir_node *ir)
         return back_end_is_float_sym(ir->ir);
     case IR_BIN: {
         struct ir_bin *bin = ir->ir;
-        if (back_end_tok_is_cmp(bin->op))
+        if (back_end_tok_is_cmp(bin->op)) {
             return 0;
+        }
         return back_end_is_float_expr(bin->lhs);
     }
     case IR_FN_CALL:
@@ -339,21 +344,21 @@ static bool back_end_is_float_expr(struct ir_node *ir)
    neither narrowing nor a comparison against zero. */
 static bool back_end_yields_boolean(struct ir_node *ir)
 {
-    if (ir->type != IR_BIN)
+    if (ir->type != IR_BIN) {
         return 0;
-
+    }
     return back_end_tok_is_cmp(((struct ir_bin *) ir->ir)->op);
 }
 
 /**********************************************
- * Stack frame                                *
+ ** Stack frame                              **
  **********************************************/
 
 static uint64_t back_end_alloca_bytes(struct ir_alloca *a)
 {
-    if (a->ptr_depth > 0)
+    if (a->ptr_depth > 0) {
         return 8;
-
+    }
     return ir_type_size(a->dt);
 }
 
@@ -361,9 +366,9 @@ static uint64_t back_end_alloca_array_bytes(struct ir_alloca_array *a)
 {
     uint64_t siz = 1;
 
-    for (uint64_t i = 0; i < a->arity_size; ++i)
+    for (uint64_t i = 0; i < a->arity_size; ++i) {
         siz *= a->arity[i];
-
+    }
     return siz * ir_type_size(a->dt);
 }
 
@@ -378,9 +383,9 @@ static bool back_end_var_in_reg(uint64_t idx)
 {
     const struct ir_reg_var *v = NULL;
 
-    if (!back_end_fn_regs || idx >= back_end_fn_regs->vars_count)
+    if (!back_end_fn_regs || idx >= back_end_fn_regs->vars_count) {
         return 0;
-
+    }
     v = &back_end_fn_regs->vars[idx];
 
     return v->used && !v->memory_only && !v->spilled && v->reg >= 0;
@@ -388,17 +393,16 @@ static bool back_end_var_in_reg(uint64_t idx)
 
 static void back_end_reserve_slot(uint64_t idx, uint64_t bytes, uint64_t *off)
 {
-    if (idx >= back_end_max_symbols)
+    if (idx >= back_end_max_symbols) {
         weak_fatal_error("Too many symbols (t%lu)", idx);
-
+    }
     back_end_sym_bytes[idx] = (int) (bytes > 8 ? 8 : bytes);
 
     /* Its home register is the only place it lives. */
-    if (back_end_var_in_reg(idx))
+    if (back_end_var_in_reg(idx)) {
         return;
-
+    }
     back_end_sym_off[idx] = (int64_t) *off;
-
     *off += back_end_align_up_8(bytes);
 }
 
@@ -437,9 +441,9 @@ static uint64_t back_end_assign_slots(struct ir_fn_decl *fn)
     uint64_t off = (uint64_t) back_end_save_area;
 
     for (struct ir_node *it = fn->args; it; it = it->next) {
-        if (it->type != IR_ALLOCA)
+        if (it->type != IR_ALLOCA) {
             weak_fatal_error("Only scalar function arguments are supported");
-
+        }
         struct ir_alloca *a = it->ir;
         back_end_reserve_slot(a->idx, back_end_alloca_bytes(a), &off);
     }
@@ -484,18 +488,18 @@ static void back_end_reload_pool()
 {
     for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
         if (back_end_save_off[i] >= 0) {
-            back_end_native_load_reg(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
+            back_end_native_ld(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
         }
     }
     for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
         if (back_end_fsave_off[i] >= 0) {
-            back_end_native_load_freg(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
+            back_end_native_flw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
         }
     }
 }
 
 /**********************************************
- * Expressions                                *
+ ** Expressions                              **
  **********************************************/
 
 static void back_end_put_expr (struct ir_node *ir, int dst,  int depth);
@@ -574,7 +578,7 @@ static void back_end_put_sym(struct ir_node *node, int dst)
             : ir_type_size(sym->type_info.dt);
 
         /* Load the pointer itself, then the pointee. */
-        back_end_native_load_reg(dst, back_end_reg_sp, (int) off);
+        back_end_native_ld(dst, back_end_reg_sp, (int) off);
         back_end_load_scalar(dst, dst, 0, (int) bytes);
         return;
     }
@@ -601,7 +605,7 @@ static void back_end_put_fsym(struct ir_node *node, int fdst)
     off = back_end_offset_of(sym->idx);
 
     if (sym->deref) {
-        back_end_native_load_reg(back_end_reg_scratch, back_end_reg_sp, (int) off);
+        back_end_native_ld(back_end_reg_scratch, back_end_reg_sp, (int) off);
         back_end_native_flw(fdst, back_end_reg_scratch, 0);
         return;
     }
@@ -644,8 +648,6 @@ static void back_end_put_bin_op(enum token_type op, int dst, int l, int r)
         back_end_native_xori(dst, dst, 1);
         break;
     case TOK_AND:
-        /* `l` and `r` may be the home register of a variable, so
-           both are read before `dst` is written. */
         back_end_native_snez(back_end_reg_scratch, r);
         back_end_native_snez(dst, l);
         back_end_native_and (dst, dst, back_end_reg_scratch);
@@ -674,7 +676,6 @@ static void back_end_put_f_bin_op(enum token_type op, int fdst, int l, int r)
     }
 }
 
-/* Comparison of two floats, the result is an integer 0 or 1. */
 static void back_end_put_f_cmp(enum token_type op, int dst, int l, int r)
 {
     switch (op) {
@@ -690,13 +691,11 @@ static void back_end_put_f_cmp(enum token_type op, int dst, int l, int r)
     case TOK_AND:
     case TOK_OR: {
         int zero = back_end_fpool_zero_reg();
-
         back_end_native_fzero(zero);
         back_end_native_feq (dst, l, zero);
         back_end_native_xori(dst, dst, 1);
         back_end_native_feq (back_end_reg_scratch, r, zero);
         back_end_native_xori(back_end_reg_scratch, back_end_reg_scratch, 1);
-
         if (op == TOK_AND) {
             back_end_native_and(dst, dst, back_end_reg_scratch);
         } else {
@@ -712,9 +711,6 @@ static void back_end_put_f_cmp(enum token_type op, int dst, int l, int r)
     }
 }
 
-/* An operand already sitting in a register is used as it is,
-   which is the whole point of the register allocator: only the
-   operands living in memory cost a load into a temporary. */
 static void back_end_put_bin_float(struct ir_bin *bin, int dst, int depth)
 {
     int lhs = back_end_operand_reg(bin->lhs, /*want_float=*/1);
@@ -745,17 +741,14 @@ static void back_end_put_bin_integral(struct ir_bin *bin, int dst, int depth)
     back_end_put_bin_op(bin->op, dst, lhs, rhs);
 }
 
-/* `base + index` of an array, where the index counts elements
-   and the address needs bytes. */
 static void back_end_put_array_addr(struct ir_bin *bin, int dst, int depth, int elem)
 {
-    struct ir_node *index   = bin->rhs;
-    int             shift   = 0;
-    int             idx_reg = -1;
+    struct ir_node *index = bin->rhs;
+    int shift = 0;
 
-    for (int i = elem; i > 1; i >>= 1)
+    for (int i = elem; i > 1; i >>= 1) {
         ++shift;
-
+    }
     if (index->type == IR_IMM) {
         struct ir_imm *imm = index->ir;
         int            at  = 0;
@@ -776,7 +769,7 @@ static void back_end_put_array_addr(struct ir_bin *bin, int dst, int depth, int 
         return;
     }
 
-    idx_reg = back_end_operand_reg(index, /*want_float=*/0);
+    int idx_reg = back_end_operand_reg(index, /*want_float=*/0);
     if (idx_reg < 0) {
         idx_reg = back_end_pool_reg(depth + 1);
         back_end_put_expr(index, idx_reg, depth + 1);
@@ -832,10 +825,6 @@ static void back_end_put_call(struct ir_fn_call *call)
     int             fargc = 0;
     struct ir_node *arg   = call->args;
 
-    /* Arguments are plain symbols or immediates (guaranteed by the
-       IR generator), so each of them lowers to a couple of
-       instructions and cannot clobber the already prepared argument
-       registers. */
     while (arg) {
         bool is_float = back_end_is_float_expr(arg);
         int  dst      = 0;
@@ -941,7 +930,7 @@ static void back_end_put_fexpr(struct ir_node *ir, int fdst, int depth)
 }
 
 /**********************************************
- * Statements                                 *
+ ** Statements                               **
  **********************************************/
 
 static void back_end_put_jmp_to(uint64_t instr_idx)
@@ -999,7 +988,7 @@ static void back_end_put_store(struct ir_store *store)
             int addr = to_reg;
             if (addr < 0) {
                 addr = back_end_reg_scratch;
-                back_end_native_load_reg(addr, back_end_reg_sp, (int) back_end_offset_of(to->idx));
+                back_end_native_ld(addr, back_end_reg_sp, (int) back_end_offset_of(to->idx));
             }
             back_end_native_fsw(fsrc, addr, 0);
         } else {
@@ -1018,7 +1007,7 @@ static void back_end_put_store(struct ir_store *store)
         int addr = to_reg;
         if (addr < 0) {
             addr = back_end_pool_reg(1);
-            back_end_native_load_reg(addr, back_end_reg_sp, (int) back_end_offset_of(to->idx));
+            back_end_native_ld(addr, back_end_reg_sp, (int) back_end_offset_of(to->idx));
         }
         back_end_store_scalar(src, addr, 0, (int) bytes);
         return;
@@ -1028,7 +1017,7 @@ static void back_end_put_store(struct ir_store *store)
 }
 
 /**********************************************
- * Spill and reload                           *
+ ** Spill & reload                           **
  **********************************************/
 
 /* Both are produced by the register allocator and refer to the
@@ -1052,7 +1041,7 @@ static void back_end_put_reload(struct ir_pop *pop)
     int off = (int) back_end_offset_of(pop->sym_idx);
 
     if (pop->is_float) {
-        back_end_native_load_freg(back_end_hw_freg(pop->reg), back_end_reg_sp, off);
+        back_end_native_flw(back_end_hw_freg(pop->reg), back_end_reg_sp, off);
     } else {
         back_end_load_scalar(
             back_end_hw_reg(pop->reg), back_end_reg_sp, off,
@@ -1075,12 +1064,10 @@ static void back_end_put_ret(struct ir_node *node, bool tail)
     if (ret->body) {
         if (back_end_fn_ret_type == D_T_FLOAT) {
             int src = back_end_fpool_reg(0);
-
             back_end_put_fexpr(ret->body, src, 0);
             back_end_native_fmv(back_end_float_return_reg(), src);
         } else {
             int src = back_end_pool_reg(0);
-
             back_end_put_expr(ret->body, src, 0);
             back_end_native_mv(back_end_return_reg(), src);
         }
@@ -1175,7 +1162,7 @@ static void back_end_put_instr(struct ir_node *ir)
 }
 
 /**********************************************
- * Functions                                  *
+ ** Functions                                **
  **********************************************/
 
 static void back_end_apply_jmp_fixups()
