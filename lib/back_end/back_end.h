@@ -9,6 +9,16 @@
 
 #include "back_end/elf.h"
 
+/**********************************************
+ * Target ISA selection                       *
+ **********************************************/
+
+#ifdef CONFIG_USE_BACKEND_RISC_V
+# include "back_end/risc_v.h"
+#else
+# error "No target ISA selected"
+#endif
+
 void back_end_init(struct codegen_output *output);
 void back_end_emit(struct codegen_output *output, const char *path);
 void back_end_emit_sym(const char *name, uint64_t off);
@@ -24,6 +34,9 @@ void back_end_seek_set(uint64_t seek);
 void put(uint8_t *code, uint64_t size);
 
 int  back_end_return_reg();
+/* Registers holding the `idx`'th argument of a call, as stated
+   by the calling convention of the target. */
+int  back_end_arg_reg(int idx);
 
 void back_end_native_add    (int dst, int reg1, int reg2);
 void back_end_native_addi   (int dst, int reg1, int imm);
@@ -44,15 +57,27 @@ void back_end_native_sltu   (int dst, int reg1, int reg2);
 void back_end_native_slti   (int dst, int reg1, int imm);
 void back_end_native_sltiu  (int dst, int reg1, int imm);
 void back_end_native_andi   (int dst, int reg1, int imm);
+void back_end_native_slli   (int dst, int reg1, int imm);
 void back_end_native_ori    (int dst, int reg1, int imm);
 void back_end_native_mv     (int dst, int reg1);
 
 void back_end_native_li     (int dst,           int imm);
 
+/* dst = reg1 != 0, dst = reg1 == 0. Zero comparisons of the
+   targets lacking a zero register cost an extra instruction, so
+   they are kept behind the interface. */
+void back_end_native_snez   (int dst, int reg1);
+void back_end_native_seqz   (int dst, int reg1);
+
+/* Sign extend the lower 32 bits of `reg1`. Nothing to do on the
+   32-bit targets. */
+void back_end_native_sext_w (int dst, int reg1);
+
 /**********************************************
  * Floating point (single precision)          *
  **********************************************/
 int  back_end_float_return_reg();
+int  back_end_float_arg_reg(int idx);
 
 void back_end_native_flw    (int fdst, int addr, int off);
 void back_end_native_fsw    (int fsrc, int addr, int off);
@@ -71,6 +96,10 @@ void back_end_native_fmv_w_x(int fdst, int reg);
 void back_end_native_fmv_x_w(int dst,  int freg);
 /* Floating point register copy. */
 void back_end_native_fmv    (int fdst, int freg);
+/* Materialize a single precision constant given by its bit
+   pattern, and 0.0 as the most common one of them. */
+void back_end_native_fli    (int fdst, int bits);
+void back_end_native_fzero  (int fdst);
 
 /* Value preserving conversions. */
 void back_end_native_fcvt_s_w(int fdst, int reg);
@@ -88,6 +117,16 @@ void back_end_native_sh     (int dst, int addr, int off);
 void back_end_native_sw     (int dst, int addr, int off);
 void back_end_native_sd     (int dst, int addr, int off);
 
+/* Transfers of a whole register, used to preserve the pools and
+   to keep pointers. The width is the one of the target, so the
+   code generator needs `back_end_reg_save_bytes` bytes of stack
+   for an integer register and `back_end_freg_save_bytes` for a
+   floating point one. */
+void back_end_native_load_reg  (int dst,  int addr, int off);
+void back_end_native_store_reg (int src,  int addr, int off);
+void back_end_native_load_freg (int fdst, int addr, int off);
+void back_end_native_store_freg(int fsrc, int addr, int off);
+
 void back_end_native_ret    ();
 void back_end_native_call   (int off);
 void back_end_native_jmp    (int off);
@@ -97,9 +136,15 @@ void back_end_native_ecall  ();
 
 void back_end_native_beq    (int reg1, int reg2, int off);
 void back_end_native_bne    (int reg1, int reg2, int off);
+void back_end_native_beqz   (int reg, int off);
 
 /* Size in bytes of one native instruction. */
 int  back_end_instr_size();
+/* Sizes in bytes of the sequences emitted by the jump and the
+   branch above. Needed to jump over them: offsets are counted
+   from the first byte of the branch itself. */
+int  back_end_jmp_size();
+int  back_end_branch_size();
 
 void back_end_native_syscall_0(int syscall);
 void back_end_native_syscall_1(int syscall, int _1);
@@ -111,5 +156,10 @@ void back_end_native_syscall_6(int syscall, int _1, int _2, int _3, int _4, int 
 
 void back_end_native_prologue(int stack_usage);
 void back_end_native_epilogue(int stack_usage);
+
+/* The entry stub, which calls `main` at `main_off` and leaves
+   through the exit facility of the target. Always occupies
+   `back_end_start_size` bytes. */
+void back_end_native_start(uint64_t main_off);
 
 #endif // WEAK_COMPILER_BACKEND_BACKEND_H

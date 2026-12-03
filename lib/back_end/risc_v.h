@@ -4,6 +4,11 @@
  * This file is distributed under the MIT license.
  */
 
+#ifndef WEAK_COMPILER_BACKEND_RISC_V_H
+#define WEAK_COMPILER_BACKEND_RISC_V_H
+
+#include "util/compiler.h"
+
 /**********************************************
  **           Instruction codes              **
  **********************************************/
@@ -174,6 +179,10 @@ static const int back_end_freg_pool[] = {
 #define back_end_reg_scratch    risc_v_reg_t0
 #define back_end_reg_sp         risc_v_reg_sp
 
+/* Size of a stack slot preserving one pool register. */
+#define back_end_reg_save_bytes     8
+#define back_end_freg_save_bytes    4
+
 #define back_end_max_call_args  8
 #define back_end_max_symbols    4096
 #define back_end_max_instrs     8192
@@ -182,3 +191,5 @@ static const int back_end_freg_pool[] = {
    the space (`main` offset is not known yet) and once more at the
    very end, when every function is laid out. */
 #define back_end_start_size     (11 * 4)
+
+#endif // WEAK_COMPILER_BACKEND_RISC_V_H

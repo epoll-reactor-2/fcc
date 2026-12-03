@@ -5,7 +5,8 @@
  */
 
 #include "back_end/back_end.h"
-#include "back_end/risc_v.h"
+#include "util/unreachable.h"
+#include <asm-generic/unistd.h>
 
 /**********************************************
  **            Scratch registers             **
@@ -240,6 +241,11 @@ int back_end_return_reg()
     return risc_v_reg_a0;
 }
 
+int back_end_arg_reg(int idx)
+{
+    return risc_v_reg_a0 + idx;
+}
+
 void back_end_native_add(int dst, int reg1, int reg2)
 {
     risc_v_r_op(risc_v_R_add, dst, reg1, reg2);
@@ -335,6 +341,11 @@ void back_end_native_andi(int dst, int reg1, int imm)
     risc_v_i_op(risc_v_I_andi, dst, reg1, imm);
 }
 
+void back_end_native_slli(int dst, int reg1, int imm)
+{
+    risc_v_i_op(risc_v_I_slli, dst, reg1, imm);
+}
+
 void back_end_native_ori(int dst, int reg1, int imm)
 {
     risc_v_i_op(risc_v_I_ori, dst, reg1, imm);
@@ -345,7 +356,32 @@ void back_end_native_mv(int dst, int reg1)
     risc_v_i_op_internal(risc_v_I_addi, dst, reg1, 0);
 }
 
+void back_end_native_snez(int dst, int reg1)
+{
+    risc_v_r_op(risc_v_R_sltu, dst, risc_v_reg_zero, reg1);
+}
+
+void back_end_native_seqz(int dst, int reg1)
+{
+    risc_v_i_op(risc_v_I_sltiu, dst, reg1, 1);
+}
+
+void back_end_native_sext_w(int dst, int reg1)
+{
+    risc_v_i_op_internal(risc_v_I_addiw, dst, reg1, 0);
+}
+
 int back_end_instr_size()
+{
+    return 4;
+}
+
+int back_end_jmp_size()
+{
+    return 4;
+}
+
+int back_end_branch_size()
 {
     return 4;
 }
@@ -358,6 +394,11 @@ void back_end_native_li(int dst, int imm)
 int back_end_float_return_reg()
 {
     return risc_v_reg_fa0;
+}
+
+int back_end_float_arg_reg(int idx)
+{
+    return risc_v_reg_fa0 + idx;
 }
 
 void back_end_native_flw(int fdst, int addr, int off)
@@ -418,6 +459,17 @@ void back_end_native_fmv_x_w(int dst, int freg)
 void back_end_native_fmv(int fdst, int freg)
 {
     risc_v_fp_r_op(risc_v_F_fsgnj_s, fdst, freg, freg);
+}
+
+void back_end_native_fli(int fdst, int bits)
+{
+    back_end_native_li(back_end_reg_scratch, bits);
+    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, back_end_reg_scratch, 0);
+}
+
+void back_end_native_fzero(int fdst)
+{
+    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_zero, 0);
 }
 
 void back_end_native_fcvt_s_w(int fdst, int reg)
@@ -485,6 +537,26 @@ void back_end_native_sd(int dst, int addr, int off)
     risc_v_s_op(risc_v_S_sd, dst, addr, off);
 }
 
+void back_end_native_load_reg(int dst, int addr, int off)
+{
+    risc_v_i_op(risc_v_I_ld, dst, addr, off);
+}
+
+void back_end_native_store_reg(int src, int addr, int off)
+{
+    risc_v_s_op(risc_v_S_sd, src, addr, off);
+}
+
+void back_end_native_load_freg(int fdst, int addr, int off)
+{
+    risc_v_i_op(risc_v_F_flw, fdst, addr, off);
+}
+
+void back_end_native_store_freg(int fsrc, int addr, int off)
+{
+    risc_v_s_op(risc_v_F_fsw, fsrc, addr, off);
+}
+
 void back_end_native_ret()
 {
     risc_v_i_op(risc_v_I_jalr, risc_v_reg_zero, risc_v_reg_ra, 0);
@@ -508,6 +580,11 @@ void back_end_native_beq(int reg1, int reg2, int off)
 void back_end_native_bne(int reg1, int reg2, int off)
 {
     risc_v_b_op(risc_v_B_bne, reg1, reg2, off);
+}
+
+void back_end_native_beqz(int reg, int off)
+{
+    risc_v_b_op(risc_v_B_beq, reg, risc_v_reg_zero, off);
 }
 
 void back_end_native_ecall()
@@ -588,4 +665,38 @@ void back_end_native_epilogue(int stack_usage)
     back_end_native_ld(risc_v_reg_ra, risc_v_reg_sp,   (extra_stack_usage +  8));
     back_end_native_ld(risc_v_reg_s0, risc_v_reg_sp,   (extra_stack_usage +  0));
     back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, (extra_stack_usage + 16));
+}
+
+/**********************************************
+ **               Entry stub                 **
+ **********************************************/
+
+/* _start calls main(), writes the 32-bit result to stdout and
+   exits. The result is written instead of being passed to exit(),
+   since the exit status is truncated to 8 bits by the kernel. */
+void back_end_native_start(uint64_t main_off)
+{
+    uint64_t at = back_end_seek();
+
+    back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, -16);
+    back_end_native_call((int) (main_off - (at + back_end_instr_size())));
+    back_end_native_sw(back_end_return_reg(), risc_v_reg_sp, 0);
+
+    /* BUG: Ugly syscall API. Currently only immediate is accepted.
+     *      To be honest, this is only a stub to test the result.
+     *      Remove instead of inventing bizarre mechanisms. */
+    back_end_native_li(risc_v_reg_a0, 1); /* stdout */
+    back_end_native_addi(risc_v_reg_a1, risc_v_reg_sp, 0);
+    back_end_native_li(risc_v_reg_a2, 4);
+    back_end_native_li(risc_v_reg_a7, __NR_write);
+    back_end_native_ecall();
+
+    back_end_native_syscall_1(__NR_exit, 0);
+
+    if (back_end_seek() - at != back_end_start_size) {
+        weak_fatal_error(
+            "_start stub size mismatch: %lu != %d",
+            back_end_seek() - at, back_end_start_size
+        );
+    }
 }
