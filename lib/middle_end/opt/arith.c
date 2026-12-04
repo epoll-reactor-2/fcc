@@ -161,6 +161,7 @@ static struct ir_node *opt_arith_node(struct ir_node *ir)
     case IR_ALLOCA_ARRAY:
     case IR_IMM:
     case IR_SYM:
+    case IR_PHI:
         break;
     case IR_STORE:
         opt_arith_store(ir->ir);

@@ -75,9 +75,54 @@ void __opt_test(const char *path, const char *filename, FILE *out_stream)
     ir_unit_cleanup(&ir);
 }
 
+void __opt_combined_test(const char *path, const char *filename, FILE *out_stream)
+{
+    char before_opt_path[256] = {0};
+    char  after_opt_path[256] = {0};
+
+    snprintf(before_opt_path, 255, "%s/%s.dot",           current_output_dir, filename);
+    snprintf( after_opt_path, 255, "%s/%s_optimized.dot", current_output_dir, filename);
+
+    FILE   *before_opt_stream = fopen(before_opt_path, "w");
+    FILE   * after_opt_stream = fopen( after_opt_path, "w");
+
+    struct ir_unit ir = gen_ir(path);
+    struct ir_node *it = ir.fn_decls;
+
+    ir_cfg_build(&ir);
+    ir_ddg_build(&ir);
+
+    if (opt_needs_ssa)
+        ir_ssa_build(&ir);
+
+    ir_opt_fold(&ir);
+    // ir_opt_reorder(&ir);
+    ir_opt_arith(&ir);
+    ir_opt_motion(&ir);
+    // ir_opt_data_flow(&ir);
+
+    while (it) {
+        struct ir_fn_decl *decl = it->ir;
+
+        ir_dump_cfg(after_opt_stream, decl);
+        ir_dump(out_stream, decl);
+
+        it = it->next;
+    }
+
+    fclose(before_opt_stream);
+    fclose(after_opt_stream);
+    ir_unit_cleanup(&ir);
+}
+
 int opt_test(const char *path, const char *filename)
 {
     return compare_with_comment(path, filename, __opt_test);
+}
+
+int opt_combined_test(const char *path, const char *filename)
+{
+    return compare_with_comment(path, filename, __opt_combined_test);
 }
 
 int run(const char *dir)
@@ -98,27 +143,31 @@ int run_ssa(const char *dir)
     return rc;
 }
 
+int run_combined(const char *dir)
+{
+    cfg_dir(dir, current_output_dir);
+
+    opt_needs_ssa = 1;
+    int rc = do_on_each_file(dir, opt_combined_test);
+    opt_needs_ssa = 0;
+    return rc;
+}
+
 int main()
 {
-#if 0
+#if 1
     opt_fn = ir_opt_fold;
     if (run("fold") < 0)
         return -1;
 #endif
 
-#if 0
+#if 1
     opt_fn = ir_opt_arith;
     if (run("arith") < 0)
         return -1;
 #endif
 
-#if 0
-    opt_fn = ir_opt_dead_code_elimination;
-    if (run("dead_code") < 0)
-        return -1;
-#endif
-
-#if 0
+#if 1
     opt_fn = ir_opt_reorder;
     if (run("reorder") < 0)
         return -1;
@@ -139,6 +188,11 @@ int main()
 #if 1
     opt_fn = ir_opt_motion;
     if (run_ssa("motion") < 0)
+        return -1;
+#endif
+
+#if 0
+    if (run_combined("opt_combine") < 0)
         return -1;
 #endif
 

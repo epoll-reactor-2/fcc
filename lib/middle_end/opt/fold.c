@@ -400,17 +400,17 @@ static struct ir_node *fold_node(struct ir_node *ir)
 {
     switch (ir->type) {
     case IR_ALLOCA:
-        break;
-    case IR_IMM:
-        return fold_imm(ir->ir);
-    case IR_SYM:
-        return fold_sym(ir->ir);
     case IR_JUMP:
     case IR_MEMBER:
     case IR_TYPE_DECL:
     case IR_FN_DECL:
     case IR_FN_CALL:
+    case IR_PHI:
         break;
+    case IR_IMM:
+        return fold_imm(ir->ir);
+    case IR_SYM:
+        return fold_sym(ir->ir);
     case IR_STORE:
         fold_store(ir);
         break;
@@ -429,23 +429,73 @@ static struct ir_node *fold_node(struct ir_node *ir)
     return no_result();
 }
 
-static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
+static void collect_jump_targets(struct ir_fn_decl *decl, hashmap_t *targets)
 {
     struct ir_node *it = decl->body;
-    uint64_t cfg_no = 0;
 
     while (it) {
-        bool should_reset = 0;
-        should_reset |= it == decl->body;
-        should_reset |= cfg_no != it->cfg_block_no;
+        struct ir_node *target = NULL;
 
-        fold_node(it);
-        if (should_reset)
-            fold_opt_reset();
+        switch (it->type) {
+        case IR_JUMP:
+            target = ((struct ir_jump *) it->ir)->target;
+            break;
+        case IR_COND:
+            target = ((struct ir_cond *) it->ir)->target;
+            break;
+        default:
+            break;
+        }
 
-        cfg_no = it->cfg_block_no;
+        if (target && target->instr_idx != IR_NO_INSTR_IDX) {
+            hashmap_put(targets, target->instr_idx, 1);
+        }
         it = it->next;
     }
+}
+
+static bool is_block_leader(
+    struct ir_node *it,
+    struct ir_node *prev,
+    struct ir_node *body,
+    hashmap_t      *jump_targets
+) {
+    if (it == body) {
+        return 1;
+    }
+    if (it->instr_idx != IR_NO_INSTR_IDX && hashmap_has(jump_targets, it->instr_idx)) {
+        return 1;
+    }
+    if (prev && (prev->type == IR_JUMP || prev->type == IR_COND)) {
+        return 1;
+    }
+    return 0;
+}
+
+static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
+{
+    struct ir_node *it   = decl->body;
+    struct ir_node *prev = NULL;
+    hashmap_t jump_targets = {0};
+
+    hashmap_init(&jump_targets, 256);
+    collect_jump_targets(decl, &jump_targets);
+
+    while (it) {
+        /* Mappings are valid only inside a single basic block, hence
+           they are dropped _before_ the first statement of a new one.
+           Doing this after the statement was folded would immediately
+           throw away everything it has just computed. */
+        if (is_block_leader(it, prev, decl->body, &jump_targets)) {
+            fold_opt_reset();
+        }
+        fold_node(it);
+
+        prev = it;
+        it = it->next;
+    }
+
+    hashmap_destroy(&jump_targets);
 }
 
 void ir_opt_fold(struct ir_unit *ir)
