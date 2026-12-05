@@ -5,12 +5,8 @@
  */
 
 #include "back_end/elf.h"
-#include "util/compiler.h"
-#include "util/crc32.h"
 #include "util/vector.h"
-#include "util/compiler.h"
 #include "util/unreachable.h"
-#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
