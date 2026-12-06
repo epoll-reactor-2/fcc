@@ -14,7 +14,7 @@ const char *ast_type_to_string(enum ast_type t) {
     case AST_FLOAT:                  return "AST_FLOAT";
     case AST_STRING:                 return "AST_STRING";
     case AST_BOOL:                   return "AST_BOOL";
-    case AST_SYMBOL:                 return "AST_VAR_DECL";
+    case AST_SYMBOL:                 return "AST_SYMBOL";
     case AST_VAR_DECL:               return "AST_VAR_DECL";
     case AST_ARRAY_DECL:             return "AST_ARRAY_DECL";
     case AST_STRUCT_DECL:            return "AST_STRUCT_DECL";
@@ -34,6 +34,6 @@ const char *ast_type_to_string(enum ast_type t) {
     case AST_FUNCTION_DECL:          return "AST_FUNCTION_DECL";
     case AST_FUNCTION_CALL:          return "AST_FUNCTION_CALL";
     case AST_IMPLICIT_CAST:          return "AST_IMPLICIT_CAST";
-    default:                         weak_unreachable("Should not reach there.");
+    default:                         weak_unreachable("Should not reach there (type: %d).", t);
     }
 }

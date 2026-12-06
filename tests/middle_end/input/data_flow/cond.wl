@@ -13,6 +13,8 @@
 //       2:   int t2
 //       3:   t2 = 0
 //       9:   ret t2
+//fun main():
+//       0:   ret 0
 int __dont(int arg) {
     int a = 0;
     int b = 0;
@@ -37,4 +39,8 @@ int __do(int arg) {
     }
 
     return b;
+}
+
+int main() {
+    return 0;
 }

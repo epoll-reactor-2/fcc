@@ -1,4 +1,4 @@
-//fun f(int t0, int t1):
+//fun main(int t0, int t1):
 //       0:   int t2
 //       1:   t2 = 10
 //       2:   int t3
@@ -10,7 +10,7 @@
 //       8:   t4 = t5 + t1
 //       9:   t3 = t4 << 10
 //      10:   ret t3
-int f(int a, int b)
+int main(int a, int b)
 {
     int const = 10;
 

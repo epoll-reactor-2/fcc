@@ -7,10 +7,12 @@
 #include "front_end/anal/anal.h"
 #include "front_end/anal/ast_storage.h"
 #include "front_end/ast/ast.h"
+#include "front_end/ast/ast_dump.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
 #include "util/unreachable.h"
 #include <assert.h>
+#include <stdio.h>
 
 static enum data_type     last_dt = D_T_UNKNOWN;
 static uint16_t           last_indir_lvl = 0;

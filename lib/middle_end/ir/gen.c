@@ -1108,10 +1108,14 @@ struct ir_unit ir_gen(struct ast_node *ast)
         vector_push_back(decl_next->cfg.preds, decl);
     }
 
-    /* NOTE: Linking and CFG construction is done
-             by driver code. */
+    /* Linking and CFG construction is done by driver code. */
 
-    struct ir_node *decls = vector_at(ir_fn_decls, 0);
+    // struct ir_node *decls = vector_at(ir_fn_decls, 0);
+    struct ir_node *decls = vector_size(ir_fn_decls) == 0
+        ? NULL
+        : vector_at(ir_fn_decls, 0);
 
-    return (struct ir_unit) { .fn_decls = decls };
+    return (struct ir_unit) {
+        .fn_decls = decls
+    };
 }

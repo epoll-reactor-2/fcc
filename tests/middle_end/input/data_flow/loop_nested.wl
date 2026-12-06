@@ -24,6 +24,8 @@
 //       2:   int t1
 //       3:   t1 = 0
 //      18:   ret t1
+//fun main():
+//       0:   ret 0
 int __dont() {
     int a = 0;
     int b = 0;
@@ -58,4 +60,8 @@ int __do() {
     }
 
     return b;
+}
+
+int main() {
+    return 0;
 }

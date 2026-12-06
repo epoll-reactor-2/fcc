@@ -1,4 +1,4 @@
-//fun f(int t0):
+//fun main(int t0):
 //       0:   int t1
 //       1:   int t2
 //       2:   t2 = t0
@@ -52,7 +52,7 @@
 //      50:   t26 = t11 * 33
 //      51:   t25 = t26
 //      52:   ret 0
-int f(int arg) {
+int main(int arg) {
     int i1  = arg +  0;
     int i2  = i1  -  0;
     int i3  = i2  *  0;

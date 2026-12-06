@@ -1,4 +1,4 @@
-//fun f(int t0):
+//fun main(int t0):
 //       0:   int t1
 //       1:   t1 = 1
 //       2:   | if t0 != 0 goto L4
@@ -7,7 +7,7 @@
 //       5:   | jmp L7
 //       6:   | ret t1
 //       7:   ret 0
-int f(int arg) {
+int main(int arg) {
     int r = 1;
     if (arg) {
         return r;

@@ -7,6 +7,7 @@
 #include "front_end/ast/ast.h"
 #include "util/alloc.h"
 #include "util/unreachable.h"
+#include <stdio.h>
 
 
 /**********************************************
@@ -571,6 +572,7 @@ wur struct ast_node *ast_implicit_cast_init(
     uint16_t         line_no,
     uint16_t         col_no
 ) {
+    printf("Init ASTImplicitCast type: %d\n", to);
     struct ast_implicit_cast *ast = weak_calloc(1, sizeof (struct ast_implicit_cast));
     ast->to = to;
     ast->body = body;

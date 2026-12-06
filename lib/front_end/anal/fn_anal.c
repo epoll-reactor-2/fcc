@@ -7,11 +7,11 @@
 #include "front_end/anal/anal.h"
 #include "front_end/anal/fn_storage.h"
 #include "front_end/ast/ast.h"
+#include "front_end/ast/ast_dump.h"
 #include "util/diagnostic.h"
-#include "util/hashmap.h"
 #include "util/unreachable.h"
-#include "builtins.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Last return occurrence context.
@@ -26,13 +26,13 @@ static struct {
 
 static fn_storage_t fn_storage;
 
-static void init()
+static void fn_anal_storage_init()
 {
     memset(&last_ret, 0, sizeof (last_ret));
     fn_storage_init(&fn_storage);
 }
 
-static void reset()
+static void fn_anal_storage_reset()
 {
     fn_storage_free(&fn_storage);
 }
@@ -45,16 +45,18 @@ static void visit(struct ast_node *ast);
 static void visit_compound(struct ast_node *ast)
 {
     struct ast_compound *stmt = ast->ast;
-    for (uint64_t i = 0; i < stmt->size; ++i)
+    for (uint64_t i = 0; i < stmt->size; ++i) {
         visit(stmt->stmts[i]);
+    }
 }
 
 static void visit_if(struct ast_node *ast)
 {
     struct ast_if *stmt = ast->ast;
     visit(stmt->body);
-    if (stmt->else_body)
+    if (stmt->else_body) {
         visit(stmt->else_body);
+    }
 }
 
 static void visit_for(struct ast_node *ast)
@@ -97,7 +99,7 @@ static void visit_fn_decl(struct ast_node *ast)
     uint16_t col_no = last_ret.col_no;
 
     if (last_ret.occurred && decl->data_type == D_T_VOID) {
-        reset();
+        fn_anal_storage_reset();
         weak_compile_error(
             line_no, col_no,
             "Cannot return value from void function"
@@ -105,7 +107,7 @@ static void visit_fn_decl(struct ast_node *ast)
     }
 
     if (!last_ret.occurred && decl->data_type != D_T_VOID) {
-        reset();
+        fn_anal_storage_reset();
         weak_compile_error(
             ast->line_no, ast->col_no,
             "Expected return value"
@@ -116,20 +118,24 @@ static void visit_fn_decl(struct ast_node *ast)
 static void visit_fn_call(struct ast_node *ast)
 {
     struct ast_fn_call  *stmt      = ast->ast;
-    struct builtin_fn   *fn        = fn_storage_lookup(&fn_storage, stmt->name);
+    struct ast_fn_decl  *fn        = fn_storage_lookup(&fn_storage, stmt->name);
+    struct ast_compound *fn_args   = fn->args->ast;
     struct ast_compound *call_args = stmt->args->ast;
 
-    if (call_args->size != fn->args_cnt)
+    if (call_args->size != fn_args->size) {
+        fn_anal_storage_reset();
         weak_compile_error(
             ast->line_no,
             ast->col_no,
             "Arguments size mismatch: %u got, but %u expected",
             call_args->size,
-            fn->args_cnt
+            fn_args->size
         );
+    }
 
-    for (uint64_t i = 0; i < call_args->size; ++i)
+    for (uint64_t i = 0; i < call_args->size; ++i) {
         visit(call_args->stmts[i]);
+    }
 }
 
 static void visit_cast(struct ast_node *ast)
@@ -194,9 +200,18 @@ void visit(struct ast_node *ast)
     }
 }
 
+static void ana_fn_post()
+{
+    if (fn_storage_lookup(&fn_storage, "main") == NULL) {
+        fn_anal_storage_reset();
+        weak_compile_error(0, 0, "No 'main()' function");
+    }
+}
+
 void ana_fn(struct ast_node *root)
 {
-    init();
+    fn_anal_storage_init();
     visit(root);
-    reset();
+    ana_fn_post();
+    fn_anal_storage_reset();
 }

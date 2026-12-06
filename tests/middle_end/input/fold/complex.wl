@@ -1,4 +1,4 @@
-//fun complex():
+//fun main():
 //       0:   int t0
 //       1:   t0 = 10000
 //       2:   int t1
@@ -58,7 +58,7 @@
 //      56:   | t8 = t8 + 1
 //      57:   | jmp L18
 //      58:   ret t7
-int complex() {
+int main() {
     int a = 10000;
     int b = 15000 + a;
     int c = 20000 + b;

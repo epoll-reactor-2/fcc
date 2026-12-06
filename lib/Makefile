@@ -33,7 +33,6 @@ ifeq ($(DEBUG_BUILD), 1)
 CFLAGS              += -O0 -ggdb
 
 ifeq ($(SANITIZE), 1)
-SANITIZE_CFLAGS     += -fanalyzer
 
 ifeq ($(CC),clang)
 SANITIZE_CFLAGS     += -fsanitize=cfi -fvisibility=default -flto

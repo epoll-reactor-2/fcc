@@ -42,6 +42,10 @@
 //instr 18: depends on ()
 //instr 19: depends on (0, 1, 2, 3, 8, 12)
 //instr 20: depends on (18, 19)
+//fun main():
+//       0:   ret 0
+//--------
+//instr  0: depends on ()
 int __dont() {
     int i = 0;
     int j = 0;
@@ -52,4 +56,7 @@ int __dont() {
     while (k) { ++k; }
 
     return i + j;
+}
+int main() {
+    return 0;
 }

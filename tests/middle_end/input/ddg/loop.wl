@@ -38,6 +38,10 @@
 //instr 16: depends on (0, 1, 12, 14, 16)
 //instr 17: depends on ()
 //instr 18: depends on (0, 1, 12, 14, 16)
+//fun main():
+//       0:   ret 0
+//--------
+//instr  0: depends on ()
 int __do() {
     int a = 0;
     int b = 0;
@@ -54,4 +58,8 @@ int __do() {
     }
 
     return a;
+}
+
+int main() {
+    return 0;
 }

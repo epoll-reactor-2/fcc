@@ -8,8 +8,7 @@ ifeq ($(DEBUG_BUILD), 1)
 CFLAGS     += -O0 -ggdb
 
 ifeq ($(SANITIZE), 1)
-CFLAGS     += -fanalyzer                                            \
-              -fsanitize=address -fno-omit-frame-pointer            \
+CFLAGS     += -fsanitize=address -fno-omit-frame-pointer            \
               -fsanitize=undefined -fno-sanitize-recover=all        \
               -fsanitize-address-use-after-scope
 

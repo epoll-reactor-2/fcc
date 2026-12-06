@@ -86,6 +86,8 @@
 //      40:   | t3 = t3 + 1
 //      41:   | jmp L8
 //      42:   ret
+//fun main():
+//       0:   ret 0
 void in_out() {
     int a = 1;
     int b = a;
@@ -130,4 +132,8 @@ void out_in() {
         --b;
         --c;
     }
+}
+
+int main() {
+    return 0;
 }

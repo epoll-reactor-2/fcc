@@ -36,6 +36,8 @@
 //      18:   int t3
 //      19:   t3 = t0 + t1
 //      20:   ret t3
+//fun main():
+//       0:   ret 0
 int __do() {
     int i = 0;
     int j = 0;
@@ -58,4 +60,8 @@ int __dont() {
     while (k) { ++k; }
 
     return i + j;
+}
+
+int main() {
+    return 0;
 }

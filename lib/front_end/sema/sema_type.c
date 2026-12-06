@@ -8,9 +8,7 @@
 #include "front_end/anal/fn_storage.h"
 #include "front_end/sema/sema.h"
 #include "util/unreachable.h"
-#include "builtins.h"
 #include <assert.h>
-#include <stdio.h>
 
 static enum data_type fn_ret_type;
 static enum data_type last_type;
@@ -156,12 +154,13 @@ static void visit_bin(struct ast_node **ast)
         old->line_no,
         old->col_no
     );
-    /* TODO: In variable assignment, cast if needed. */
+
+    // ast_node_cleanup(old);
 }
 
-static void visit_return(struct ast_node **ast)
+static void visit_return(struct ast_node *ast)
 {
-    struct ast_ret *ret = (*ast)->ast;
+    struct ast_ret *ret = ast->ast;
     if (!ret->op)
         return;
 
@@ -185,28 +184,32 @@ static void visit_return(struct ast_node **ast)
 
 static void visit_fn_call(struct ast_node *ast)
 {
-    struct ast_fn_call  *stmt = ast->ast;
-    struct builtin_fn   *fn   = fn_storage_lookup(&fn_storage, stmt->name);
-    struct ast_compound *args = stmt->args->ast;
+    struct ast_fn_call  *stmt      = ast->ast;
+    struct ast_fn_decl  *fn        = fn_storage_lookup(&fn_storage, stmt->name);
 
     if (!fn)
         weak_fatal_error("`%s` function lookup failed", stmt->name);
 
-    if (args->size != fn->args_cnt)
+    struct ast_compound *fn_args   = fn->args->ast;
+    struct ast_compound *call_args = stmt->args->ast;
+
+    if (call_args->size != fn_args->size)
         weak_fatal_error(
             "Mismatch between args count of stored function and "
             "call to it. Please run anal/fn_anal.c."
         );
 
-    for (uint64_t i = 0; i < fn->args_cnt; ++i) {
-        visit(&args->stmts[i]);
+    for (uint64_t i = 0; i < fn_args->size; ++i) {
+        visit(&call_args->stmts[i]);
         enum data_type l = last_type;
-        enum data_type r = fn->args[i];
+        // enum data_type r = fn->args[i];
+        struct ast_var_decl *decl = fn_args->stmts[i]->ast;
+        enum data_type r = decl->dt;
 
         if (l == r)
             continue;
 
-        struct ast_node **a = &args->stmts[i];
+        struct ast_node **a = &call_args->stmts[i];
         *a = ast_implicit_cast_init(
             r, /* We cast to declared function return ty.e */
             (*a),
@@ -215,12 +218,12 @@ static void visit_fn_call(struct ast_node *ast)
         );
     }
 
-    last_type = fn->rt;
+    last_type = fn->data_type;
 }
 
-static void visit_array_access(struct ast_node **ast)
+static void visit_array_access(struct ast_node *ast)
 {
-    struct ast_array_access *access = (*ast)->ast;
+    struct ast_array_access *access = ast->ast;
 
     (void) access;
     /* TODO: Finish type casts for it. Uncomment
@@ -326,13 +329,13 @@ static void visit(struct ast_node **ast)
         visit_decl(*ast);
         break;
     case AST_RETURN_STMT:
-        visit_return(ast);
+        visit_return(*ast);
         break;
     case AST_FUNCTION_CALL:
         visit_fn_call(*ast);
         break;
     case AST_ARRAY_ACCESS:
-        visit_array_access(ast);
+        visit_array_access(*ast);
         break;
     /* Ignore. */
     default:

@@ -51,6 +51,8 @@
 //      37:   | t4 = t4 + 1
 //      38:   | jmp L10
 //      39:   ret t0
+//fun main():
+//       0:   ret 0
 int __do() {
     int a = 0;
     int b = 1;
@@ -97,4 +99,8 @@ int __dont() {
     }
 
     return a;
+}
+
+int main() {
+    return 0;
 }
