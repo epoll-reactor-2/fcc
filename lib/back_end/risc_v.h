@@ -634,6 +634,10 @@ static inline void back_end_native_fmv(int fdst, int freg)
 
 static inline void back_end_native_fli(int fdst, int bits)
 {
+    if (!bits) {
+        risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_zero, 0);
+        return;
+    }
     back_end_native_li(back_end_reg_scratch, bits);
     risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, back_end_reg_scratch, 0);
 }
@@ -748,6 +752,19 @@ static inline void back_end_native_beqz(int reg, int off)
     risc_v_b_op(risc_v_B_beq, reg, risc_v_reg_zero, off);
 }
 
+static inline void back_end_native_bnez(int reg, int off)
+{
+    risc_v_b_op(risc_v_B_bne, reg, risc_v_reg_zero, off);
+}
+
+static inline bool back_end_native_imm_fits(int imm)
+{
+    return risc_v_is_valid_imm(imm);
+}
+
+#define back_end_branch_min_off     -4096
+#define back_end_branch_max_off     4094
+
 static inline void back_end_native_ecall()
 {
     uint8_t code[4] = {0};
@@ -809,23 +826,34 @@ static inline int back_end_align_to_16_bytes(int num)
     return (num + 15) & ~15;
 }
 
-static inline void back_end_native_prologue(int stack_usage)
+static inline int back_end_native_frame_size(int usage, bool save_ra)
 {
-    int extra_stack_usage = back_end_align_to_16_bytes(stack_usage);
-
-    back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, -(extra_stack_usage + 16));
-    back_end_native_sd(risc_v_reg_ra, risc_v_reg_sp,    (extra_stack_usage +  8));
-    back_end_native_sd(risc_v_reg_s0, risc_v_reg_sp,    (extra_stack_usage +  0));
-    back_end_native_addi(risc_v_reg_s0, risc_v_reg_sp,  (extra_stack_usage + 16));
+    return back_end_align_to_16_bytes(usage + (save_ra ? 8 : 0));
 }
 
-static inline void back_end_native_epilogue(int stack_usage)
+static inline int back_end_native_epilogue_instrs(int frame, bool save_ra)
 {
-    int extra_stack_usage = back_end_align_to_16_bytes(stack_usage);
+    return (frame != 0) + (save_ra ? 1 : 0);
+}
 
-    back_end_native_ld(risc_v_reg_ra, risc_v_reg_sp,   (extra_stack_usage +  8));
-    back_end_native_ld(risc_v_reg_s0, risc_v_reg_sp,   (extra_stack_usage +  0));
-    back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, (extra_stack_usage + 16));
+static inline void back_end_native_prologue(int frame, bool save_ra)
+{
+    if (frame) {
+        back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, -frame);
+    }
+    if (save_ra) {
+        back_end_native_sd(risc_v_reg_ra, risc_v_reg_sp, frame - 8);
+    }
+}
+
+static inline void back_end_native_epilogue(int frame, bool save_ra)
+{
+    if (save_ra) {
+        back_end_native_ld(risc_v_reg_ra, risc_v_reg_sp, frame - 8);
+    }
+    if (frame) {
+        back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, frame);
+    }
 }
 
 /**********************************************

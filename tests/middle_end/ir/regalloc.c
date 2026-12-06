@@ -22,11 +22,9 @@ void __reg_alloc_test(const char *path, unused const char *filename, FILE *out_s
     ir_reg_alloc(&ir, /*int_regs=*/4, /*float_regs=*/4);
 
     for (struct ir_node *it = ir.fn_decls; it; it = it->next) {
-        ir_reg_alloc_dump(stdout, it->ir);
         ir_reg_alloc_dump(out_stream, it->ir);
     }
 
-    ir_dump_unit(stdout, &ir);
     ir_dump_unit(out_stream, &ir);
 
     ir_reg_alloc_reset();

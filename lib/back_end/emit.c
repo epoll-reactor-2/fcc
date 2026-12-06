@@ -6,6 +6,7 @@
 
 #include "back_end/emit.h"
 #include "back_end/back_end.h"
+#include <stdio.h>
 
 #ifdef CONFIG_USE_BACKEND_RISC_V
 # include "back_end/risc_v.h"
@@ -32,22 +33,32 @@
    value: .text offset */
 static hashmap_t back_end_mapping_fn;
 
-struct jmp_fixup {
-    uint64_t seek; /* .text offset of the `jal` to patch. */
-    uint64_t instr_idx; /* IR instruction index to land on. */
+enum back_end_jmp_kind {
+    JMP_KIND_JAL,
+    JMP_KIND_BR_SHORT,
+    JMP_KIND_BR_LONG
 };
 
-struct call_fixup {
+struct back_end_jmp_fixup {
+    uint64_t seek;
+    uint64_t instr_idx;
+    int      kind;
+    int      reg;
+    int      br_idx;
+    bool     zero;
+};
+
+struct back_end_call_fixup {
     uint64_t seek;
     uint64_t crc;
     char     name[128];
 };
 
-typedef vector_t(struct jmp_fixup)  jmp_fixup_vector_t;
-typedef vector_t(struct call_fixup) call_fixup_vector_t;
+typedef vector_t(struct back_end_jmp_fixup)  jmp_fixup_vector_t;
+typedef vector_t(struct back_end_call_fixup) call_fixup_vector_t;
 /* .text offsets of the jumps to the epilogue of the current
    function. */
-typedef vector_t(uint64_t)          epi_fixup_vector_t;
+typedef vector_t(uint64_t) epi_fixup_vector_t;
 
 static jmp_fixup_vector_t  back_end_jmp_fixups;
 static call_fixup_vector_t back_end_call_fixups;
@@ -67,6 +78,11 @@ static enum data_type             back_end_fn_ret_type;
 static const struct ir_reg_alloc *back_end_fn_regs;
 static struct ir_node            *back_end_fn_last_stmt; /* Last statement being generated. */
 static int64_t                    back_end_fn_epilogue;  /* .text offset of the epilogue. */
+static bool                       back_end_fn_has_call;
+static int                        back_end_br_count;
+static bool                       back_end_live      [back_end_max_instrs];
+static bool                       back_end_target    [back_end_max_instrs];
+static bool                       back_end_short_br  [back_end_max_instrs];
 
 /**********************************************
  ** Register budget                          **
@@ -757,7 +773,7 @@ static void back_end_put_bin_integral(struct ir_bin *bin, int dst, int depth)
     }
     if (has_imm && (bin->op == TOK_PLUS || bin->op == TOK_MINUS)) {
         int off = bin->op == TOK_MINUS ? -imm : imm;
-        if (off >= -2048 && off <= 2047) {
+        if (back_end_native_imm_fits(off)) {
             int lhs = back_end_operand_reg(base, /*want_float=*/0);
             if (lhs < 0) {
                 lhs = back_end_pool_reg(depth);
@@ -856,6 +872,7 @@ static void back_end_put_call(struct ir_fn_call *call)
     int             fargc = 0;
     struct ir_node *arg   = call->args;
 
+    back_end_fn_has_call = 1;
     while (arg) {
         bool is_float = back_end_is_float_expr(arg);
         int  dst      = 0;
@@ -897,7 +914,7 @@ static void back_end_put_call(struct ir_fn_call *call)
         arg = arg->next;
     }
 
-    struct call_fixup f = {
+    struct back_end_call_fixup f = {
         .seek = back_end_seek(),
         .crc  = crc32_string(call->name)
     };
@@ -924,7 +941,9 @@ static void back_end_put_expr(struct ir_node *ir, int dst, int depth)
     case IR_BIN: back_end_put_bin(ir->ir, dst, depth); break;
     case IR_FN_CALL:
         back_end_put_call(ir->ir);
-        back_end_native_mv(dst, back_end_return_reg());
+        if (dst != back_end_return_reg()) {
+            back_end_native_mv(dst, back_end_return_reg());
+        }
         break;
     default:
         weak_fatal_error(
@@ -950,7 +969,9 @@ static void back_end_put_fexpr(struct ir_node *ir, int fdst, int depth)
     case IR_BIN: back_end_put_f_bin(ir->ir, fdst, depth); break;
     case IR_FN_CALL:
         back_end_put_call(ir->ir);
-        back_end_native_fmv(fdst, back_end_float_return_reg());
+        if (fdst != back_end_float_return_reg()) {
+            back_end_native_fmv(fdst, back_end_float_return_reg());
+        }
         break;
     default:
         weak_fatal_error(
@@ -966,7 +987,7 @@ static void back_end_put_fexpr(struct ir_node *ir, int fdst, int depth)
 
 static void back_end_put_jmp_to(uint64_t instr_idx)
 {
-    struct jmp_fixup f = {
+    struct back_end_jmp_fixup f = {
         .seek      = back_end_seek(),
         .instr_idx = instr_idx
     };
@@ -1084,32 +1105,37 @@ static void back_end_put_reload(struct ir_pop *pop)
 static void back_end_put_epilogue()
 {
     back_end_reload_pool();
-    back_end_native_epilogue(back_end_frame_size);
+    back_end_native_epilogue(back_end_frame_size, back_end_fn_has_call);
     back_end_native_ret();
+}
+
+static bool back_end_epilogue_small()
+{
+    int n = back_end_native_epilogue_instrs(back_end_frame_size, back_end_fn_has_call) + 1;
+    for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
+        n += back_end_save_off[i] >= 0;
+    }
+    for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
+        n += back_end_fsave_off[i] >= 0;
+    }
+    return n <= 3;
 }
 
 static void back_end_put_ret(struct ir_node *node, bool tail)
 {
     struct ir_ret *ret = node->ir;
-
-    if (ret->body) {
-        if (back_end_fn_ret_type == D_T_FLOAT) {
-            int src = back_end_fpool_reg(0);
-            back_end_put_fexpr(ret->body, src, 0);
-            back_end_native_fmv(back_end_float_return_reg(), src);
-        } else {
-            int src = back_end_pool_reg(0);
-            back_end_put_expr(ret->body, src, 0);
-            back_end_native_mv(back_end_return_reg(), src);
-        }
+    if (ret->body && back_end_fn_ret_type == D_T_FLOAT) {
+        back_end_put_fexpr(ret->body, back_end_float_return_reg(), 0);
+    } else if (ret->body) {
+        back_end_put_expr(ret->body, back_end_return_reg(), 0);
     }
-
-    if (tail) {
-        back_end_fn_epilogue = (int64_t) back_end_seek();
+    if (tail || back_end_epilogue_small()) {
+        if (tail) {
+            back_end_fn_epilogue = (int64_t) back_end_seek();
+        }
         back_end_put_epilogue();
         return;
     }
-
     vector_push_back(back_end_epi_fixups, back_end_seek());
     back_end_native_jmp(0);
 }
@@ -1149,21 +1175,169 @@ static struct ir_node *back_end_fold_ne_zero(struct ir_node *cond)
     return bin->lhs;
 }
 
-static void back_end_put_cond(struct ir_cond *cond)
+static void back_end_mark(bool *set, struct ir_node *n, bool *changed)
+{
+    if (n->instr_idx < back_end_max_instrs && !set[n->instr_idx]) {
+        set[n->instr_idx] = 1;
+        *changed = 1;
+    }
+}
+
+static bool back_end_stmt_live(struct ir_node *n)
+{
+    return n->instr_idx >= back_end_max_instrs || back_end_live[n->instr_idx];
+}
+
+static bool back_end_node_live(struct ir_node *n, bool prev_live)
+{
+    if (n->type == IR_PUSH) {
+        return prev_live;
+    }
+    if (n->type == IR_POP) {
+        while (n && (n->type == IR_PUSH || n->type == IR_POP)) {
+            n = n->next;
+        }
+        return n && back_end_stmt_live(n);
+    }
+    return back_end_stmt_live(n);
+}
+
+static bool back_end_is_nop(struct ir_node *n)
+{
+    switch (n->type) {
+    case IR_ALLOCA:
+    case IR_ALLOCA_ARRAY:
+    case IR_TYPE_DECL:
+    case IR_FN_DECL:
+    case IR_PHI:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* This potentially could be shortened or removed
+   when IR optimizers would become more stable. */
+static void back_end_analyze(struct ir_fn_decl *fn)
+{
+    bool changed = 1;
+    memset(back_end_live,   0, sizeof (back_end_live));
+    memset(back_end_target, 0, sizeof (back_end_target));
+    while (changed) {
+        bool flow = 1;
+        changed = 0;
+        for (struct ir_node *it = fn->body; it; it = it->next) {
+            if (it->type == IR_PUSH || it->type == IR_POP) {
+                continue;
+            }
+            if (flow) {
+                back_end_mark(back_end_live, it, &changed);
+            }
+            flow = back_end_stmt_live(it);
+            if (!flow) {
+                continue;
+            }
+            if (it->type == IR_COND) {
+                back_end_mark(back_end_live, ((struct ir_cond *) it->ir)->target, &changed);
+            }
+            if (it->type == IR_JUMP) {
+                back_end_mark(back_end_live, ((struct ir_jump *) it->ir)->target, &changed);
+            }
+            if (it->type == IR_RET || it->type == IR_JUMP) {
+                flow = 0;
+            }
+        }
+    }
+    for (struct ir_node *it = fn->body; it; it = it->next) {
+        if (it->type == IR_PUSH || it->type == IR_POP || !back_end_stmt_live(it)) {
+            continue;
+        }
+        if (it->type == IR_COND) {
+            back_end_mark(back_end_target, ((struct ir_cond *) it->ir)->target, &changed);
+        }
+        if (it->type == IR_JUMP) {
+            back_end_mark(back_end_target, ((struct ir_jump *) it->ir)->target, &changed);
+        }
+    }
+}
+
+static bool back_end_falls_to(struct ir_node *from, struct ir_node *to)
+{
+    for (struct ir_node *n = from->next; n; n = n->next) {
+        if (n == to) {
+            return 1;
+        }
+        if (n->type == IR_PUSH) {
+            return 0;
+        }
+        if (n->type == IR_POP || !back_end_stmt_live(n) || back_end_is_nop(n)) {
+            continue;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static struct ir_jump *back_end_merge_jump(struct ir_node *ir)
+{
+    struct ir_cond *cond = ir->ir;
+    struct ir_node *next = ir->next;
+    if (!next || next->type != IR_JUMP) {
+        return NULL;
+    }
+    if (next->instr_idx >= back_end_max_instrs || back_end_target[next->instr_idx]) {
+        return NULL;
+    }
+    return back_end_falls_to(next, cond->target) ? next->ir : NULL;
+}
+
+static bool back_end_is_short_br(int idx)
+{
+    return idx < back_end_max_instrs && back_end_short_br[idx];
+}
+
+static void back_end_put_branch(int reg, bool when_zero, struct ir_node *target)
+{
+    struct back_end_jmp_fixup f = {
+        .seek      = back_end_seek(),
+        .instr_idx = target->instr_idx,
+        .reg       = reg,
+        .br_idx    = back_end_br_count++,
+        .zero      = when_zero,
+    };
+    f.kind = back_end_is_short_br(f.br_idx) ? JMP_KIND_BR_SHORT : JMP_KIND_BR_LONG;
+    vector_push_back(back_end_jmp_fixups, f);
+
+    if (f.kind == JMP_KIND_BR_SHORT) {
+        if (when_zero) {
+            back_end_native_beqz(reg, 0);
+        } else {
+            back_end_native_bnez(reg, 0);
+        }
+        return;
+    }
+    int skip = back_end_branch_size() + back_end_jmp_size();
+    if (when_zero) {
+        back_end_native_bnez(reg, skip);
+    } else {
+        back_end_native_beqz(reg, skip);
+    }
+    back_end_native_jmp(0);
+}
+
+static void back_end_put_cond(struct ir_cond *cond, struct ir_jump *merged)
 {
     struct ir_node *test = back_end_fold_ne_zero(cond->cond);
     int             reg  = back_end_operand_reg(test, /*want_float=*/0);
-
     if (reg < 0) {
         reg = back_end_pool_reg(0);
         back_end_put_expr(test, reg, 0);
     }
-
-    /* Skip the jump when the condition is false. Going through an
-       unconditional jump keeps us free of the limited reach of
-       the conditional branches. */
-    back_end_native_beqz(reg, back_end_branch_size() + back_end_jmp_size());
-    back_end_put_jmp_to(cond->target->instr_idx);
+    if (merged) {
+        back_end_put_branch(reg, 1, merged->target);
+    } else {
+        back_end_put_branch(reg, 0, cond->target);
+    }
 }
 
 static void back_end_put_instr(struct ir_node *ir)
@@ -1180,10 +1354,16 @@ static void back_end_put_instr(struct ir_node *ir)
     case IR_PUSH:    back_end_put_spill(ir->ir); break;
     case IR_POP:     back_end_put_reload(ir->ir); break;
     case IR_RET:     back_end_put_ret(ir, /*tail=*/ir == back_end_fn_last_stmt); break;
-    case IR_COND:    back_end_put_cond(ir->ir); break;
-    case IR_JUMP:    back_end_put_jmp_to(((struct ir_jump *) ir->ir)->target->instr_idx); break;
+    case IR_COND:    back_end_put_cond(ir->ir, NULL); break;
     case IR_FN_CALL: back_end_put_call(ir->ir); break;
     case IR_BIN:     back_end_put_expr(ir, back_end_pool_reg(0), 0); break;
+    case IR_JUMP: {
+        struct ir_jump *jmp = ir->ir;
+        if (!back_end_falls_to(ir, jmp->target)) {
+            back_end_put_jmp_to(jmp->target->instr_idx);
+        }
+        break;
+    }
     default:
         weak_fatal_error(
             "Unsupported IR statement `%s`",
@@ -1199,19 +1379,44 @@ static void back_end_put_instr(struct ir_node *ir)
 static void back_end_apply_jmp_fixups()
 {
     uint64_t end = back_end_seek();
-
     vector_foreach(back_end_jmp_fixups, i) {
-        struct jmp_fixup *f = &vector_at(back_end_jmp_fixups, i);
-
+        struct back_end_jmp_fixup *f  = &vector_at(back_end_jmp_fixups, i);
+        uint64_t at = f->seek + (f->kind == JMP_KIND_BR_LONG ? (uint64_t) back_end_branch_size() : 0);
         if (f->instr_idx >= back_end_max_instrs || back_end_instr_off[f->instr_idx] < 0) {
             weak_fatal_error("Jump to unknown instruction %lu", f->instr_idx);
         }
-        back_end_seek_set(f->seek);
-        back_end_native_jmp((int) (back_end_instr_off[f->instr_idx] - (int64_t) f->seek));
+        int64_t to = back_end_instr_off[f->instr_idx] - (int64_t) at;
+        back_end_seek_set(at);
+        if (f->kind != JMP_KIND_BR_SHORT) {
+            back_end_native_jmp((int) to);
+            continue;
+        }
+        if (to < back_end_branch_min_off || to > back_end_branch_max_off) {
+            weak_fatal_error("Branch to instruction %lu is out of reach", f->instr_idx);
+        }
+        if (f->zero) {
+            back_end_native_beqz(f->reg, (int) to);
+        } else {
+            back_end_native_bnez(f->reg, (int) to);
+        }
     }
-
     back_end_seek_set(end);
     vector_clear(back_end_jmp_fixups);
+}
+
+static void back_end_relax()
+{
+    vector_foreach(back_end_jmp_fixups, i) {
+        struct back_end_jmp_fixup *f = &vector_at(back_end_jmp_fixups, i);
+        if (f->kind != JMP_KIND_BR_LONG || f->br_idx >= back_end_max_instrs) {
+            continue;
+        }
+        if (f->instr_idx >= back_end_max_instrs || back_end_instr_off[f->instr_idx] < 0) {
+            continue;
+        }
+        int64_t d = back_end_instr_off[f->instr_idx] - (int64_t) f->seek;
+        back_end_short_br[f->br_idx] = d >= back_end_branch_min_off && d <= back_end_branch_max_off;
+    }
 }
 
 static bool back_end_control_flow_ends()
@@ -1227,7 +1432,7 @@ static struct ir_node *back_end_last_stmt_of(struct ir_fn_decl *fn)
     struct ir_node *last = NULL;
 
     for (struct ir_node *it = fn->body; it; it = it->next) {
-        if (it->type != IR_PUSH && it->type != IR_POP) {
+        if (it->type != IR_PUSH && it->type != IR_POP && back_end_stmt_live(it)) {
             last = it;
         }
     }
@@ -1256,7 +1461,7 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
     int     f_argc  = 0;
     int64_t pending = -1;
 
-    back_end_native_prologue(back_end_frame_size);
+    back_end_native_prologue(back_end_frame_size, back_end_fn_has_call);
     back_end_spill_pool();
 
     /* Move incoming arguments to their stack slots. */
@@ -1302,20 +1507,31 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
         ++argc;
     }
 
+    bool prev_live = 1;
     for (struct ir_node *it = fn->body; it; it = it->next) {
+        bool live = back_end_node_live(it, prev_live);
+        struct ir_jump *merged = NULL;
+        if (it->type != IR_PUSH && it->type != IR_POP) {
+            prev_live = live;
+        }
+        if (!live) {
+            continue;
+        }
         if (it->type == IR_POP) {
             if (pending < 0) {
                 pending = (int64_t) back_end_seek();
             }
         } else if (it->type != IR_PUSH) {
             if (it->instr_idx < back_end_max_instrs) {
-                back_end_instr_off[it->instr_idx] = pending < 0
-                    ? (int64_t) back_end_seek()
-                    : pending;
+                back_end_instr_off[it->instr_idx] = pending < 0 ? (int64_t) back_end_seek() : pending;
             }
             pending = -1;
         }
-
+        if (it->type == IR_COND && (merged = back_end_merge_jump(it))) {
+            back_end_put_cond(it->ir, merged);
+            it = it->next;
+            continue;
+        }
         back_end_put_instr(it);
     }
 
@@ -1332,76 +1548,56 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
     back_end_apply_epi_fixups();
 }
 
+static void back_end_gen_pass(struct ir_fn_decl *fn)
+{
+    uint64_t locals = 0;
+    back_end_save_area = back_end_assign_saves();
+    memset(back_end_sym_off,   0xFF, sizeof (back_end_sym_off));
+    memset(back_end_sym_bytes, 0,    sizeof (back_end_sym_bytes));
+    memset(back_end_sym_elem,  0,    sizeof (back_end_sym_elem));
+    memset(back_end_instr_off, 0xFF, sizeof (back_end_instr_off));
+    locals = back_end_assign_slots(fn);
+    back_end_frame_size  = back_end_native_frame_size(back_end_save_area + (int) locals, back_end_fn_has_call);
+    back_end_fn_epilogue = -1;
+    back_end_br_count    = 0;
+    vector_clear(back_end_epi_fixups);
+    back_end_put_fn_code(fn);
+}
+
 static void back_end_put_fn(struct ir_fn_decl *fn)
 {
-    uint64_t off      = back_end_seek();
-    uint64_t locals   = 0;
-    uint64_t jmps     = back_end_jmp_fixups.count;
-    uint64_t calls    = back_end_call_fixups.count;
-    uint32_t discover = 0;
-    uint32_t fdiscover = 0;
+    uint64_t off       = back_end_seek();
+    uint64_t jmps      = back_end_jmp_fixups.count;
+    uint64_t calls     = back_end_call_fixups.count;
+    back_end_fn_ret_type = fn->ret_type;
+    back_end_fn_regs = ir_reg_alloc_info(fn);
+    back_end_analyze(fn);
 
-    back_end_fn_ret_type  = fn->ret_type;
-    back_end_fn_regs      = ir_reg_alloc_info(fn);
     back_end_fn_last_stmt = back_end_last_stmt_of(fn);
-
-    /* First pass. Which pool registers the function writes is
-       only known once it has been generated, and the prologue
-       has to save them before anything else runs. So the
-       function is generated twice: the bytes of this pass are
-       thrown away, only the register set survives. Frame offsets
-       differ between the passes, but those never change which
-       pool register is used. */
-    back_end_used_regs_mask  = 0;
+    back_end_fn_has_call = 0;
+    back_end_used_regs_mask = 0;
     back_end_used_fregs_mask = 0;
-    back_end_save_area  = back_end_assign_saves();
+    memset(back_end_short_br, 0, sizeof (back_end_short_br));
+    back_end_gen_pass(fn);
 
-    memset(back_end_sym_off,   0xFF, sizeof (back_end_sym_off));
-    memset(back_end_sym_bytes, 0,    sizeof (back_end_sym_bytes));
-    memset(back_end_sym_elem,  0,    sizeof (back_end_sym_elem));
-    memset(back_end_instr_off, 0xFF, sizeof (back_end_instr_off));
-
-    locals      = back_end_assign_slots(fn);
-    back_end_frame_size  = (int) ((uint64_t) back_end_save_area + locals);
-    back_end_fn_epilogue = -1;
-
-    vector_clear(back_end_epi_fixups);
-    back_end_put_fn_code(fn);
-
-    discover  = back_end_used_regs_mask;
-    fdiscover = back_end_used_fregs_mask;
-
-    /* Rewind: the discovery pass emitted code and queued fixups
-       which the real pass produces again. */
+    uint32_t discover  = back_end_used_regs_mask;
+    uint32_t fdiscover = back_end_used_fregs_mask;
     back_end_seek_set(off);
-    back_end_jmp_fixups.count  = jmps;
+    back_end_jmp_fixups.count = jmps;
     back_end_call_fixups.count = calls;
+    back_end_gen_pass(fn);
 
-    /* Second pass, with the frame the function really needs. */
-    back_end_save_area = back_end_assign_saves();
-
-    memset(back_end_sym_off,   0xFF, sizeof (back_end_sym_off));
-    memset(back_end_sym_bytes, 0,    sizeof (back_end_sym_bytes));
-    memset(back_end_sym_elem,  0,    sizeof (back_end_sym_elem));
-    memset(back_end_instr_off, 0xFF, sizeof (back_end_instr_off));
-
-    locals = back_end_assign_slots(fn);
-    back_end_frame_size  = (int) ((uint64_t) back_end_save_area + locals);
-    back_end_fn_epilogue = -1;
-
+    back_end_relax();
+    back_end_seek_set(off);
+    back_end_jmp_fixups.count = jmps;
+    back_end_call_fixups.count = calls;
     hashmap_put(&back_end_mapping_fn, crc32_string(fn->name), off);
     back_end_emit_sym(fn->name, off);
-
-    vector_clear(back_end_epi_fixups);
-    back_end_put_fn_code(fn);
+    back_end_gen_pass(fn);
 
     if ((back_end_used_regs_mask & ~discover) || (back_end_used_fregs_mask & ~fdiscover)) {
-        weak_fatal_error(
-            "`%s` writes a register the discovery pass missed",
-            fn->name
-        );
+        weak_fatal_error("`%s` writes a register the discovery pass missed", fn->name);
     }
-
     back_end_apply_jmp_fixups();
 }
 
@@ -1410,7 +1606,7 @@ static void back_end_apply_call_fixups()
     uint64_t end = back_end_seek();
 
     vector_foreach(back_end_call_fixups, i) {
-        struct call_fixup *f  = &vector_at(back_end_call_fixups, i);
+        struct back_end_call_fixup *f  = &vector_at(back_end_call_fixups, i);
         bool               ok = 0;
         uint64_t           to = hashmap_get(&back_end_mapping_fn, f->crc, &ok);
 
