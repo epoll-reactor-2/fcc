@@ -711,6 +711,24 @@ static void back_end_put_f_cmp(enum token_type op, int dst, int l, int r)
     }
 }
 
+static bool back_end_get_int_imm(struct ir_node *node, int *value)
+{
+    if (node->type != IR_IMM) {
+        return 0;
+    }
+
+    struct ir_imm *imm = node->ir;
+
+    switch (imm->type) {
+    case IMM_BOOL: *value = imm->imm.__bool; break;
+    case IMM_CHAR: *value = imm->imm.__char; break;
+    case IMM_INT:  *value = imm->imm.__int;  break;
+    default: return 0;
+    }
+
+    return 1;
+}
+
 static void back_end_put_bin_float(struct ir_bin *bin, int dst, int depth)
 {
     int lhs = back_end_operand_reg(bin->lhs, /*want_float=*/1);
@@ -726,8 +744,30 @@ static void back_end_put_bin_float(struct ir_bin *bin, int dst, int depth)
     back_end_put_f_cmp(bin->op, dst, lhs, rhs);
 }
 
+/* That's ugly. */
 static void back_end_put_bin_integral(struct ir_bin *bin, int dst, int depth)
 {
+    int imm = 0;
+    struct ir_node *base = bin->lhs;
+    bool has_imm = back_end_get_int_imm(bin->rhs, &imm);
+
+    if (bin->op == TOK_PLUS && !has_imm) {
+        base = bin->rhs;
+        has_imm = back_end_get_int_imm(bin->lhs, &imm);
+    }
+    if (has_imm && (bin->op == TOK_PLUS || bin->op == TOK_MINUS)) {
+        int off = bin->op == TOK_MINUS ? -imm : imm;
+        if (off >= -2048 && off <= 2047) {
+            int lhs = back_end_operand_reg(base, /*want_float=*/0);
+            if (lhs < 0) {
+                lhs = back_end_pool_reg(depth);
+                back_end_put_expr(base, lhs, depth);
+            }
+            back_end_native_addi(dst, lhs,  off);
+            return;
+        }
+    }
+
     int lhs = back_end_operand_reg(bin->lhs, /*want_float=*/0);
     if (lhs < 0) {
         lhs = back_end_pool_reg(depth);
@@ -750,17 +790,8 @@ static void back_end_put_array_addr(struct ir_bin *bin, int dst, int depth, int 
         ++shift;
     }
     if (index->type == IR_IMM) {
-        struct ir_imm *imm = index->ir;
-        int            at  = 0;
-
-        switch (imm->type) {
-        case IMM_BOOL: at = imm->imm.__bool; break;
-        case IMM_CHAR: at = imm->imm.__char; break;
-        case IMM_INT:  at = imm->imm.__int;  break;
-        default:
-            weak_fatal_error("Floating point array index");
-        }
-
+        int at = 0;
+        back_end_get_int_imm(index, &at);
         back_end_put_array_base(bin->lhs, dst);
 
         if (at != 0) {
