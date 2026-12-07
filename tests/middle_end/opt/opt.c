@@ -173,7 +173,7 @@ int main()
         return -1;
 #endif
 
-#if 0
+#if 1
     opt_fn = ir_opt_unreachable_code;
     if (run("unreachable") < 0)
         return -1;

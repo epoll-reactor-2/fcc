@@ -9,11 +9,11 @@
 
 void ir_remove(struct ir_node **ir, struct ir_node **list_head)
 {
-    if ((*ir)->next) {
-        if ((*ir)->prev)
-            (*ir)->prev->next = (*ir)->next;
+    if ((*ir)->prev)
+        (*ir)->prev->next = (*ir)->next;
+
+    if ((*ir)->next)
         (*ir)->next->prev = (*ir)->prev;
-    }
 
     if (!(*ir)->prev) {
         (*ir) = (*ir)->next;

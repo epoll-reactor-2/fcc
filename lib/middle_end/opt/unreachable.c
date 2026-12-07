@@ -12,17 +12,10 @@ really_inline static void mark_visited(bool *visited, struct ir_node *ir)
     visited[ir->instr_idx] = 1;
 }
 
-really_inline static bool in_same_cfg_block(struct ir_node *l, struct ir_node *r)
+static void traverse(bool *visited, struct ir_node *ir)
 {
-    return l->cfg_block_no == r->cfg_block_no;
-}
-
-static void traverse(bool *visited, uint64_t *max_id, struct ir_node *ir)
-{
+    if (!ir) return;
     if (visited[ir->instr_idx]) return;
-
-    if (*max_id < ir->instr_idx)
-        *max_id = ir->instr_idx;
 
     switch (ir->type) {
     case IR_IMM:
@@ -34,41 +27,29 @@ static void traverse(bool *visited, uint64_t *max_id, struct ir_node *ir)
     case IR_ALLOCA_ARRAY:
     case IR_FN_CALL: {
         mark_visited(visited, ir);
-        traverse(visited, max_id, ir->next);
+        traverse(visited, ir->next);
         break;
     }
     case IR_JUMP: {
         struct ir_jump *jmp = ir->ir;
         mark_visited(visited, ir);
-        traverse(visited, max_id, jmp->target);
+        traverse(visited, jmp->target);
         break;
     }
     case IR_COND: {
         struct ir_cond *cond = ir->ir;
         mark_visited(visited, ir);
-        traverse(visited, max_id, cond->target);
-        traverse(visited, max_id, vector_at(ir->cfg.succs, 0));
-        // traverse(visited, max_id, ir->next_else);
+        /* Both outcomes of the condition are reachable: the taken
+           branch (`cond->target`) and the fallthrough one, which is
+           the physically next instruction. */
+        traverse(visited, cond->target);
+        if (ir->next)
+            traverse(visited, ir->next);
         break;
     }
     case IR_RET: {
+        /* Don't traverse ret successor. */
         mark_visited(visited, ir);
-        bool should_jump = ir->next;
-        if (ir->next) {
-            /* We continue walking over graph if
-               1) Return statement has successor in other CFG block.
-               2) Return statement has no jump successors. Even if jumps
-                  are located after return, they were/will visit
-                  as condition or other jump targets, so they are not
-                  removed.
-
-               Otherwise, all after return statement can be safely
-               removed since it guaranteed to never be reached. */
-            should_jump &= !in_same_cfg_block(ir, ir->next);
-            should_jump &= ir->next->type != IR_JUMP;
-        }
-        if (should_jump)
-            traverse(visited, max_id, ir->next);
         break;
     }
     default:
@@ -76,15 +57,21 @@ static void traverse(bool *visited, uint64_t *max_id, struct ir_node *ir)
     }
 }
 
-static void cut(bool *visited, uint64_t siz, struct ir_node *ir)
+static void cut(bool *visited, struct ir_fn_decl *decl)
 {
-    struct ir_node *it = ir;
+    struct ir_node *it = decl->body;
 
     while (it) {
-        if (ir->instr_idx <= siz && !visited[it->instr_idx]) {
-            ir_remove(&it, &ir);
+        /* Removal unlinks the node, so the successor is remembered
+           in advance. */
+        struct ir_node *next = it->next;
+
+        if (!visited[it->instr_idx]) {
+            struct ir_node *node = it;
+            ir_remove(&node, &decl->body);
         }
-        it = it->next;
+
+        it = next;
     }
 }
 
@@ -92,11 +79,9 @@ static void cut(bool *visited, uint64_t siz, struct ir_node *ir)
 void ir_opt_unreachable_code_fn_decl(struct ir_fn_decl *decl)
 {
     bool visited[8192] = {0};
-    /* How many nodes potentially were visited. */
-    uint64_t max_id = 0;
 
-    traverse(visited, &max_id, decl->body);
-    cut(visited, max_id, decl->body);
+    traverse(visited, decl->body);
+    cut(visited, decl);
 }
 
 void ir_opt_unreachable_code(struct ir_unit *ir)

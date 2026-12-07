@@ -12,6 +12,7 @@
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
 #include "util/diagnostic.h"
+#include "util/lexical.h"
 #include <errno.h>
 #include <string.h>
 
@@ -125,9 +126,8 @@ void opt(struct ir_unit *ir)
     ir_type_pass(ir);
     ir_opt_reorder(ir);
     ir_opt_motion(ir);
-    /* This optimization breaks
-       data types.
-       ir_opt_arith(ir); */
+    ir_opt_unreachable_code(ir);
+    ir_opt_arith(ir);
 }
 
 #ifdef CONFIG_USE_BACKEND_EVAL
@@ -209,6 +209,10 @@ void parse_cmdline(int argc, char *argv[])
 
     if (ir) {
         struct ir_unit unit = gen_ir(file);
+        printf("%sRaw IR:%s\n", color_light_yellow, color_end);
+        dump_ir(&unit);
+        opt(&unit);
+        printf("\n%sOptimized IR:%s\n", color_light_yellow, color_end);
         dump_ir(&unit);
         ir_unit_cleanup(&unit);
         exit(0);

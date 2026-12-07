@@ -5,6 +5,7 @@
  */
 
 #include "middle_end/ir/type.h"
+#include "front_end/lex/data_type.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/meta.h"
 #include "util/crc32.h"
@@ -25,6 +26,7 @@ uint64_t ir_type_size(enum data_type dt)
     case D_T_CHAR:  return 1;
     case D_T_INT:   return 4;
     case D_T_FLOAT: return 4;
+    case D_T_VOID:  return 0;
     default:
         weak_unreachable("Unknown data type: `%s`", data_type_to_string(dt));
     }
