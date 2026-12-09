@@ -23,6 +23,7 @@ static void init()
 static void reset()
 {
     fn_storage_free(&fn_storage);
+    last_type = D_T_UNKNOWN;
 }
 
 /*

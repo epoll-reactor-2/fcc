@@ -8,11 +8,11 @@
 #include "front_end/anal/ast_storage.h"
 #include "front_end/ast/ast.h"
 #include "front_end/ast/ast_dump.h"
+#include "front_end/lex/data_type.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
 #include "util/unreachable.h"
 #include <assert.h>
-#include <stdio.h>
 
 static enum data_type     last_dt = D_T_UNKNOWN;
 static uint16_t           last_indir_lvl = 0;
@@ -43,8 +43,8 @@ static void visit_implicit_cast(struct ast_node *ast)
 {
     struct ast_implicit_cast *cast = ast->ast;
 
-    last_dt = cast->to;
     visit(cast->body);
+    last_dt = cast->to;
 }
 
 static bool correct_bin_ops(enum token_type op, enum data_type t)
@@ -322,13 +322,19 @@ static void visit_array_access(struct ast_node *ast)
 static void require_last_dt_convertible_to_bool(struct ast_node *location)
 {
     enum data_type dt = last_dt;
-    if (dt != D_T_INT && dt != D_T_BOOL)
+    switch (dt) {
+    case D_T_INT:
+    case D_T_BOOL:
+    case D_T_FLOAT:
+        break;
+    default:
         weak_compile_error(
             location->line_no,
             location->col_no,
             "Cannot convert %s to boolean",
             data_type_to_string(dt)
         );
+    }
 }
 
 static void visit_if(struct ast_node *ast)

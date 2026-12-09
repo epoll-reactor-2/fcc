@@ -422,6 +422,7 @@ void visit(struct ast_node *ast)
     case AST_STRUCT_DECL: /* Unused. */
     case AST_BREAK_STMT: /* Unused. */
     case AST_CONTINUE_STMT: /* Unused. */
+    case AST_IMPLICIT_CAST: /* Unused. */
         break;
     case AST_SYMBOL:
         visit_symbol(ast);
