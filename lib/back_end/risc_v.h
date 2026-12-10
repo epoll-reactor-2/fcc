@@ -182,6 +182,12 @@ static const int back_end_freg_pool[] = {
    immediates. Never holds a value across instructions. */
 #define back_end_reg_scratch        risc_v_reg_t0
 #define back_end_reg_sp             risc_v_reg_sp
+/* Hardwired zero register. */
+#define back_end_reg_zero           risc_v_reg_zero
+
+/* Byte order of the target, used to pack constant data
+   (like string literals) into words. */
+#define back_end_little_endian      1
 
 /* Size of a stack slot preserving one pool register. */
 #define back_end_reg_save_bytes     8
@@ -540,6 +546,13 @@ static inline void back_end_native_seqz(int dst, int reg1)
 static inline void back_end_native_sext_w(int dst, int reg1)
 {
     risc_v_i_op_internal(risc_v_I_addiw, dst, reg1, 0);
+}
+
+/* Sign-extend the lowest byte, like a load of a `char` would. */
+static inline void back_end_native_sext_b(int dst, int reg1)
+{
+    risc_v_i_op_internal(risc_v_I_slli, dst, reg1, 56);
+    risc_v_i_op_internal(risc_v_I_srai, dst, dst, 56);
 }
 
 static inline int back_end_instr_size()

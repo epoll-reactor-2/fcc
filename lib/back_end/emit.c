@@ -6,7 +6,6 @@
 
 #include "back_end/emit.h"
 #include "back_end/back_end.h"
-#include <stdio.h>
 
 #ifdef CONFIG_USE_BACKEND_RISC_V
 # include "back_end/risc_v.h"
@@ -72,6 +71,7 @@ static int     back_end_save_area;
 static int64_t back_end_sym_off  [back_end_max_symbols]; /* Stack offset relative to sp. */
 static int     back_end_sym_bytes[back_end_max_symbols]; /* Size of stored symbols. */
 static int     back_end_sym_elem [back_end_max_symbols]; /* Element size of array symbols. */
+static int64_t back_end_sym_array_bytes[back_end_max_symbols]; /* Total size of array symbols. */
 static int64_t back_end_instr_off[back_end_max_instrs];  /* .text offset of each instruction. */
 static int                        back_end_frame_size;   /* sp-relative size of the current frame. */
 static enum data_type             back_end_fn_ret_type;
@@ -476,6 +476,7 @@ static uint64_t back_end_assign_slots(struct ir_fn_decl *fn)
             back_end_reserve_slot(a->idx, back_end_alloca_array_bytes(a), &off);
             back_end_sym_bytes[a->idx] = 8;
             back_end_sym_elem [a->idx] = (int) ir_type_size(a->dt);
+            back_end_sym_array_bytes[a->idx] = (int64_t) back_end_alloca_array_bytes(a);
             break;
         }
         default:
@@ -996,8 +997,52 @@ static void back_end_put_jmp_to(uint64_t instr_idx)
     back_end_native_jmp(0);
 }
 
+static void back_end_put_store_static_string(struct ir_sym *to, struct ir_string *s)
+{
+    int64_t  base  = back_end_offset_of(to->idx);
+    uint64_t bytes = s->len + 1;
+    uint64_t cap   = (uint64_t) back_end_sym_array_bytes[to->idx];
+    uint64_t i     = 0;
+
+    if (bytes > cap) {
+        weak_fatal_error(
+            "String literal of %lu bytes does not fit into `t%lu` (%lu bytes)",
+            bytes, to->idx, cap
+        );
+    }
+
+    while (i < bytes) {
+        uint64_t chunk = bytes - i >= 4 ? 4 : 1;
+        int32_t  word  = 0;
+        int      src   = back_end_reg_zero;
+
+        for (uint64_t j = 0; j < chunk; ++j) {
+            uint8_t  b     = (uint8_t) s->imm[i + j];
+            uint64_t shift = back_end_little_endian ? j : chunk - 1 - j;
+
+            word |= (int32_t) ((uint32_t) b << (shift * 8));
+        }
+
+        if (word != 0) {
+            src = back_end_reg_scratch;
+            back_end_native_li(src, word);
+        }
+
+        back_end_store_scalar(src, back_end_reg_sp, (int) (base + i), (int) chunk);
+        i += chunk;
+    }
+}
+
 static void back_end_put_store(struct ir_store *store)
 {
+    if (store->body->type == IR_STRING) {
+        if (store->idx->type != IR_SYM || !back_end_array_elem_of(store->idx)) {
+            weak_fatal_error("String literal can be stored only to an array");
+        }
+        back_end_put_store_static_string(store->idx->ir, store->body->ir);
+        return;
+    }
+
     if (store->idx->type != IR_SYM) {
         weak_fatal_error(
             "Cannot store to `%s`",
@@ -1027,8 +1072,19 @@ static void back_end_put_store(struct ir_store *store)
            hold what a load of that slot would give back. A
            comparison yields 0 or 1, which is already what it
            would. */
-        if (back_end_bytes_of(to->idx) == 4 && !back_end_yields_boolean(store->body)) {
-            back_end_native_sext_w(to_reg, to_reg);
+        if (!back_end_yields_boolean(store->body)) {
+            switch (back_end_bytes_of(to->idx)) {
+            case 4:
+                back_end_native_sext_w(to_reg, to_reg);
+                break;
+            case 1:
+                if (to->type_info.dt == D_T_CHAR) {
+                    back_end_native_sext_b(to_reg, to_reg);
+                }
+                break;
+            default:
+                break;
+            }
         }
         return;
     }
@@ -1555,6 +1611,7 @@ static void back_end_gen_pass(struct ir_fn_decl *fn)
     memset(back_end_sym_off,   0xFF, sizeof (back_end_sym_off));
     memset(back_end_sym_bytes, 0,    sizeof (back_end_sym_bytes));
     memset(back_end_sym_elem,  0,    sizeof (back_end_sym_elem));
+    memset(back_end_sym_array_bytes, 0, sizeof (back_end_sym_array_bytes));
     memset(back_end_instr_off, 0xFF, sizeof (back_end_instr_off));
     locals = back_end_assign_slots(fn);
     back_end_frame_size  = back_end_native_frame_size(back_end_save_area + (int) locals, back_end_fn_has_call);
