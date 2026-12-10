@@ -141,10 +141,10 @@ void run_backend(const char *filename)
 }
 #endif /* CONFIG_USE_BACKEND_EVAL */
 
-#ifdef CONFIG_USE_BACKEND_RISC_V
+#if defined CONFIG_USE_BACKEND_RISC_V || defined CONFIG_USE_BACKEND_X86_64
 void run_backend(unused const char *filename)
 {}
-#endif /* CONFIG_USE_BACKEND_RISC_V */
+#endif /* CONFIG_USE_BACKEND_RISC_V || CONFIG_USE_BACKEND_X86_64 */
 
 
 void configure_ast(bool simple)

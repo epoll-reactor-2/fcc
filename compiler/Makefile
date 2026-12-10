@@ -15,6 +15,10 @@ ifeq ($(USE_BACKEND_RISC_V), 1)
 CFLAGS += -D CONFIG_USE_BACKEND_RISC_V
 endif # USE_BACKEND_RISC_V
 
+ifeq ($(USE_BACKEND_X86_64), 1)
+CFLAGS += -D CONFIG_USE_BACKEND_X86_64
+endif # USE_BACKEND_X86_64
+
 ##################################
 # Targets                        #
 ##################################

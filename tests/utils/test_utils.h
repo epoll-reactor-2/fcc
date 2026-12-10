@@ -56,7 +56,7 @@
 #elif defined CONFIG_USE_BACKEND_X86_64
 #define __target_readelf "readelf"
 #define __target_objdump "objdump"
-#define __target_exec    "./"
+#define __target_exec    "env"
 #endif /* CONFIG_USE_BACKEND_* */
 
 /* Seconds a generated program is given to run. A miscompiled

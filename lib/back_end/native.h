@@ -9,6 +9,8 @@
 
 #if defined(CONFIG_USE_BACKEND_RISC_V)
 # include "back_end/risc_v.h"
+#elif defined(CONFIG_USE_BACKEND_X86_64)
+# include "back_end/x86_64.h"
 #else
 # error "No target ISA selected"
 #endif
