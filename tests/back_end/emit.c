@@ -10,7 +10,7 @@
 #include "middle_end/opt/opt.h"
 #include "back_end/emit.h"
 #include "back_end/back_end.h"
-#include "back_end/risc_v.h"
+#include "back_end/native.h"
 #include "util/io.h"
 #include "utils/test_utils.h"
 

@@ -162,6 +162,10 @@
  **            ISA-agnostic API              **
  **********************************************/
 
+/* Everything named `back_end_*` below implements the contract
+   stated in back_end/native.h. Everything named `risc_v_*` is
+   private to this file. */
+
 static const int back_end_reg_pool[] = {
     risc_v_reg_s1,  risc_v_reg_s2,  risc_v_reg_s3,
     risc_v_reg_s4,  risc_v_reg_s5,  risc_v_reg_s6,
@@ -175,44 +179,50 @@ static const int back_end_freg_pool[] = {
     risc_v_reg_fs10, risc_v_reg_fs11
 };
 
-#define back_end_reg_pool_size      __weak_array_size(back_end_reg_pool)
-#define back_end_freg_pool_size     __weak_array_size(back_end_freg_pool)
+#define back_end_reg_pool_size          __weak_array_size(back_end_reg_pool)
+#define back_end_freg_pool_size         __weak_array_size(back_end_freg_pool)
 
-/* Scratch integer register, used to materialize floating point
-   immediates. Never holds a value across instructions. */
-#define back_end_reg_scratch        risc_v_reg_t0
-#define back_end_reg_sp             risc_v_reg_sp
-/* Hardwired zero register. */
-#define back_end_reg_zero           risc_v_reg_zero
+/* Both pools are made of `s*` / `fs*` registers, which a callee
+   has to preserve. */
+#define back_end_reg_pool_callee_saved  1
+#define back_end_freg_pool_callee_saved 1
+
+/* Scratch integer register of the code generator. Nothing in
+   this file writes it unless it is passed as a destination. */
+#define back_end_reg_scratch            risc_v_reg_t0
+#define back_end_reg_sp                 risc_v_reg_sp
 
 /* Byte order of the target, used to pack constant data
    (like string literals) into words. */
-#define back_end_little_endian      1
+#define back_end_little_endian          1
 
 /* Size of a stack slot preserving one pool register. */
-#define back_end_reg_save_bytes     8
-#define back_end_freg_save_bytes    4
+#define back_end_reg_save_bytes         8
+#define back_end_freg_save_bytes        4
 
-#define back_end_max_call_args      8
-#define back_end_max_symbols        4096
-#define back_end_max_instrs         8192
+#define back_end_max_call_args          8
+#define back_end_max_float_call_args    8
+#define back_end_max_symbols            4096
+#define back_end_max_instrs             8192
 
 /* Materializing an immediate which does not fit the instruction
-   needs a register. Everything but `t0` and `t1` either holds a
-   value of the function being generated (the register allocator
-   owns the `s*` pool) or belongs to the calling convention, so
-   those two are the only ones free to be taken, and only for the
-   duration of a single instruction.
+   needs a register. `t1` and `t2` are private to this file: they
+   are neither in a pool, nor a part of the calling convention,
+   nor `back_end_reg_scratch` (which belongs to the code
+   generator and may hold a live value), so they are free to be
+   taken for the duration of a single `back_end_native_*` call.
 
-   `t0` is also `back_end_reg_scratch`, which the code generator
-   may be using as an operand of the very instruction being
-   encoded, hence the fallback. */
+   One of them may already be an operand of the very instruction
+   being encoded, hence the fallback. */
+#define risc_v_reg_tmp              risc_v_reg_t1
+#define risc_v_reg_tmp_alt          risc_v_reg_t2
+
 static inline int risc_v_scratch_reg(int rds, int r)
 {
-    if (r == risc_v_reg_t0 || rds == risc_v_reg_t0) {
-        return risc_v_reg_t1;
+    if (r == risc_v_reg_tmp || rds == risc_v_reg_tmp) {
+        return risc_v_reg_tmp_alt;
     }
-    return risc_v_reg_t0;
+    return risc_v_reg_tmp;
 }
 
 /**********************************************
@@ -543,6 +553,37 @@ static inline void back_end_native_seqz(int dst, int reg1)
     risc_v_i_op(risc_v_I_sltiu, dst, reg1, 1);
 }
 
+/* Comparisons, `dst` is 1 when the relation holds and 0
+   otherwise. */
+static inline void back_end_native_sgt(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_slt, dst, reg2, reg1);
+}
+
+static inline void back_end_native_sle(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_slt, dst, reg2, reg1);
+    risc_v_i_op_internal(risc_v_I_xori, dst, dst, 1);
+}
+
+static inline void back_end_native_sge(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_slt, dst, reg1, reg2);
+    risc_v_i_op_internal(risc_v_I_xori, dst, dst, 1);
+}
+
+static inline void back_end_native_seq(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_sub, dst, reg1, reg2);
+    back_end_native_seqz(dst, dst);
+}
+
+static inline void back_end_native_sne(int dst, int reg1, int reg2)
+{
+    risc_v_r_op(risc_v_R_sub, dst, reg1, reg2);
+    back_end_native_snez(dst, dst);
+}
+
 static inline void back_end_native_sext_w(int dst, int reg1)
 {
     risc_v_i_op_internal(risc_v_I_addiw, dst, reg1, 0);
@@ -555,19 +596,22 @@ static inline void back_end_native_sext_b(int dst, int reg1)
     risc_v_i_op_internal(risc_v_I_srai, dst, dst, 56);
 }
 
-static inline int back_end_instr_size()
-{
-    return 4;
-}
+#define risc_v_instr_size           4
 
 static inline int back_end_jmp_size()
 {
-    return 4;
+    return risc_v_instr_size;
 }
 
 static inline int back_end_branch_size()
 {
-    return 4;
+    return risc_v_instr_size;
+}
+
+/* An inverted branch over an unconditional jump. */
+static inline int back_end_branch_far_size()
+{
+    return 2 * risc_v_instr_size;
 }
 
 static inline void back_end_native_li(int dst, int imm)
@@ -630,6 +674,22 @@ static inline void back_end_native_fle(int dst, int freg1, int freg2)
     risc_v_fp_r_op(risc_v_F_fle_s, dst, freg1, freg2);
 }
 
+static inline void back_end_native_fgt(int dst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_flt_s, dst, freg2, freg1);
+}
+
+static inline void back_end_native_fge(int dst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_fle_s, dst, freg2, freg1);
+}
+
+static inline void back_end_native_fne(int dst, int freg1, int freg2)
+{
+    risc_v_fp_r_op(risc_v_F_feq_s, dst, freg1, freg2);
+    risc_v_i_op_internal(risc_v_I_xori, dst, dst, 1);
+}
+
 static inline void back_end_native_fmv_w_x(int fdst, int reg)
 {
     risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, reg, 0);
@@ -651,8 +711,8 @@ static inline void back_end_native_fli(int fdst, int bits)
         risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_zero, 0);
         return;
     }
-    back_end_native_li(back_end_reg_scratch, bits);
-    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, back_end_reg_scratch, 0);
+    back_end_native_li(risc_v_reg_tmp, bits);
+    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_tmp, 0);
 }
 
 static inline void back_end_native_fzero(int fdst)
@@ -725,14 +785,44 @@ static inline void back_end_native_sd(int dst, int addr, int off)
     risc_v_s_op(risc_v_S_sd, dst, addr, off);
 }
 
+/* Store of a constant of `bytes` (1, 2, 4 or 8) size. */
+static inline void back_end_native_store_imm(int imm, int addr, int off, int bytes)
+{
+    int src = risc_v_reg_zero;
+
+    if (imm != 0) {
+        src = risc_v_scratch_reg(addr, addr);
+        back_end_native_li(src, imm);
+    }
+
+    switch (bytes) {
+    case 1:  back_end_native_sb(src, addr, off); break;
+    case 2:  back_end_native_sh(src, addr, off); break;
+    case 4:  back_end_native_sw(src, addr, off); break;
+    default: back_end_native_sd(src, addr, off); break;
+    }
+}
+
+/* Whole pool registers, to and from the slots of
+   `back_end_reg_save_bytes` / `back_end_freg_save_bytes` size. */
 static inline void back_end_native_store_reg(int src, int addr, int off)
 {
     risc_v_s_op(risc_v_S_sd, src, addr, off);
 }
 
+static inline void back_end_native_load_reg(int dst, int addr, int off)
+{
+    risc_v_i_op(risc_v_I_ld, dst, addr, off);
+}
+
 static inline void back_end_native_store_freg(int fsrc, int addr, int off)
 {
     risc_v_s_op(risc_v_F_fsw, fsrc, addr, off);
+}
+
+static inline void back_end_native_load_freg(int fdst, int addr, int off)
+{
+    risc_v_i_op(risc_v_F_flw, fdst, addr, off);
 }
 
 static inline void back_end_native_ret()
@@ -770,13 +860,27 @@ static inline void back_end_native_bnez(int reg, int off)
     risc_v_b_op(risc_v_B_bne, reg, risc_v_reg_zero, off);
 }
 
+/* Branches of any distance. `off` is relative to the start of
+   the whole sequence, the jump is one instruction further. */
+static inline void back_end_native_beqz_far(int reg, int off)
+{
+    risc_v_b_op(risc_v_B_bne, reg, risc_v_reg_zero, back_end_branch_far_size());
+    risc_v_jal(risc_v_reg_zero, off - risc_v_instr_size);
+}
+
+static inline void back_end_native_bnez_far(int reg, int off)
+{
+    risc_v_b_op(risc_v_B_beq, reg, risc_v_reg_zero, back_end_branch_far_size());
+    risc_v_jal(risc_v_reg_zero, off - risc_v_instr_size);
+}
+
 static inline bool back_end_native_imm_fits(int imm)
 {
     return risc_v_is_valid_imm(imm);
 }
 
-#define back_end_branch_min_off     -4096
-#define back_end_branch_max_off     4094
+#define back_end_branch_min_off     (-4096)
+#define back_end_branch_max_off     ( 4094)
 
 static inline void back_end_native_ecall()
 {
@@ -839,29 +943,26 @@ static inline int back_end_align_to_16_bytes(int num)
     return (num + 15) & ~15;
 }
 
-static inline int back_end_native_frame_size(int usage, bool save_ra)
+/* A call overwrites `ra`, so a function making calls keeps it
+   in the topmost slot of the frame. */
+static inline int back_end_native_frame_size(int usage, bool has_call)
 {
-    return back_end_align_to_16_bytes(usage + (save_ra ? 8 : 0));
+    return back_end_align_to_16_bytes(usage + (has_call ? 8 : 0));
 }
 
-static inline int back_end_native_epilogue_instrs(int frame, bool save_ra)
-{
-    return (frame != 0) + (save_ra ? 1 : 0);
-}
-
-static inline void back_end_native_prologue(int frame, bool save_ra)
+static inline void back_end_native_prologue(int frame, bool has_call)
 {
     if (frame) {
         back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, -frame);
     }
-    if (save_ra) {
+    if (has_call) {
         back_end_native_sd(risc_v_reg_ra, risc_v_reg_sp, frame - 8);
     }
 }
 
-static inline void back_end_native_epilogue(int frame, bool save_ra)
+static inline void back_end_native_epilogue(int frame, bool has_call)
 {
-    if (save_ra) {
+    if (has_call) {
         back_end_native_ld(risc_v_reg_ra, risc_v_reg_sp, frame - 8);
     }
     if (frame) {
@@ -881,7 +982,7 @@ static inline void back_end_native_start(uint64_t main_off)
     uint64_t at = back_end_seek();
 
     back_end_native_addi(risc_v_reg_sp, risc_v_reg_sp, -16);
-    back_end_native_call((int) (main_off - (at + back_end_instr_size())));
+    back_end_native_call((int) (main_off - (at + risc_v_instr_size)));
     back_end_native_sw(back_end_return_reg(), risc_v_reg_sp, 0);
 
     /* BUG: Ugly syscall API. Currently only immediate is accepted.

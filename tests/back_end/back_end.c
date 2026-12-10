@@ -5,7 +5,7 @@
  */
 #include "back_end/elf.h"
 #include "back_end/back_end.h"
-#include "back_end/risc_v.h"
+#include "back_end/native.h"
 #include "util/io.h"
 #include "utils/test_utils.h"
 #include <asm-generic/unistd.h>
