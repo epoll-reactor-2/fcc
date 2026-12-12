@@ -59,6 +59,8 @@ static hashmap_t          ir_fn_return_types;
    computed immediately from `ir_loop_header_stack`. */
 static ir_vector_t        ir_break_stack;
 static vector_t(uint64_t) ir_loop_header_stack;
+/* Source line of the AST node being visited. */
+static uint16_t           ir_line_no;
 
 static void store_return_type(const char *name, enum data_type dt)
 {
@@ -99,6 +101,7 @@ static void insert(struct ir_node *new_node)
         puts("");
     });
 
+    new_node->line_no = ir_line_no;
     try_add_meta(new_node);
 
     if (ir_save_first) {
@@ -148,6 +151,7 @@ static void reset_state()
         hashmap_destroy(&ir_fn_return_types);
 
     hashmap_init(&ir_fn_return_types, 32);
+    ir_line_no = 0;
 }
 
 static void visit(struct ast_node *ast);
@@ -853,16 +857,19 @@ static void visit_fn_decl(struct ast_fn_decl *decl)
 
     struct ir_node *body = ir_first;
 
+    struct ir_node *fn_decl = ir_fn_decl_init(
+        decl->data_type,
+        decl->ptr_depth,
+        /* Duplicate to not be depended on AST string values (after free). */
+        strdup(decl->name),
+        args,
+        body
+    );
+    fn_decl->line_no = ir_line_no;
+
     vector_push_back(
         ir_fn_decls,
-        ir_fn_decl_init(
-            decl->data_type,
-            decl->ptr_depth,
-            /* Duplicate to not be depended on AST string values (after free). */
-            strdup(decl->name),
-            args,
-            body
-        )
+        fn_decl
     );
 
     ir_storage_reset();
@@ -912,6 +919,10 @@ static void visit(struct ast_node *ast)
 {
     assert(ast);
 
+    uint16_t parent_line = ir_line_no;
+    if (ast->line_no)
+        ir_line_no = ast->line_no;
+
     void *ptr = ast->ast;
     switch (ast->type) {
     case AST_CHAR:            visit_char(ptr); break;
@@ -942,6 +953,8 @@ static void visit(struct ast_node *ast)
     default:
         weak_unreachable("Wrong AST type (numeric: %d).", ast->type);
     }
+
+    ir_line_no = parent_line;
 }
 
 

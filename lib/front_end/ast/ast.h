@@ -297,6 +297,7 @@ struct ast_fn_decl {
     struct ast_node *args;
     struct ast_node *body; /** \note May be NULL. If so, this statement represents
                                      function prototype. */
+    int              line_no;
 };
 
 wur struct ast_node *ast_fn_decl_init(

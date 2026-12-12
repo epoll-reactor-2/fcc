@@ -138,6 +138,7 @@ struct ir_node {
     struct meta         meta;
     /** Used by register allocator. */
     int                 claimed_reg;
+    int                 line_no;
 };
 
 /** All information contained about processed file.

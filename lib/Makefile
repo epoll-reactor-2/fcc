@@ -15,6 +15,7 @@ else
 SRC += back_end/back_end.c
 SRC += back_end/elf.c
 SRC += back_end/emit.c
+SRC += back_end/view.c
 endif
 
 OBJ = $(SRC:.c=.o)

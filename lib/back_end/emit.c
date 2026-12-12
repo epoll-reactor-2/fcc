@@ -53,6 +53,28 @@ typedef vector_t(struct back_end_call_fixup) call_fixup_vector_t;
    function. */
 typedef vector_t(uint64_t) epi_fixup_vector_t;
 
+/* Which IR statement every .text range came from. An entry
+   covers the bytes up to the offset of the next one. */
+static vector_t(struct back_end_map_entry) back_end_map_entries;
+static const char                         *back_end_fn_name;
+
+static void back_end_map_add(enum back_end_map_kind kind, uint64_t instr_idx, uint64_t off)
+{
+    struct back_end_map_entry entry = {
+        .kind      = kind,
+        .fn        = back_end_fn_name,
+        .instr_idx = instr_idx,
+        .off       = off
+    };
+    vector_push_back(back_end_map_entries, entry);
+}
+
+const struct back_end_map_entry *back_end_map(uint64_t *count)
+{
+    *count = back_end_map_entries.count;
+    return *count ? &vector_at(back_end_map_entries, 0) : NULL;
+}
+
 static jmp_fixup_vector_t  back_end_jmp_fixups;
 static call_fixup_vector_t back_end_call_fixups;
 static epi_fixup_vector_t  back_end_epi_fixups;
@@ -922,7 +944,6 @@ static void back_end_put_call(struct ir_fn_call *call)
 
     /* Patched once every function offset is known. */
     back_end_native_call(0);
-
     back_end_reload_pool(/*callee_saved=*/0);
 }
 
@@ -1183,6 +1204,7 @@ static void back_end_put_ret(struct ir_node *node, bool tail)
     if (tail || back_end_epilogue_small()) {
         if (tail) {
             back_end_fn_epilogue = (int64_t) back_end_seek();
+            back_end_map_add(BACK_END_MAP_EPILOGUE, 0, back_end_seek());
         }
         back_end_put_epilogue();
         return;
@@ -1515,6 +1537,7 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
     int     f_argc  = 0;
     int64_t pending = -1;
 
+    back_end_map_add(BACK_END_MAP_PROLOGUE, 0, back_end_seek());
     back_end_native_prologue(back_end_frame_size, back_end_fn_has_call);
     back_end_spill_pool(/*callee_saved=*/1);
 
@@ -1578,6 +1601,8 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
         } else if (it->type != IR_PUSH) {
             if (it->instr_idx < back_end_max_instrs) {
                 back_end_instr_off[it->instr_idx] = pending < 0 ? (int64_t) back_end_seek() : pending;
+                /* Reloads before a statement belong to it. */
+                back_end_map_add(BACK_END_MAP_INSTR, it->instr_idx, (uint64_t) back_end_instr_off[it->instr_idx]);
             }
             pending = -1;
         }
@@ -1595,11 +1620,13 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
     if (!back_end_control_flow_ends() || back_end_epi_fixups.count > 0) {
         if (back_end_fn_epilogue < 0) {
             back_end_fn_epilogue = (int64_t) back_end_seek();
+            back_end_map_add(BACK_END_MAP_EPILOGUE, 0, back_end_seek());
             back_end_put_epilogue();
         }
     }
 
     back_end_apply_epi_fixups();
+    back_end_map_add(BACK_END_MAP_END, 0, back_end_seek());
 }
 
 static void back_end_gen_pass(struct ir_fn_decl *fn)
@@ -1624,6 +1651,8 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     uint64_t off       = back_end_seek();
     uint64_t jmps      = back_end_jmp_fixups.count;
     uint64_t calls     = back_end_call_fixups.count;
+    uint64_t maps      = back_end_map_entries.count;
+    back_end_fn_name = fn->name;
     back_end_fn_ret_type = fn->ret_type;
     back_end_fn_regs = ir_reg_alloc_info(fn);
     back_end_analyze(fn);
@@ -1640,12 +1669,14 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_seek_set(off);
     back_end_jmp_fixups.count = jmps;
     back_end_call_fixups.count = calls;
+    back_end_map_entries.count = maps;
     back_end_gen_pass(fn);
 
     back_end_relax();
     back_end_seek_set(off);
     back_end_jmp_fixups.count = jmps;
     back_end_call_fixups.count = calls;
+    back_end_map_entries.count = maps;
     hashmap_put(&back_end_mapping_fn, crc32_string(fn->name), off);
     back_end_emit_sym(fn->name, off);
     back_end_gen_pass(fn);
@@ -1686,6 +1717,7 @@ void back_end_gen(struct ir_unit *unit)
     vector_clear(back_end_jmp_fixups);
     vector_clear(back_end_call_fixups);
     vector_clear(back_end_epi_fixups);
+    vector_clear(back_end_map_entries);
 
     ir_reg_alloc(unit, back_end_var_regs, back_end_fvar_regs);
     back_end_seek_set(0);

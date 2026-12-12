@@ -9,6 +9,7 @@
 #include "middle_end/ir/meta.h"
 #include "util/unreachable.h"
 #include <assert.h>
+#include <stdio.h>
 
 /**********************************************
  **          To-string converters            **

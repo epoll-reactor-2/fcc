@@ -4,6 +4,7 @@
  * This file is distributed under the MIT license.
  */
 
+#include "back_end/tools.h"
 #include "front_end/ast/ast_dump.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_dump.h"
@@ -41,7 +42,7 @@ static int32_t run_executable(const char *elf_path)
 
     snprintf(
         cmd, sizeof (cmd) - 1,
-        "timeout %d %s %s", __target_exec_timeout, __target_exec, elf_path
+        "timeout %d %s %s", __target_exec_timeout, __back_end_tool_exec, elf_path
     );
 
     printf("Running: %s\n", cmd);
@@ -92,7 +93,7 @@ void __gen_test(const char *path, const char *filename, FILE *out_stream)
         weak_fatal_errno("chmod()");
 
     char buf[8192 * 16];
-    system_read(buf, "%s -D --section=.text %s", __target_objdump, elf_path);
+    system_read(buf, "%s -D --section=.text %s", __back_end_tool_objdump, elf_path);
     fputs(buf, stdout);
 
     int return_code = run_executable(elf_path);

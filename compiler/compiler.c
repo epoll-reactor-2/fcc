@@ -1,4 +1,5 @@
 #include "back_end/eval.h"
+#include "back_end/view.h"
 #include "front_end/anal/anal.h"
 #include "front_end/ast/ast.h"
 #include "front_end/ast/ast_dump.h"
@@ -122,6 +123,7 @@ void dump_ir(struct ir_unit *ir)
  **********************************************/
 void opt(struct ir_unit *ir)
 {
+    ir_ssa_build(ir);
     ir_cfg_build(ir);
     ir_type_pass(ir);
     ir_opt_reorder(ir);
@@ -166,6 +168,7 @@ void parse_cmdline(int argc, char *argv[])
     bool  ast_simple  = 0;
     bool  ir          = 0;
     bool  read_bin_ir = 0;
+    bool  godbolt     = 0;
     int   file_i      = -1;
     char *file        = NULL;
 
@@ -180,7 +183,8 @@ void parse_cmdline(int argc, char *argv[])
         else if (!strcmp(argv[i], "--dump-ast-simple")) ast_simple  = 1;
         else if (!strcmp(argv[i], "--dump-ir"))         ir          = 1;
         else if (!strcmp(argv[i], "--read-ir"))         read_bin_ir = 1;
-        else                                            file_i      = i;
+        else if (!strcmp(argv[i], "--godbolt"))         godbolt     = 1;
+        else file_i                                                 = i;
 
     if (file_i == -1) {
         puts("No input file was given.");
@@ -217,6 +221,18 @@ void parse_cmdline(int argc, char *argv[])
         ir_unit_cleanup(&unit);
         exit(0);
     }
+
+#if defined CONFIG_USE_BACKEND_RISC_V || defined CONFIG_USE_BACKEND_X86_64
+    if (godbolt) {
+        struct ir_unit unit = gen_ir(file);
+        opt(&unit);
+        back_end_view(&unit, file);
+        ir_unit_cleanup(&unit);
+        exit(0);
+    }
+#else
+    (void) compilation;
+#endif /* CONFIG_USE_BACKEND_X86_64 || CONFIG_USE_BACKEND_RISC_V */
 
     if (read_bin_ir) {
         struct ir_unit unit = ir_read_binary(file);
@@ -259,6 +275,7 @@ void help()
         "\t--dump-ast-simple\n"
         "\t--dump-ir\n"
         "\t--read-ir\n"
+        "\t--dump-compilation\n"
     );
     exit(0);
 }
