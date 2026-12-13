@@ -1,3 +1,9 @@
+/* view.h - Godbolt-like compilation stages dump.
+ * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
+ *
+ * This file is distributed under the MIT license.
+ */
+
 #ifndef WEAK_COMPILER_BACKEND_VIEW_H
 #define WEAK_COMPILER_BACKEND_VIEW_H
 

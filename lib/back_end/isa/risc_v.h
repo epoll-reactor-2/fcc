@@ -1,4 +1,4 @@
-/* risc_v.h - RISC-V instructions and registers.
+/* risc_v.h - RISC-V backend.
  * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
  *
  * This file is distributed under the MIT license.

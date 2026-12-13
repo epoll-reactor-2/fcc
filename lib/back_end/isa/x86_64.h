@@ -1,4 +1,4 @@
-/* x86_64.h - x86-64 instructions and registers.
+/* x86_64.h - x86-64 backend.
  * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
  *
  * This file is distributed under the MIT license.

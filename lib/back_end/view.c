@@ -1,4 +1,8 @@
-/* compilation_view.c - Source | IR | disassembly listing. */
+/* view.h - Godbolt-like compilation stages dump.
+ * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
+ *
+ * This file is distributed under the MIT license.
+ */
 
 #include "back_end/view.h"
 #include "back_end/back_end.h"
@@ -15,10 +19,9 @@
 
 #define VIEW_SRC_WIDTH 50
 #define VIEW_IR_WIDTH  50
-#define VIEW_ASM_WIDTH 64 /* Only used by separators. */
+#define VIEW_ASM_WIDTH 64
 
-/* One disassembled instruction. */
-struct view_asm {
+struct view_instr {
     uint64_t off; /* Relative to the start of .text. */
     char     text[160];
 };
@@ -32,19 +35,19 @@ struct view_stmt {
     char       *text;
 };
 
-typedef vector_t(struct view_asm)  asm_vector_t;
-typedef vector_t(struct view_stmt) stmt_vector_t;
-typedef vector_t(char *)           line_vector_t;
+typedef vector_t(struct view_instr) asm_vector_t;
+typedef vector_t(struct view_stmt)  stmt_vector_t;
+typedef vector_t(char *)            line_vector_t;
 
-static asm_vector_t  asms;
-static stmt_vector_t stmts;
-static line_vector_t lines;
-static int           printed; /* Source lines already shown. */
+static asm_vector_t  view_asms;
+static stmt_vector_t view_stmts;
+static line_vector_t view_lines;
+static int           view_printed; /* Source lines already shown. */
 
 /**********************************************
  **                 Input                    **
  **********************************************/
-static void read_source(const char *path)
+static void view_read_source(const char *path)
 {
     FILE   *f   = fopen(path, "r");
     char   *buf = NULL;
@@ -55,7 +58,7 @@ static void read_source(const char *path)
     }
     while (getline(&buf, &cap, f) >= 0) {
         buf[strcspn(buf, "\r\n")] = 0;
-        vector_push_back(lines, strdup(buf));
+        vector_push_back(view_lines, strdup(buf));
     }
     free(buf);
     fclose(f);
@@ -63,7 +66,7 @@ static void read_source(const char *path)
 
 /* Must run before code generation: the register allocator
    rewrites the IR, and `t0` would be printed as `#reg0`. */
-static void snapshot_stmt(const char *fn, struct ir_node *node, int header)
+static void view_snapshot_stmt(const char *fn, struct ir_node *node, int header)
 {
     struct view_stmt s = {
         .fn        = fn,
@@ -79,24 +82,24 @@ static void snapshot_stmt(const char *fn, struct ir_node *node, int header)
         fclose(mem);
         s.text[strcspn(s.text, "\n")] = 0;
     }
-    vector_push_back(stmts, s);
+    vector_push_back(view_stmts, s);
 }
 
-static void snapshot_ir(struct ir_unit *unit)
+static void view_snapshot_ir(struct ir_unit *unit)
 {
     for (struct ir_node *it = unit->fn_decls; it; it = it->next) {
         struct ir_fn_decl *fn = it->ir;
 
-        snapshot_stmt(fn->name, it, /*header=*/1);
+        view_snapshot_stmt(fn->name, it, /*header=*/1);
         for (struct ir_node *n = fn->body; n; n = n->next) {
-            snapshot_stmt(fn->name, n, /*header=*/0);
+            view_snapshot_stmt(fn->name, n, /*header=*/0);
         }
     }
 }
 
 /* Instruction lines look like "  401000:\t48 83 c4 f0 \tadd ...",
    everything else objdump prints is skipped. */
-static void disassemble(const char *elf)
+static void view_disassemble(const char *elf)
 {
     char     cmd[256];
     char     buf[512];
@@ -133,9 +136,9 @@ static void disassemble(const char *elf)
             base  = at;
             first = 0;
         }
-        struct view_asm a = { .off = at - base };
+        struct view_instr a = { .off = at - base };
         snprintf(a.text, sizeof (a.text), "%-24s %s", bytes, insn);
-        vector_push_back(asms, a);
+        vector_push_back(view_asms, a);
     }
     if (pclose(p) != 0 || first) {
         weak_fatal_error("objdump failed");
@@ -148,7 +151,7 @@ static void disassemble(const char *elf)
 
 /* Prints exactly `width` columns, expanding tabs and truncating
    long text. ANSI color sequences take no space. */
-static void put_column(const char *s, int width)
+static void view_put_column(const char *s, int width)
 {
     int col = 0;
 
@@ -173,74 +176,74 @@ static void put_column(const char *s, int width)
     printf("\033[0m%*s", width - col, "");
 }
 
-static void put_row(const char *src, const char *ir, const char *as)
+static void view_put_row(const char *src, const char *ir, const char *as)
 {
-    put_column(src, VIEW_SRC_WIDTH);
-    fputs(" | ", stdout);
-    put_column(ir, VIEW_IR_WIDTH);
+    view_put_column(src, VIEW_SRC_WIDTH);
+    printf(" | ");
+    view_put_column(ir, VIEW_IR_WIDTH);
     printf(" | %s\n", as ? as : "");
 }
 
-static void put_dashes(int count)
+static void view_put_dashes(int count)
 {
     while (count-- > 0) {
         putchar('-');
     }
 }
 
-static void put_separator(void)
+static void view_put_separator(void)
 {
-    put_dashes(VIEW_SRC_WIDTH);
-    fputs("-+-", stdout);
-    put_dashes(VIEW_IR_WIDTH);
-    fputs("-+-", stdout);
-    put_dashes(VIEW_ASM_WIDTH);
+    view_put_dashes(VIEW_SRC_WIDTH);
+    printf("-+-");
+    view_put_dashes(VIEW_IR_WIDTH);
+    printf("-+-");
+    view_put_dashes(VIEW_ASM_WIDTH);
     putchar('\n');
 }
 
-static const char *source_line(int line)
+static const char *view_source_line(int line)
 {
-    return line >= 1 && line <= (int) lines.count ? vector_at(lines, line - 1) : "";
+    return line >= 1 && line <= (int) view_lines.count ? vector_at(view_lines, line - 1) : "";
 }
 
 /* Source lines which produced no code of their own. */
-static void flush_source_before(int line)
+static void view_flush_source_before(int line)
 {
-    while (printed < line - 1 && printed < (int) lines.count) {
-        put_row(source_line(++printed), "", "");
+    while (view_printed < line - 1 && view_printed < (int) view_lines.count) {
+        view_put_row(view_source_line(++view_printed), "", "");
     }
 }
 
 /* Rows of one statement: source and IR go beside the first
    instruction, the rest of the instructions follow. */
-static void put_block(int line, const char *ir, uint64_t from, uint64_t to)
+static void view_put_block(int line, const char *ir, uint64_t from, uint64_t to)
 {
     const char *src = "";
     int         row = 0;
 
-    flush_source_before(line);
-    if (line > printed) {
-        src     = source_line(line);
-        printed = line;
+    view_flush_source_before(line);
+    if (line > view_printed) {
+        src     = view_source_line(line);
+        view_printed = line;
     }
-    for (uint64_t i = 0; i < asms.count; ++i) {
-        struct view_asm *a = &vector_at(asms, i);
+    for (uint64_t i = 0; i < view_asms.count; ++i) {
+        struct view_instr *a = &vector_at(view_asms, i);
         if (a->off < from || a->off >= to) {
             continue;
         }
-        put_row(row ? "" : src, row ? "" : ir, a->text);
+        view_put_row(row ? "" : src, row ? "" : ir, a->text);
         ++row;
     }
     /* Statements without code, such as alloca, are not separated. */
     if (row) {
-        put_separator();
+        view_put_separator();
     } else {
-        put_row(src, ir, "");
+        view_put_row(src, ir, "");
     }
 }
 
 /* Finds the .text range of a map entry. */
-static int find_range(
+static int view_find_range(
     const char             *fn,
     enum back_end_map_kind  kind,
     uint64_t                instr_idx,
@@ -265,31 +268,31 @@ static int find_range(
 
 /* The epilogue row takes everything up to the next function,
    which normally is the closing brace. */
-static void put_function_end(const char *fn, int next_line)
+static void view_put_function_end(const char *fn, int next_line)
 {
     uint64_t from = 0;
     uint64_t to   = 0;
-    int      last = next_line > 0 ? next_line - 1 : (int) lines.count;
+    int      last = next_line > 0 ? next_line - 1 : (int) view_lines.count;
 
-    while (last > printed && !*source_line(last)) {
+    while (last > view_printed && !*view_source_line(last)) {
         --last;
     }
-    find_range(fn, BACK_END_MAP_EPILOGUE, 0, &from, &to);
-    flush_source_before(last);
-    put_block(last, "", from, to);
+    view_find_range(fn, BACK_END_MAP_EPILOGUE, 0, &from, &to);
+    view_flush_source_before(last);
+    view_put_block(last, "", from, to);
 }
 
 /* Line of the function header stmts[i]. If the node has none,
    assume it is right above the first line of the body. */
-static int header_line(uint64_t i)
+static int view_header_line(uint64_t i)
 {
     int first = 0;
 
-    if (vector_at(stmts, i).line) {
-        return vector_at(stmts, i).line;
+    if (vector_at(view_stmts, i).line) {
+        return vector_at(view_stmts, i).line;
     }
-    for (uint64_t j = i + 1; j < stmts.count && !vector_at(stmts, j).header; ++j) {
-        int line = vector_at(stmts, j).line;
+    for (uint64_t j = i + 1; j < view_stmts.count && !vector_at(view_stmts, j).header; ++j) {
+        int line = vector_at(view_stmts, j).line;
 
         if (line && (!first || line < first)) {
             first = line;
@@ -298,7 +301,7 @@ static int header_line(uint64_t i)
     return first > 1 ? first - 1 : first;
 }
 
-static void render(void)
+static void view_render()
 {
     uint64_t    count = 0;
     uint64_t    from  = 0;
@@ -308,33 +311,33 @@ static void render(void)
 
     const struct back_end_map_entry *map = back_end_map(&count);
     if (count) {
-        put_block(0, "_start:", 0, map[0].off);
+        view_put_block(0, "_start:", 0, map[0].off);
     }
 
-    vector_foreach(stmts, i) {
-        struct view_stmt *s = &vector_at(stmts, i);
+    vector_foreach(view_stmts, i) {
+        struct view_stmt *s = &vector_at(view_stmts, i);
 
         if (s->header) {
             if (fn) {
-                put_function_end(fn, header_line(i));
-                put_row("", "", "");
+                view_put_function_end(fn, view_header_line(i));
+                view_put_row("", "", "");
             }
             fn = s->fn;
             snprintf(ir, sizeof (ir), "fun %s():", fn);
-            find_range(fn, BACK_END_MAP_PROLOGUE, 0, &from, &to);
-            put_block(header_line(i), ir, from, to);
+            view_find_range(fn, BACK_END_MAP_PROLOGUE, 0, &from, &to);
+            view_put_block(view_header_line(i), ir, from, to);
             continue;
         }
         /* Statements without code (alloca, dead code, a jump
            merged into a branch) get an empty range. */
         snprintf(ir, sizeof (ir), "%8lu: %s", (unsigned long) s->instr_idx, s->text);
-        find_range(fn, BACK_END_MAP_INSTR, s->instr_idx, &from, &to);
+        view_find_range(fn, BACK_END_MAP_INSTR, s->instr_idx, &from, &to);
         /* Only code moves the source forward: allocas are hoisted
            above the statements they were declared for. */
-        put_block(from < to ? s->line : 0, ir, from, to);
+        view_put_block(from < to ? s->line : 0, ir, from, to);
     }
     if (fn) {
-        put_function_end(fn, 0);
+        view_put_function_end(fn, 0);
     }
 }
 
@@ -349,14 +352,14 @@ void back_end_view(struct ir_unit *unit, const char *source_path)
     }
     close(fd);
 
-    read_source(source_path);
-    snapshot_ir(unit);
+    view_read_source(source_path);
+    view_snapshot_ir(unit);
 
     back_end_init(&output);
     back_end_gen(unit);
     back_end_emit(&output, elf);
 
-    disassemble(elf);
+    view_disassemble(elf);
     unlink(elf);
-    render();
+    view_render();
 }
