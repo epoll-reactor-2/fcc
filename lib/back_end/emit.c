@@ -514,14 +514,14 @@ static void back_end_spill_pool(bool callee_saved)
     if (back_end_reg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
             if (back_end_save_off[i] >= 0) {
-                back_end_native_store_reg(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
+                back_end_native_sd(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
             }
         }
     }
     if (back_end_freg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
             if (back_end_fsave_off[i] >= 0) {
-                back_end_native_store_freg(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
+                back_end_native_fsw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
             }
         }
     }
@@ -532,14 +532,14 @@ static void back_end_reload_pool(bool callee_saved)
     if (back_end_reg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
             if (back_end_save_off[i] >= 0) {
-                back_end_native_load_reg(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
+                back_end_native_ld(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
             }
         }
     }
     if (back_end_freg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
             if (back_end_fsave_off[i] >= 0) {
-                back_end_native_load_freg(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
+                back_end_native_flw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
             }
         }
     }

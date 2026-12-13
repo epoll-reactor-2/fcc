@@ -644,6 +644,9 @@ static const int x86_64_arg_regs[] = {
 #define back_end_max_symbols            4096
 #define back_end_max_instrs             8192
 
+#define back_end_branch_min_off     (-128 + x86_64_test_size + x86_64_jcc_short_size)
+#define back_end_branch_max_off     ( 127 + x86_64_test_size + x86_64_jcc_short_size)
+
 /**********************************************
  **         Generic instructions             **
  **********************************************/
@@ -1026,26 +1029,6 @@ static inline void back_end_native_store_imm(int imm, int addr, int off, int byt
     }
 }
 
-static inline void back_end_native_store_reg(int src, int addr, int off)
-{
-    back_end_native_sd(src, addr, off);
-}
-
-static inline void back_end_native_load_reg(int dst, int addr, int off)
-{
-    back_end_native_ld(dst, addr, off);
-}
-
-static inline void back_end_native_store_freg(int src, int addr, int off)
-{
-    back_end_native_fsw(src, addr, off);
-}
-
-static inline void back_end_native_load_freg(int fdst, int addr, int off)
-{
-    back_end_native_flw(fdst, addr, off);
-}
-
 static inline void back_end_native_ret()
 {
     x86_64_ret();
@@ -1098,9 +1081,6 @@ static inline bool back_end_native_imm_fits(int imm)
     (void) imm;
     return 1;
 }
-
-#define back_end_branch_min_off     (-128 + x86_64_test_size + x86_64_jcc_short_size)
-#define back_end_branch_max_off     ( 127 + x86_64_test_size + x86_64_jcc_short_size)
 
 static inline void back_end_native_ecall()
 {

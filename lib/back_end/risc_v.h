@@ -218,6 +218,9 @@ static const int back_end_freg_pool[] = {
 #define risc_v_reg_tmp              risc_v_reg_t1
 #define risc_v_reg_tmp_alt          risc_v_reg_t2
 
+#define back_end_branch_min_off     (-4096)
+#define back_end_branch_max_off     ( 4094)
+
 static inline int risc_v_scratch_reg(int rds, int r)
 {
     if (r == risc_v_reg_tmp || rds == risc_v_reg_tmp) {
@@ -795,28 +798,6 @@ static inline void back_end_native_store_imm(int imm, int addr, int off, int byt
     }
 }
 
-/* Whole pool registers, to and from the slots of
-   `back_end_reg_save_bytes` / `back_end_freg_save_bytes` size. */
-static inline void back_end_native_store_reg(int src, int addr, int off)
-{
-    risc_v_s_op(risc_v_S_sd, src, addr, off);
-}
-
-static inline void back_end_native_load_reg(int dst, int addr, int off)
-{
-    risc_v_i_op(risc_v_I_ld, dst, addr, off);
-}
-
-static inline void back_end_native_store_freg(int fsrc, int addr, int off)
-{
-    risc_v_s_op(risc_v_F_fsw, fsrc, addr, off);
-}
-
-static inline void back_end_native_load_freg(int fdst, int addr, int off)
-{
-    risc_v_i_op(risc_v_F_flw, fdst, addr, off);
-}
-
 static inline void back_end_native_ret()
 {
     risc_v_i_op(risc_v_I_jalr, risc_v_reg_zero, risc_v_reg_ra, 0);
@@ -870,9 +851,6 @@ static inline bool back_end_native_imm_fits(int imm)
 {
     return risc_v_is_valid_imm(imm);
 }
-
-#define back_end_branch_min_off     (-4096)
-#define back_end_branch_max_off     ( 4094)
 
 static inline void back_end_native_ecall()
 {
