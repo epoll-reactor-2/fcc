@@ -9,7 +9,8 @@
 #include "back_end/tools.h"
 #include "util/io.h"
 #include "utils/test_utils.h"
-#include <asm-generic/unistd.h>
+#include <asm/unistd_64.h>
+#include <sys/syscall.h>
 
 void *diag_error_memstream = NULL;
 void *diag_warn_memstream = NULL;
@@ -24,7 +25,7 @@ void run(const char *path)
 
     int code = system_run("%s %s", __back_end_tool_exec, path);
 
-    printf("*** RISC-V file exited with code %d\n\n", WEXITSTATUS(code));
+    printf("*** file exited with code %d\n\n", WEXITSTATUS(code));
 }
 
 int main()
@@ -41,7 +42,11 @@ int main()
     back_end_emit_sym("fn_2", 4);
     back_end_emit_sym("fn_3", 8);
 
-    back_end_native_syscall_1(__NR_exit, 123);
+#if defined CONFIG_USE_BACKEND_RISC_V
+    back_end_native_syscall_1(93, 4);
+#elif defined CONFIG_USE_BACKEND_X86_64
+    back_end_native_syscall_1(__NR_exit, 4);
+#endif
 
     back_end_emit(&output, elf_path);
 
