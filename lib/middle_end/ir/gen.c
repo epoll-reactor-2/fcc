@@ -685,7 +685,10 @@ static void visit_unary(struct ast_unary *ast)
     /* Pointer operations. */
     case TOK_STAR:    /* * */
     case TOK_BIT_AND: /* & */
-        visit_unary_pointer(op, ast->operand->type == AST_SYMBOL);
+        if (op == TOK_BIT_AND && ast->operand->type == AST_ARRAY_ACCESS)
+            ((struct ir_sym *) ir_last->ir)->deref = 0;
+        else
+            visit_unary_pointer(op, ast->operand->type == AST_SYMBOL);
         break;
     default:
         weak_unreachable("Unknown operator `%s`", tok_to_string(op));

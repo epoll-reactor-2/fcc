@@ -270,6 +270,9 @@ static void visit_stmt_syms(sym_visitor_t cb, void *user, struct ir_node *stmt)
  **            Live interval pass            **
  **********************************************/
 
+static uint64_t refs[IR_REG_MAX_VARS];
+static bool     local[IR_REG_MAX_VARS];
+
 struct liveness_ctx {
     struct ir_reg_alloc *info;
     int                  pos;
@@ -308,6 +311,8 @@ static void liveness_visitor(void *user, struct ir_node *sym_node, bool unused i
     if (v->start == -1)
         v->start = ctx->pos;
 
+    local[sym->idx] = ++refs[sym->idx] == 2 && v->end == ctx->pos - 1;
+
     v->end     = ctx->pos;
     v->weight += ctx->weight;
 }
@@ -318,6 +323,8 @@ static void live_intervals(
     struct ir_fn_decl       *fn
 ) {
     struct liveness_ctx ctx = { .info = info };
+
+    memset(refs, 0, sizeof (refs));
 
     for (uint64_t i = 0; i < info->vars_count; ++i) {
         info->vars[i].start = -1;
@@ -576,9 +583,7 @@ struct assign_ctx {
     /* Variable was already reloaded by this statement. */
     bool                 loaded[IR_REG_MAX_VARS];
     uint64_t             taken[2];
-    /* Spill of the defined variable, appended after the
-       statement. */
-    struct ir_node      *spill;
+    struct ir_node      *def;
 };
 
 static int scratch_claim(struct assign_ctx *ctx, enum ir_reg_class class)
@@ -647,15 +652,29 @@ static void assign_visitor(void *user, struct ir_node *sym_node, bool is_def)
 
     sym_node->claimed_reg = ctx->scratch_of[sym->idx];
 
-    if (is_def && !ctx->spill) {
-        ctx->spill = ir_push_init(sym_node->claimed_reg, sym->idx, fp);
-        ++info->spills;
-    }
+    if (is_def)
+        ctx->def = sym_node;
 }
 
-static void assign_registers(struct ir_reg_alloc *info, struct ir_fn_decl *fn)
+static bool is_jump_target(struct reg_alloc_layout *l, struct ir_node *stmt)
 {
-    struct ir_node *it = fn->body;
+    for (uint64_t i = 0; i < l->count; ++i) {
+        int to = layout_target_pos(l, l->nodes[i]);
+
+        if (to >= 0 && l->nodes[to] == stmt)
+            return 1;
+    }
+
+    return 0;
+}
+
+static void assign_registers(
+    struct ir_reg_alloc     *info,
+    struct reg_alloc_layout *l,
+    struct ir_fn_decl       *fn
+) {
+    struct ir_node *it  = fn->body;
+    struct ir_node *fwd = NULL;
 
     for (uint64_t i = 0; i < info->vars_count; ++i) {
         struct ir_reg_var *v = &info->vars[i];
@@ -692,10 +711,31 @@ static void assign_registers(struct ir_reg_alloc *info, struct ir_fn_decl *fn)
         }
 
         memset(ctx.scratch_of, 0xFF, sizeof (ctx.scratch_of));
+
+        if (fwd) {
+            uint64_t idx = ((struct ir_sym *) fwd->ir)->idx;
+            bool     fp  = info->vars[idx].class == IR_REG_CLASS_FLOAT;
+
+            ctx.scratch_of[idx] = fwd->claimed_reg;
+            ctx.loaded[idx]     = 1;
+            ctx.taken[info->vars[idx].class] =
+                fwd->claimed_reg - (fp ? info->float_regs : info->int_regs) + 1;
+            fwd = NULL;
+        }
+
         visit_stmt_syms(assign_visitor, &ctx, it);
 
-        if (ctx.spill)
-            ir_insert_after(it, ctx.spill);
+        if (ctx.def) {
+            uint64_t idx = ((struct ir_sym *) ctx.def->ir)->idx;
+            bool     fp  = info->vars[idx].class == IR_REG_CLASS_FLOAT;
+
+            if (local[idx] && !is_jump_target(l, next)) {
+                fwd = ctx.def;
+            } else {
+                ir_insert_after(it, ir_push_init(ctx.def->claimed_reg, idx, fp));
+                ++info->spills;
+            }
+        }
 
         it = next;
     }
@@ -760,7 +800,7 @@ void ir_reg_alloc_fn(struct ir_fn_decl *fn, uint64_t int_regs, uint64_t float_re
     color(info, IR_REG_CLASS_INT,   info->int_regs);
     color(info, IR_REG_CLASS_FLOAT, info->float_regs);
 
-    assign_registers(info, fn);
+    assign_registers(info, layout, fn);
 
     weak_free(layout);
 }

@@ -1432,25 +1432,25 @@ static void back_end_put_reload(struct ir_pop *pop)
 }
 
 /* Whether evaluating `n` reads the stack slot of `idx`. */
-static bool back_end_reads_slot(struct ir_node *n, uint64_t idx)
+static bool back_end_reads_slot(struct ir_node *ir, uint64_t idx)
 {
-    if (!n) {
+    if (!ir) {
         return 0;
     }
 
-    switch (n->type) {
+    switch (ir->type) {
     case IR_SYM: {
-        struct ir_sym *sym = n->ir;
+        struct ir_sym *sym = ir->ir;
         return sym->idx == idx &&
-            (n->claimed_reg == IR_NO_CLAIMED_REG || sym->addr_of);
+            (ir->claimed_reg == IR_NO_CLAIMED_REG || sym->addr_of);
     }
     case IR_BIN: {
-        struct ir_bin *bin = n->ir;
+        struct ir_bin *bin = ir->ir;
         return back_end_reads_slot(bin->lhs, idx) ||
                back_end_reads_slot(bin->rhs, idx);
     }
     case IR_STORE: {
-        struct ir_store *store = n->ir;
+        struct ir_store *store = ir->ir;
         if (store->idx->type == IR_SYM &&
             ((struct ir_sym *) store->idx->ir)->deref &&
             back_end_reads_slot(store->idx, idx)) {
@@ -1459,11 +1459,11 @@ static bool back_end_reads_slot(struct ir_node *n, uint64_t idx)
         return back_end_reads_slot(store->body, idx);
     }
     case IR_COND:
-        return back_end_reads_slot(((struct ir_cond *) n->ir)->cond, idx);
+        return back_end_reads_slot(((struct ir_cond *) ir->ir)->cond, idx);
     case IR_RET:
-        return back_end_reads_slot(((struct ir_ret *) n->ir)->body, idx);
+        return back_end_reads_slot(((struct ir_ret *) ir->ir)->body, idx);
     case IR_FN_CALL:
-        for (struct ir_node *a = ((struct ir_fn_call *) n->ir)->args; a; a = a->next) {
+        for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next) {
             if (back_end_reads_slot(a, idx)) {
                 return 1;
             }
@@ -1477,11 +1477,11 @@ static bool back_end_reads_slot(struct ir_node *n, uint64_t idx)
 /* The reload following a spill, if it can take the value from
    the spilled register instead of memory. Other reloads may come
    first: the move is emitted ahead of them. */
-static struct ir_node *back_end_forwarded_reload(struct ir_node *node)
+static struct ir_node *back_end_forwarded_reload(struct ir_node *ir)
 {
-    struct ir_push *push = node->ir;
-    struct ir_node *next = node->next;
-    struct ir_node *stmt = node->next;
+    struct ir_push *push = ir->ir;
+    struct ir_node *next = ir->next;
+    struct ir_node *stmt = ir->next;
 
     while (next && next->type == IR_POP &&
            ((struct ir_pop *) next->ir)->sym_idx != push->sym_idx) {
@@ -1496,7 +1496,7 @@ static struct ir_node *back_end_forwarded_reload(struct ir_node *node)
         return NULL;
     }
     /* No earlier reload may overwrite the moved value. */
-    for (struct ir_node *it = node->next; it != next; it = it->next) {
+    for (struct ir_node *it = ir->next; it != next; it = it->next) {
         struct ir_pop *other = it->ir;
         if (other->reg == pop->reg && other->is_float == pop->is_float) {
             return NULL;
@@ -1563,9 +1563,9 @@ static bool back_end_epilogue_small()
     return bytes <= 3 * (uint64_t) back_end_jmp_size();
 }
 
-static void back_end_put_ret(struct ir_node *node, bool tail)
+static void back_end_put_ret(struct ir_node *ir, bool tail)
 {
-    struct ir_ret *ret = node->ir;
+    struct ir_ret *ret = ir->ir;
     if (ret->body && back_end_fn_ret_type == D_T_FLOAT) {
         back_end_put_fexpr(ret->body, back_end_float_return_reg(), 0);
     } else if (ret->body) {
@@ -1587,20 +1587,16 @@ static void back_end_put_ret(struct ir_node *node, bool tail)
    branch on a register being (non)zero tests anyway. */
 static struct ir_node *back_end_fold_ne_zero(struct ir_node *cond)
 {
-    struct ir_bin *bin = NULL;
-    struct ir_imm *imm = NULL;
-
     if (cond->type != IR_BIN) {
         return cond;
     }
 
-    bin = cond->ir;
-
+    struct ir_bin *bin = cond->ir;
     if (bin->op != TOK_NEQ || bin->rhs->type != IR_IMM) {
         return cond;
     }
 
-    imm = bin->rhs->ir;
+    struct ir_imm *imm = bin->rhs->ir;
 
     switch (imm->type) {
     case IMM_BOOL: if (imm->imm.__bool) { return cond; } break;
@@ -1618,36 +1614,36 @@ static struct ir_node *back_end_fold_ne_zero(struct ir_node *cond)
     return bin->lhs;
 }
 
-static void back_end_mark(bool *set, struct ir_node *n, bool *changed)
+static void back_end_mark(bool *set, struct ir_node *ir, bool *changed)
 {
-    if (n->instr_idx < back_end_max_instrs && !set[n->instr_idx]) {
-        set[n->instr_idx] = 1;
+    if (ir->instr_idx < back_end_max_instrs && !set[ir->instr_idx]) {
+        set[ir->instr_idx] = 1;
         *changed = 1;
     }
 }
 
-static bool back_end_stmt_live(struct ir_node *n)
+static bool back_end_stmt_live(struct ir_node *ir)
 {
-    return n->instr_idx >= back_end_max_instrs || back_end_live[n->instr_idx];
+    return ir->instr_idx >= back_end_max_instrs || back_end_live[ir->instr_idx];
 }
 
-static bool back_end_node_live(struct ir_node *n, bool prev_live)
+static bool back_end_node_live(struct ir_node *ir, bool prev_live)
 {
-    if (n->type == IR_PUSH) {
+    if (ir->type == IR_PUSH) {
         return prev_live;
     }
-    if (n->type == IR_POP) {
-        while (n && (n->type == IR_PUSH || n->type == IR_POP)) {
-            n = n->next;
+    if (ir->type == IR_POP) {
+        while (ir && (ir->type == IR_PUSH || ir->type == IR_POP)) {
+            ir = ir->next;
         }
-        return n && back_end_stmt_live(n);
+        return ir && back_end_stmt_live(ir);
     }
-    return back_end_stmt_live(n);
+    return back_end_stmt_live(ir);
 }
 
-static bool back_end_is_nop(struct ir_node *n)
+static bool back_end_is_nop(struct ir_node *ir)
 {
-    switch (n->type) {
+    switch (ir->type) {
     case IR_ALLOCA:
     case IR_ALLOCA_ARRAY:
     case IR_TYPE_DECL:
@@ -1713,28 +1709,28 @@ static uint64_t back_end_reg_bit(int reg, bool is_float)
     return (uint64_t) 1 << (reg + (is_float ? 32 : 0));
 }
 
-static uint64_t back_end_reg_uses(struct ir_node *n)
+static uint64_t back_end_reg_uses(struct ir_node *ir)
 {
     uint64_t set = 0;
 
-    if (!n) {
+    if (!ir) {
         return 0;
     }
 
-    switch (n->type) {
+    switch (ir->type) {
     case IR_SYM:
-        if (n->claimed_reg != IR_NO_CLAIMED_REG) {
-            struct ir_sym *sym = n->ir;
-            set = back_end_reg_bit(n->claimed_reg, back_end_var_in_float_reg(sym->idx));
+        if (ir->claimed_reg != IR_NO_CLAIMED_REG) {
+            struct ir_sym *sym = ir->ir;
+            set = back_end_reg_bit(ir->claimed_reg, back_end_var_in_float_reg(sym->idx));
         }
         break;
     case IR_BIN: {
-        struct ir_bin *bin = n->ir;
+        struct ir_bin *bin = ir->ir;
         set = back_end_reg_uses(bin->lhs) | back_end_reg_uses(bin->rhs);
         break;
     }
     case IR_STORE: {
-        struct ir_store *store = n->ir;
+        struct ir_store *store = ir->ir;
         set = back_end_reg_uses(store->body);
         /* A dereference reads the pointer. */
         if (store->idx->type == IR_SYM && ((struct ir_sym *) store->idx->ir)->deref) {
@@ -1743,16 +1739,16 @@ static uint64_t back_end_reg_uses(struct ir_node *n)
         break;
     }
     case IR_COND:
-        return back_end_reg_uses(((struct ir_cond *) n->ir)->cond);
+        return back_end_reg_uses(((struct ir_cond *) ir->ir)->cond);
     case IR_RET:
-        return back_end_reg_uses(((struct ir_ret *) n->ir)->body);
+        return back_end_reg_uses(((struct ir_ret *) ir->ir)->body);
     case IR_FN_CALL:
-        for (struct ir_node *a = ((struct ir_fn_call *) n->ir)->args; a; a = a->next) {
+        for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next) {
             set |= back_end_reg_uses(a);
         }
         break;
     case IR_PUSH: {
-        struct ir_push *push = n->ir;
+        struct ir_push *push = ir->ir;
         return back_end_reg_bit(push->reg, push->is_float);
     }
     default:
@@ -1762,14 +1758,14 @@ static uint64_t back_end_reg_uses(struct ir_node *n)
     return set;
 }
 
-static uint64_t back_end_reg_defs(struct ir_node *n)
+static uint64_t back_end_reg_defs(struct ir_node *ir)
 {
-    if (n->type == IR_POP) {
-        struct ir_pop *pop = n->ir;
+    if (ir->type == IR_POP) {
+        struct ir_pop *pop = ir->ir;
         return back_end_reg_bit(pop->reg, pop->is_float);
     }
-    if (n->type == IR_STORE) {
-        struct ir_node *idx = ((struct ir_store *) n->ir)->idx;
+    if (ir->type == IR_STORE) {
+        struct ir_node *idx = ((struct ir_store *) ir->ir)->idx;
 
         if (idx->type == IR_SYM && idx->claimed_reg != IR_NO_CLAIMED_REG) {
             struct ir_sym *sym = idx->ir;
@@ -1781,33 +1777,33 @@ static uint64_t back_end_reg_defs(struct ir_node *n)
     return 0;
 }
 
-static bool back_end_has_call(struct ir_node *n)
+static bool back_end_has_call(struct ir_node *ir)
 {
-    if (!n) {
+    if (!ir) {
         return 0;
     }
 
-    switch (n->type) {
+    switch (ir->type) {
     case IR_FN_CALL: return 1;
     case IR_BIN: {
-        struct ir_bin *bin = n->ir;
+        struct ir_bin *bin = ir->ir;
         return back_end_has_call(bin->lhs) || back_end_has_call(bin->rhs);
     }
-    case IR_STORE: return back_end_has_call(((struct ir_store *) n->ir)->body);
-    case IR_COND:  return back_end_has_call(((struct ir_cond *) n->ir)->cond);
-    case IR_RET:   return back_end_has_call(((struct ir_ret *) n->ir)->body);
+    case IR_STORE: return back_end_has_call(((struct ir_store *) ir->ir)->body);
+    case IR_COND:  return back_end_has_call(((struct ir_cond *) ir->ir)->cond);
+    case IR_RET:   return back_end_has_call(((struct ir_ret *) ir->ir)->body);
     default:       return 0;
     }
 }
 
 /* The call is the whole value of the statement, so nothing is
    computed before it that is needed after it. */
-static bool back_end_call_is_plain(struct ir_node *n)
+static bool back_end_call_is_plain(struct ir_node *ir)
 {
-    switch (n->type) {
+    switch (ir->type) {
     case IR_FN_CALL: return 1;
-    case IR_STORE:   return ((struct ir_store *) n->ir)->body->type == IR_FN_CALL;
-    case IR_RET:     return ((struct ir_ret *) n->ir)->body->type == IR_FN_CALL;
+    case IR_STORE:   return ((struct ir_store *) ir->ir)->body->type == IR_FN_CALL;
+    case IR_RET:     return ((struct ir_ret *)   ir->ir)->body->type == IR_FN_CALL;
     default:         return 0;
     }
 }
@@ -1819,14 +1815,14 @@ static uint64_t back_end_live_at(uint64_t instr_idx)
     int64_t reload = -1;
 
     vector_foreach(back_end_flow, i) {
-        struct ir_node *n = vector_at(back_end_flow, i).node;
+        struct ir_node *ir = vector_at(back_end_flow, i).node;
 
-        if (n->type == IR_POP) {
+        if (ir->type == IR_POP) {
             if (reload < 0) {
                 reload = (int64_t) i;
             }
-        } else if (n->type != IR_PUSH) {
-            if (n->instr_idx == instr_idx) {
+        } else if (ir->type != IR_PUSH) {
+            if (ir->instr_idx == instr_idx) {
                 return vector_at(back_end_flow, reload < 0 ? i : (uint64_t) reload).live_in;
             }
             reload = -1;
@@ -1837,15 +1833,15 @@ static uint64_t back_end_live_at(uint64_t instr_idx)
 
 static uint64_t back_end_live_out(uint64_t i)
 {
-    struct ir_node *n    = vector_at(back_end_flow, i).node;
+    struct ir_node *ir   = vector_at(back_end_flow, i).node;
     uint64_t        next = i + 1 < back_end_flow.count
         ? vector_at(back_end_flow, i + 1).live_in
         : 0;
 
-    switch (n->type) {
+    switch (ir->type) {
     case IR_RET:  return 0;
-    case IR_JUMP: return back_end_live_at(((struct ir_jump *) n->ir)->target->instr_idx);
-    case IR_COND: return next | back_end_live_at(((struct ir_cond *) n->ir)->target->instr_idx);
+    case IR_JUMP: return back_end_live_at(((struct ir_jump *) ir->ir)->target->instr_idx);
+    case IR_COND: return next | back_end_live_at(((struct ir_cond *) ir->ir)->target->instr_idx);
     default:      return next;
     }
 }
@@ -1872,9 +1868,9 @@ static void back_end_analyze_calls(struct ir_fn_decl *fn)
     while (changed) {
         changed = 0;
         for (uint64_t i = back_end_flow.count; i-- > 0;) {
-            struct ir_node *n  = vector_at(back_end_flow, i).node;
-            uint64_t        in = back_end_reg_uses(n) |
-                (back_end_live_out(i) & ~back_end_reg_defs(n));
+            struct ir_node *ir = vector_at(back_end_flow, i).node;
+            uint64_t        in = back_end_reg_uses(ir) |
+                (back_end_live_out(i) & ~back_end_reg_defs(ir));
 
             if (in != vector_at(back_end_flow, i).live_in) {
                 vector_at(back_end_flow, i).live_in = in;
@@ -1887,24 +1883,24 @@ static void back_end_analyze_calls(struct ir_fn_decl *fn)
     back_end_call_live_any = 0;
 
     vector_foreach(back_end_flow, i) {
-        struct ir_node *n      = vector_at(back_end_flow, i).node;
+        struct ir_node *ir     = vector_at(back_end_flow, i).node;
         uint64_t        across = back_end_live_all;
 
-        if (!back_end_has_call(n)) {
+        if (!back_end_has_call(ir)) {
             continue;
         }
-        if (back_end_call_is_plain(n)) {
-            across = back_end_live_out(i) & ~back_end_reg_defs(n);
+        if (back_end_call_is_plain(ir)) {
+            across = back_end_live_out(i) & ~back_end_reg_defs(ir);
             /* `*p = f()` reads `p` once `f` has returned. */
-            if (n->type == IR_STORE) {
-                struct ir_node *idx = ((struct ir_store *) n->ir)->idx;
+            if (ir->type == IR_STORE) {
+                struct ir_node *idx = ((struct ir_store *) ir->ir)->idx;
                 if (idx->type == IR_SYM && ((struct ir_sym *) idx->ir)->deref) {
                     across |= back_end_reg_uses(idx);
                 }
             }
         }
-        if (n->instr_idx < back_end_max_instrs) {
-            back_end_call_live[n->instr_idx] = across;
+        if (ir->instr_idx < back_end_max_instrs) {
+            back_end_call_live[ir->instr_idx] = across;
         } else {
             across = back_end_live_all;
         }
@@ -1914,14 +1910,14 @@ static void back_end_analyze_calls(struct ir_fn_decl *fn)
 
 static bool back_end_falls_to(struct ir_node *from, struct ir_node *to)
 {
-    for (struct ir_node *n = from->next; n; n = n->next) {
-        if (n == to) {
+    for (struct ir_node *ir = from->next; ir; ir = ir->next) {
+        if (ir == to) {
             return 1;
         }
-        if (n->type == IR_PUSH) {
+        if (ir->type == IR_PUSH) {
             return 0;
         }
-        if (n->type == IR_POP || !back_end_stmt_live(n) || back_end_is_nop(n)) {
+        if (ir->type == IR_POP || !back_end_stmt_live(ir) || back_end_is_nop(ir)) {
             continue;
         }
         return 0;

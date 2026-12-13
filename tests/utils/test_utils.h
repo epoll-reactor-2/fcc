@@ -4,6 +4,7 @@
  * This file is distributed under the MIT license.
  */
 
+#include "front_end/pipeline.h"
 #undef NDEBUG
 #include "front_end/lex/lex.h"
 #include "front_end/anal/anal.h"
@@ -266,6 +267,7 @@ tok_array_t *gen_tokens(const char *filename)
     return lex_consumed_tokens();
 }
 
+/** Raw AST could be requested by a front-end test. */
 struct ast_node *gen_ast(const char *filename)
 {
     tok_array_t *tokens = gen_tokens(filename);
@@ -274,15 +276,11 @@ struct ast_node *gen_ast(const char *filename)
     return ast;
 }
 
+/** Analyzed and lowered AST could be requested by
+ *  a middle/back-end test. */
 struct ir_unit gen_ir(const char *filename)
 {
-    struct ast_node *ast = gen_ast(filename);
-
-    /* Preconditions for IR generator. */
-    ana_var_usage(ast);
-    sema_type(&ast);
-    ana_fn(ast);
-    ana_type(ast);
+    struct ast_node *ast = front_end_pipeline(filename);
 
     struct ir_unit unit = ir_gen(ast);
     ast_node_cleanup(ast);

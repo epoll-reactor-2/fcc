@@ -1,4 +1,4 @@
-//fun main: 4 integer, 4 floating point registers, 3 spills, 3 reloads
+//fun main: 4 integer, 4 floating point registers, 0 spills, 0 reloads
 //  t0   int   [  8,  20] weight 10   #reg3
 //  t1   int   [  9,  20] weight 6    #reg2
 //  t2   int   [ 10,  19] weight 4    spilled
@@ -19,19 +19,13 @@
 //       1:   #reg3 = 0
 //       3:   #reg2 = 0
 //       5:   | #reg4 = #reg2 >= #reg3
-//            | spill #reg4 -> t2
-//            | reload #reg4 <- t2
 //       6:   | if #reg4 != 0 goto L12
 //       7:   | jmp L20
 //      12:   | #reg0 = 32 << 2
 //      13:   | #reg1 = 23 & #reg0
 //      14:   | #reg4 = #reg3 & #reg1
-//            | spill #reg4 -> t4
-//            | reload #reg5 <- t4
-//      15:   | #reg4 = #reg5 | 5
-//            | spill #reg4 -> t3
-//            | reload #reg4 <- t3
-//      16:   | #reg2 = #reg4
+//      15:   | #reg5 = #reg4 | 5
+//      16:   | #reg2 = #reg5
 //      17:   | #reg3 = #reg3 - 1
 //      18:   | jmp L5
 //      20:   #reg0 = #reg3 + #reg2

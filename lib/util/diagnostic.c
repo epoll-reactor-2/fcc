@@ -149,7 +149,7 @@ void weak_compile_error(uint16_t line_no, uint16_t col_no, const char *fmt, ...)
 
     va_list args;
 
-    if (!config.show_location) {
+    if (!config.show_location || (line_no == 0 && col_no == 0)) {
         fprintf(stream, "%s: E<%u:%u>: ", active_filename, line_no, col_no);
 
         va_start(args, fmt);

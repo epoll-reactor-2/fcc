@@ -5,16 +5,18 @@
 #include "front_end/ast/ast_dump.h"
 #include "front_end/lex/lex.h"
 #include "front_end/parse/parse.h"
-#include "middle_end/ir/ir.h"
+#include "front_end/pipeline.h"
 #include "middle_end/ir/gen.h"
-#include "middle_end/ir/ir_dump.h"
+#include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_bin.h"
+#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 void *diag_error_memstream = NULL;
@@ -38,16 +40,6 @@ void tokens_cleanup(tok_array_t *toks)
 
 
 /**********************************************
- **              Analysis                    **
- **********************************************/
-void analyze(struct ast_node *ast)
-{
-    ana_var_usage(ast);
-    ana_fn(ast);
-    ana_type(ast);
-}
-
-/**********************************************
  **             Generators                   **
  **********************************************/
 tok_array_t *gen_tokens(const char *filename)
@@ -68,18 +60,9 @@ tok_array_t *gen_tokens(const char *filename)
     return lex_consumed_tokens();
 }
 
-struct ast_node *gen_ast(const char *filename)
-{
-    tok_array_t *t = gen_tokens(filename);
-    struct ast_node *ast = parse(t->data, t->data + t->count);
-    tokens_cleanup(t);
-    return ast;
-}
-
 struct ir_unit gen_ir(const char *filename)
 {
-    struct ast_node *ast = gen_ast(filename);
-    analyze(ast);
+    struct ast_node *ast = front_end_pipeline(filename);
     return ir_gen(ast);
 }
 
@@ -205,7 +188,8 @@ void parse_cmdline(int argc, char *argv[])
 
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
-        struct ast_node *ast = gen_ast(file);
+        printf("Abc\n");
+        struct ast_node *ast = front_end_pipeline(file);
         dump_ast(ast);
         ast_node_cleanup(ast);
         exit(0);
@@ -262,7 +246,9 @@ int main(int argc, char *argv[])
 
     configure_diag();
 
-    parse_cmdline(argc, argv);
+    if (!setjmp(weak_fatal_error_buf)) {
+        parse_cmdline(argc, argv);
+    }
 }
 
 void help()

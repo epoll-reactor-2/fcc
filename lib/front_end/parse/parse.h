@@ -12,7 +12,6 @@
 
 struct ast_node;
 
-wur
-struct ast_node *parse(const struct token *begin, const struct token *end);
+wur struct ast_node *parse(const struct token *begin, const struct token *end);
 
 #endif // WEAK_COMPILER_FRONTEND_PARSE_PARSE_H
