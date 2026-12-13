@@ -16,6 +16,7 @@
 #include "util/vector.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /**********************************************
@@ -88,11 +89,16 @@ static int64_t back_end_sym_off  [back_end_max_symbols]; /* Stack offset relativ
 static int     back_end_sym_bytes[back_end_max_symbols]; /* Size of stored symbols. */
 static int     back_end_sym_elem [back_end_max_symbols]; /* Element size of array symbols. */
 static int64_t back_end_sym_array_bytes[back_end_max_symbols]; /* Total size of array symbols. */
+/* Variables whose slot the generated code accesses, collected by
+   the discovery pass. Later passes give only these a slot. */
+static bool    back_end_slot_used[back_end_max_symbols];
+static bool    back_end_trim_slots;
 static int64_t back_end_instr_off[back_end_max_instrs];  /* .text offset of each instruction. */
 static int                        back_end_frame_size;   /* sp-relative size of the current frame. */
 static enum data_type             back_end_fn_ret_type;
 static const struct ir_reg_alloc *back_end_fn_regs;
 static struct ir_node            *back_end_fn_last_stmt; /* Last statement being generated. */
+static struct ir_node            *back_end_fn_body;
 static int64_t                    back_end_fn_epilogue;  /* .text offset of the epilogue. */
 static bool                       back_end_fn_has_call;
 static int                        back_end_br_count;
@@ -127,6 +133,23 @@ static bool                       back_end_short_br  [back_end_max_instrs];
    (see back_end_put_fn()). */
 static uint32_t back_end_used_regs_mask;
 static uint32_t back_end_used_fregs_mask;
+
+/* Sets of virtual registers: integer ones in the low half,
+   floating point ones in the high half. back_end_live_all stands
+   for every pool register, expression temporaries included. */
+#define back_end_live_all UINT64_MAX
+
+struct back_end_flow_node {
+    struct ir_node *node;
+    uint64_t        live_in;
+};
+
+static vector_t(struct back_end_flow_node) back_end_flow;
+/* Registers to preserve around the call of each statement, their
+   union over the function, and the set of the current statement. */
+static uint64_t back_end_call_live[back_end_max_instrs];
+static uint64_t back_end_call_live_any;
+static uint64_t back_end_fn_call_live;
 
 static void back_end_reg_touch(uint64_t pool_idx)
 {
@@ -235,6 +258,7 @@ static int64_t back_end_offset_of(uint64_t idx)
     if (idx >= back_end_max_symbols || back_end_sym_off[idx] < 0) {
         weak_fatal_error("Cannot get stack offset for `t%lu`", idx);
     }
+    back_end_slot_used[idx] = 1;
     return back_end_sym_off[idx];
 }
 
@@ -286,6 +310,20 @@ static void back_end_store_scalar(int src, int base, int off, int bytes)
     case 2:  back_end_native_sh(src, base, off); break;
     case 4:  back_end_native_sw(src, base, off); break;
     default: back_end_native_sd(src, base, off); break;
+    }
+}
+
+static void back_end_mv(int dst, int src)
+{
+    if (dst != src) {
+        back_end_native_mv(dst, src);
+    }
+}
+
+static void back_end_fmv(int dst, int src)
+{
+    if (dst != src) {
+        back_end_native_fmv(dst, src);
     }
 }
 
@@ -436,8 +474,26 @@ static void back_end_reserve_slot(uint64_t idx, uint64_t bytes, uint64_t *off)
     if (back_end_var_in_reg(idx)) {
         return;
     }
+    if (back_end_trim_slots && !back_end_slot_used[idx]) {
+        return;
+    }
+    /* Scalars align to their size, anything else to 8. */
+    uint64_t align = bytes == 1 || bytes == 2 || bytes == 4 ? bytes : 8;
+
+    *off = (*off + align - 1) & ~(align - 1);
     back_end_sym_off[idx] = (int64_t) *off;
-    *off += back_end_align_up_8(bytes);
+    *off += bytes;
+}
+
+/* Pool registers of one class present in a set of virtual ones. */
+static uint32_t back_end_pool_mask(uint64_t live, bool is_float)
+{
+    if (live == back_end_live_all) {
+        return UINT32_MAX;
+    }
+    return is_float
+        ? (uint32_t) (live >> 32) << back_end_ftmp_regs
+        : (uint32_t)  live        << back_end_tmp_regs;
 }
 
 static int back_end_assign_saves()
@@ -448,7 +504,8 @@ static int back_end_assign_saves()
     memset(back_end_fsave_off, 0xFF, sizeof (back_end_fsave_off));
 
     for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
-        if (!back_end_reg_used(i)) {
+        if (!back_end_reg_used(i) || (!back_end_reg_pool_callee_saved &&
+            !(back_end_pool_mask(back_end_call_live_any, 0) >> i & 1))) {
             continue;
         }
         back_end_save_off[i] = off;
@@ -456,7 +513,8 @@ static int back_end_assign_saves()
     }
 
     for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
-        if (!back_end_freg_used(i)) {
+        if (!back_end_freg_used(i) || (!back_end_freg_pool_callee_saved &&
+            !(back_end_pool_mask(back_end_call_live_any, 1) >> i & 1))) {
             continue;
         }
         back_end_fsave_off[i] = off;
@@ -501,44 +559,51 @@ static uint64_t back_end_assign_slots(struct ir_fn_decl *fn)
         }
     }
 
-    return off - (uint64_t) back_end_save_area;
+    return back_end_align_up_8(off) - (uint64_t) back_end_save_area;
 }
 
 /* Who is responsible for the registers of a pool depends on the
    calling convention of the target. `callee_saved` selects the
    pools to deal with: 1 in the prologue and the epilogue, which
    preserve registers for the caller, 0 around a call, which
-   would otherwise destroy the registers of the function itself. */
-static void back_end_spill_pool(bool callee_saved)
+   would otherwise destroy the registers of the function itself.
+   `live` narrows the set to what has to survive. */
+static void back_end_spill_pool(bool callee_saved, uint64_t live)
 {
+    uint32_t regs  = back_end_pool_mask(live, 0);
+    uint32_t fregs = back_end_pool_mask(live, 1);
+
     if (back_end_reg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
-            if (back_end_save_off[i] >= 0) {
+            if (back_end_save_off[i] >= 0 && (regs >> i & 1)) {
                 back_end_native_sd(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
             }
         }
     }
     if (back_end_freg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
-            if (back_end_fsave_off[i] >= 0) {
+            if (back_end_fsave_off[i] >= 0 && (fregs >> i & 1)) {
                 back_end_native_fsw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
             }
         }
     }
 }
 
-static void back_end_reload_pool(bool callee_saved)
+static void back_end_reload_pool(bool callee_saved, uint64_t live)
 {
+    uint32_t regs  = back_end_pool_mask(live, 0);
+    uint32_t fregs = back_end_pool_mask(live, 1);
+
     if (back_end_reg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_reg_pool_size; ++i) {
-            if (back_end_save_off[i] >= 0) {
+            if (back_end_save_off[i] >= 0 && (regs >> i & 1)) {
                 back_end_native_ld(back_end_reg_pool[i], back_end_reg_sp, back_end_save_off[i]);
             }
         }
     }
     if (back_end_freg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
-            if (back_end_fsave_off[i] >= 0) {
+            if (back_end_fsave_off[i] >= 0 && (fregs >> i & 1)) {
                 back_end_native_flw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
             }
         }
@@ -565,7 +630,7 @@ static void back_end_put_imm(struct ir_imm *imm, int dst)
     }
 }
 
-static void back_end_put_fimm(struct ir_imm *imm, int fdst)
+static int32_t back_end_fimm_bits(struct ir_imm *imm)
 {
     union {
         float    f;
@@ -582,7 +647,19 @@ static void back_end_put_fimm(struct ir_imm *imm, int fdst)
         weak_fatal_error("Unknown immediate type (numeric: %d)", imm->type);
     }
 
-    back_end_native_fli(fdst, u.bits);
+    return u.bits;
+}
+
+static void back_end_put_fimm(struct ir_imm *imm, int fdst)
+{
+    int32_t bits = back_end_fimm_bits(imm);
+
+    /* +0.0 only, -0.0 has the sign bit set. */
+    if (bits == 0) {
+        back_end_native_fzero(fdst);
+    } else {
+        back_end_native_fli(fdst, bits);
+    }
 }
 
 static void back_end_put_sym(struct ir_node *node, int dst)
@@ -607,7 +684,7 @@ static void back_end_put_sym(struct ir_node *node, int dst)
 
             back_end_load_scalar(dst, reg, 0, (int) bytes);
         } else {
-            back_end_native_mv(dst, reg);
+            back_end_mv(dst, reg);
         }
         return;
     }
@@ -644,7 +721,7 @@ static void back_end_put_fsym(struct ir_node *node, int fdst)
         if (sym->deref) {
             back_end_native_flw(fdst, reg, 0);
         } else {
-            back_end_native_fmv(fdst, reg);
+            back_end_fmv(fdst, reg);
         }
         return;
     }
@@ -759,55 +836,176 @@ static bool back_end_get_int_imm(struct ir_node *node, int *value)
     return 1;
 }
 
+static int back_end_put_operand(struct ir_node *node, int depth)
+{
+    int reg = back_end_operand_reg(node, /*want_float=*/0);
+    if (reg < 0) {
+        reg = back_end_pool_reg(depth);
+        back_end_put_expr(node, reg, depth);
+    }
+    return reg;
+}
+
+static int back_end_put_foperand(struct ir_node *node, int depth)
+{
+    int reg = back_end_operand_reg(node, /*want_float=*/1);
+    if (reg < 0) {
+        reg = back_end_fpool_reg(depth);
+        back_end_put_fexpr(node, reg, depth);
+    }
+    return reg;
+}
+
+/* Both operands read the same value, so one load serves both. */
+static bool back_end_same_sym(struct ir_node *a, struct ir_node *b)
+{
+    if (a->type != IR_SYM || b->type != IR_SYM) {
+        return 0;
+    }
+    struct ir_sym *l = a->ir;
+    struct ir_sym *r = b->ir;
+
+    return l->idx == r->idx && l->deref == r->deref && l->addr_of == r->addr_of;
+}
+
+static void back_end_put_foperands(struct ir_bin *bin, int depth, int *l, int *r)
+{
+    *l = back_end_put_foperand(bin->lhs, depth);
+    *r = back_end_same_sym(bin->lhs, bin->rhs)
+        ? *l
+        : back_end_put_foperand(bin->rhs, depth + 1);
+}
+
 static void back_end_put_bin_float(struct ir_bin *bin, int dst, int depth)
 {
-    int lhs = back_end_operand_reg(bin->lhs, /*want_float=*/1);
-    if (lhs < 0) {
-        lhs = back_end_fpool_reg(depth);
-        back_end_put_fexpr(bin->lhs, lhs, depth);
-    }
-    int rhs = back_end_operand_reg(bin->rhs, /*want_float=*/1);
-    if (rhs < 0) {
-        rhs = back_end_fpool_reg(depth + 1);
-        back_end_put_fexpr(bin->rhs, rhs, depth + 1);
-    }
+    int lhs = 0;
+    int rhs = 0;
+
+    back_end_put_foperands(bin, depth, &lhs, &rhs);
     back_end_put_f_cmp(bin->op, dst, lhs, rhs);
 }
 
-/* That's ugly. */
+/* n for a value equal to 2^n, -1 otherwise. */
+static int back_end_log2(int v)
+{
+    int n = 0;
+
+    if (v <= 0 || (v & (v - 1))) {
+        return -1;
+    }
+    while (v >>= 1) {
+        ++n;
+    }
+    return n;
+}
+
+static bool back_end_tok_is_commutative(enum token_type op)
+{
+    switch (op) {
+    case TOK_PLUS:
+    case TOK_STAR:
+    case TOK_BIT_AND:
+    case TOK_BIT_OR:
+    case TOK_XOR:
+    case TOK_NEQ:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Operations with a constant that have a cheaper form than
+   loading the constant into a register. Returns 0, having
+   emitted nothing, when there is none. */
+static bool back_end_put_bin_imm(struct ir_bin *bin, int dst, int depth)
+{
+    struct ir_node *x     = bin->lhs;
+    int             imm   = 0;
+    int             add   = 0;
+    int             shift = -1;
+    enum { NONE, MOVE, ZERO, ADD, SHIFT, NOT_ZERO } form = NONE;
+
+    if (!back_end_get_int_imm(bin->rhs, &imm)) {
+        if (!back_end_tok_is_commutative(bin->op) ||
+            !back_end_get_int_imm(bin->lhs, &imm)) {
+            return 0;
+        }
+        x = bin->rhs;
+    }
+    /* Dropping anything else could lose a side effect. */
+    if (x->type != IR_SYM) {
+        return 0;
+    }
+
+    switch (bin->op) {
+    case TOK_PLUS:
+    case TOK_MINUS:
+        if (imm == 0) {
+            form = MOVE;
+        } else if (bin->op == TOK_PLUS || imm != INT32_MIN) {
+            add = bin->op == TOK_MINUS ? -imm : imm;
+            form = back_end_native_imm_fits(add) ? ADD : NONE;
+        }
+        break;
+    case TOK_STAR:
+        shift = back_end_log2(imm);
+        form = imm == 0   ? ZERO
+             : imm == 1   ? MOVE
+             : shift > 0  ? SHIFT
+             : NONE;
+        break;
+    case TOK_SLASH:   form = imm == 1 ? MOVE : NONE; break;
+    case TOK_BIT_AND: form = imm == 0 ? ZERO : NONE; break;
+    case TOK_BIT_OR:
+    case TOK_XOR:
+    case TOK_SHL:
+    case TOK_SHR:     form = imm == 0 ? MOVE : NONE; break;
+    case TOK_NEQ:     form = imm == 0 ? NOT_ZERO : NONE; break;
+    default:          break;
+    }
+
+    if (form == NONE) {
+        return 0;
+    }
+    if (form == ZERO) {
+        back_end_native_li(dst, 0);
+        return 1;
+    }
+
+    int src = back_end_put_operand(x, depth);
+
+    switch (form) {
+    case MOVE:     back_end_mv(dst, src); break;
+    case ADD:      back_end_native_addi(dst, src, add); break;
+    case SHIFT:    back_end_native_slli(dst, src, shift); break;
+    case NOT_ZERO: back_end_native_snez(dst, src); break;
+    default:       break;
+    }
+    return 1;
+}
+
 static void back_end_put_bin_integral(struct ir_bin *bin, int dst, int depth)
 {
-    int imm = 0;
-    struct ir_node *base = bin->lhs;
-    bool has_imm = back_end_get_int_imm(bin->rhs, &imm);
-
-    if (bin->op == TOK_PLUS && !has_imm) {
-        base = bin->rhs;
-        has_imm = back_end_get_int_imm(bin->lhs, &imm);
+    if (back_end_put_bin_imm(bin, dst, depth)) {
+        return;
     }
-    if (has_imm && (bin->op == TOK_PLUS || bin->op == TOK_MINUS)) {
-        int off = bin->op == TOK_MINUS ? -imm : imm;
-        if (back_end_native_imm_fits(off)) {
-            int lhs = back_end_operand_reg(base, /*want_float=*/0);
-            if (lhs < 0) {
-                lhs = back_end_pool_reg(depth);
-                back_end_put_expr(base, lhs, depth);
-            }
-            back_end_native_addi(dst, lhs,  off);
-            return;
+
+    int lhs = back_end_put_operand(bin->lhs, depth);
+    int rhs = lhs;
+
+    if (!back_end_same_sym(bin->lhs, bin->rhs)) {
+        rhs = back_end_operand_reg(bin->rhs, /*want_float=*/0);
+        /* A comparison can take its right operand from `dst`,
+           which saves a register and its save slot. */
+        if (rhs < 0 && dst != lhs && back_end_tok_is_cmp(bin->op) &&
+            bin->op != TOK_AND && bin->op != TOK_OR) {
+            rhs = dst;
+            back_end_put_expr(bin->rhs, rhs, depth + 1);
+        } else if (rhs < 0) {
+            rhs = back_end_put_operand(bin->rhs, depth + 1);
         }
     }
 
-    int lhs = back_end_operand_reg(bin->lhs, /*want_float=*/0);
-    if (lhs < 0) {
-        lhs = back_end_pool_reg(depth);
-        back_end_put_expr(bin->lhs, lhs, depth);
-    }
-    int rhs = back_end_operand_reg(bin->rhs, /*want_float=*/0);
-    if (rhs < 0) {
-        rhs = back_end_pool_reg(depth + 1);
-        back_end_put_expr(bin->rhs, rhs, depth + 1);
-    }
     back_end_put_bin_op(bin->op, dst, lhs, rhs);
 }
 
@@ -836,11 +1034,13 @@ static void back_end_put_array_addr(struct ir_bin *bin, int dst, int depth, int 
         back_end_put_expr(index, idx_reg, depth + 1);
     }
 
+    /* Writing the base to `dst` must not destroy the index. */
     if (shift > 0) {
         back_end_native_slli(back_end_reg_scratch, idx_reg, shift);
-        back_end_put_array_base(bin->lhs, dst);
-        back_end_native_add(dst, dst, back_end_reg_scratch);
-        return;
+        idx_reg = back_end_reg_scratch;
+    } else if (idx_reg == dst) {
+        back_end_native_mv(back_end_reg_scratch, idx_reg);
+        idx_reg = back_end_reg_scratch;
     }
 
     back_end_put_array_base(bin->lhs, dst);
@@ -867,16 +1067,10 @@ static void back_end_put_bin(struct ir_bin *bin, int dst, int depth)
 
 static void back_end_put_f_bin(struct ir_bin *bin, int fdst, int depth)
 {
-    int lhs = back_end_operand_reg(bin->lhs, /*want_float=*/1);
-    if (lhs < 0) {
-        lhs = back_end_fpool_reg(depth);
-        back_end_put_fexpr(bin->lhs, lhs, depth);
-    }
-    int rhs = back_end_operand_reg(bin->rhs, /*want_float=*/1);
-    if (rhs < 0) {
-        rhs = back_end_fpool_reg(depth + 1);
-        back_end_put_fexpr(bin->rhs, rhs, depth + 1);
-    }
+    int lhs = 0;
+    int rhs = 0;
+
+    back_end_put_foperands(bin, depth, &lhs, &rhs);
     back_end_put_f_bin_op(bin->op, fdst, lhs, rhs);
 }
 
@@ -933,7 +1127,7 @@ static void back_end_put_call(struct ir_fn_call *call)
     /* Saving reads the registers only, so the arguments set up
        above are not disturbed, and neither is the return value
        by the reload. */
-    back_end_spill_pool(/*callee_saved=*/0);
+    back_end_spill_pool(/*callee_saved=*/0, back_end_fn_call_live);
 
     struct back_end_call_fixup f = {
         .seek = back_end_seek(),
@@ -944,7 +1138,7 @@ static void back_end_put_call(struct ir_fn_call *call)
 
     /* Patched once every function offset is known. */
     back_end_native_call(0);
-    back_end_reload_pool(/*callee_saved=*/0);
+    back_end_reload_pool(/*callee_saved=*/0, back_end_fn_call_live);
 }
 
 static void back_end_put_expr(struct ir_node *ir, int dst, int depth)
@@ -1049,6 +1243,130 @@ static void back_end_put_store_static_string(struct ir_sym *to, struct ir_string
     }
 }
 
+/* The value is already what a load of a `bytes` wide slot would
+   give back, so the register needs no narrowing. */
+static bool back_end_is_narrowed(struct ir_node *body, int bytes)
+{
+    int imm = 0;
+
+    if (back_end_yields_boolean(body)) {
+        return 1;
+    }
+    if (back_end_get_int_imm(body, &imm)) {
+        return bytes >= 4 || (imm >= INT8_MIN && imm <= INT8_MAX);
+    }
+    if (body->type != IR_SYM) {
+        return 0;
+    }
+
+    struct ir_sym *sym = body->ir;
+
+    if (sym->addr_of || back_end_array_elem_of(body) || back_end_is_float_sym(sym)) {
+        return 0;
+    }
+    int from = sym->deref
+        ? (sym->type_info.ptr_depth > 1 ? 8 : (int) ir_type_size(sym->type_info.dt))
+        : back_end_bytes_of(sym->idx);
+
+    /* 2 byte registers are never narrowed, see below. */
+    return from != 2 && from <= bytes;
+}
+
+/* The variable itself lives in a register: the value is folded
+   right into it, no memory traffic at all. A spilled variable
+   gets the same treatment, with the IR_PUSH inserted by the
+   allocator writing the register back to the stack slot
+   afterwards. */
+static void back_end_put_store_reg(struct ir_store *store, int to_reg, bool to_float)
+{
+    struct ir_sym *to = store->idx->ir;
+
+    if (to_float) {
+        back_end_put_fexpr(store->body, to_reg, 0);
+        return;
+    }
+
+    back_end_put_expr(store->body, to_reg, 0);
+
+    /* Memory keeps a 4 byte integer, so the register has to
+       hold what a load of that slot would give back. */
+    int bytes = back_end_bytes_of(to->idx);
+
+    if (back_end_is_narrowed(store->body, bytes)) {
+        return;
+    }
+    if (bytes == 4) {
+        back_end_native_sext_w(to_reg, to_reg);
+    } else if (bytes == 1 && to->type_info.dt == D_T_CHAR) {
+        back_end_native_sext_b(to_reg, to_reg);
+    }
+}
+
+/* Register and offset addressing the destination in memory.
+   `tmp` receives the pointer of a dereference when no register
+   holds it yet. */
+static void back_end_put_store_addr(struct ir_node *idx, int tmp, int *base, int *off)
+{
+    struct ir_sym *to  = idx->ir;
+    int            reg = back_end_sym_hw_reg(idx);
+
+    if (!to->deref) {
+        *base = back_end_reg_sp;
+        *off  = (int) back_end_offset_of(to->idx);
+        return;
+    }
+    if (reg < 0) {
+        reg = tmp;
+        back_end_native_ld(reg, back_end_reg_sp, (int) back_end_offset_of(to->idx));
+    }
+    *base = reg;
+    *off  = 0;
+}
+
+static void back_end_put_store_mem(struct ir_store *store, bool to_float)
+{
+    struct ir_sym *to    = store->idx->ir;
+    int            bytes = 0;
+    int            base  = 0;
+    int            off   = 0;
+    int            imm   = 0;
+    bool           is_imm = 0;
+
+    if (!to->deref) {
+        bytes = back_end_bytes_of(to->idx);
+    } else if (to->type_info.ptr_depth > 1) {
+        bytes = 8;
+    } else {
+        bytes = (int) ir_type_size(to->type_info.dt);
+    }
+
+    /* A constant needs no register of its own. */
+    if (to_float && store->body->type == IR_IMM) {
+        imm = back_end_fimm_bits(store->body->ir);
+        is_imm = 1;
+    } else if (!to_float) {
+        is_imm = back_end_get_int_imm(store->body, &imm);
+    }
+    if (is_imm && (bytes == 4 || bytes == 1)) {
+        back_end_put_store_addr(store->idx, back_end_pool_reg(0), &base, &off);
+        back_end_native_store_imm(bytes == 1 ? imm & 0xFF : imm, base, off, bytes);
+        return;
+    }
+
+    /* A value that already sits in a register is stored from
+       there. */
+    if (to_float) {
+        int src = back_end_put_foperand(store->body, 0);
+        back_end_put_store_addr(store->idx, back_end_reg_scratch, &base, &off);
+        back_end_native_fsw(src, base, off);
+    } else {
+        int src = back_end_put_operand(store->body, 0);
+        int tmp = to->deref ? back_end_pool_reg(1) : 0;
+        back_end_put_store_addr(store->idx, tmp, &base, &off);
+        back_end_store_scalar(src, base, off, bytes);
+    }
+}
+
 static void back_end_put_store(struct ir_store *store)
 {
     if (store->body->type == IR_STRING) {
@@ -1066,78 +1384,17 @@ static void back_end_put_store(struct ir_store *store)
         );
     }
 
-    struct ir_sym *to      = store->idx->ir;
-    int            to_reg  = back_end_sym_hw_reg(store->idx);
+    struct ir_sym *to       = store->idx->ir;
+    int            to_reg   = back_end_sym_hw_reg(store->idx);
+    /* Through a `float *` the pointee is a float too. */
     bool           to_float = to->type_info.dt == D_T_FLOAT &&
-                              to->type_info.ptr_depth == 0;
+                              to->type_info.ptr_depth <= (to->deref ? 1 : 0);
 
-    /* The variable itself lives in a register: the value is
-       folded right into it, no memory traffic at all. A spilled
-       variable gets the same treatment, with the IR_PUSH
-       inserted by the allocator writing the register back to the
-       stack slot afterwards. */
     if (to_reg >= 0 && !to->deref) {
-        if (to_float) {
-            back_end_put_fexpr(store->body, to_reg, 0);
-            return;
-        }
-
-        back_end_put_expr(store->body, to_reg, 0);
-
-        /* Memory keeps a 4 byte integer, so the register has to
-           hold what a load of that slot would give back. A
-           comparison yields 0 or 1, which is already what it
-           would. */
-        if (!back_end_yields_boolean(store->body)) {
-            switch (back_end_bytes_of(to->idx)) {
-            case 4:
-                back_end_native_sext_w(to_reg, to_reg);
-                break;
-            case 1:
-                if (to->type_info.dt == D_T_CHAR) {
-                    back_end_native_sext_b(to_reg, to_reg);
-                }
-                break;
-            default:
-                break;
-            }
-        }
-        return;
+        back_end_put_store_reg(store, to_reg, to_float);
+    } else {
+        back_end_put_store_mem(store, to_float);
     }
-
-    if (to_float) {
-        int fsrc = back_end_fpool_reg(0);
-        back_end_put_fexpr(store->body, fsrc, 0);
-        if (to->deref) {
-            int addr = to_reg;
-            if (addr < 0) {
-                addr = back_end_reg_scratch;
-                back_end_native_ld(addr, back_end_reg_sp, (int) back_end_offset_of(to->idx));
-            }
-            back_end_native_fsw(fsrc, addr, 0);
-        } else {
-            back_end_native_fsw(fsrc, back_end_reg_sp, (int) back_end_offset_of(to->idx));
-        }
-        return;
-    }
-
-    int src = back_end_pool_reg(0);
-    back_end_put_expr(store->body, src, 0);
-
-    if (to->deref) {
-        uint64_t bytes = to->type_info.ptr_depth > 1
-            ? 8
-            : ir_type_size(to->type_info.dt);
-        int addr = to_reg;
-        if (addr < 0) {
-            addr = back_end_pool_reg(1);
-            back_end_native_ld(addr, back_end_reg_sp, (int) back_end_offset_of(to->idx));
-        }
-        back_end_store_scalar(src, addr, 0, (int) bytes);
-        return;
-    }
-
-    back_end_store_scalar(src, back_end_reg_sp, (int) back_end_offset_of(to->idx), back_end_bytes_of(to->idx));
 }
 
 /**********************************************
@@ -1174,9 +1431,122 @@ static void back_end_put_reload(struct ir_pop *pop)
     }
 }
 
+/* Whether evaluating `n` reads the stack slot of `idx`. */
+static bool back_end_reads_slot(struct ir_node *n, uint64_t idx)
+{
+    if (!n) {
+        return 0;
+    }
+
+    switch (n->type) {
+    case IR_SYM: {
+        struct ir_sym *sym = n->ir;
+        return sym->idx == idx &&
+            (n->claimed_reg == IR_NO_CLAIMED_REG || sym->addr_of);
+    }
+    case IR_BIN: {
+        struct ir_bin *bin = n->ir;
+        return back_end_reads_slot(bin->lhs, idx) ||
+               back_end_reads_slot(bin->rhs, idx);
+    }
+    case IR_STORE: {
+        struct ir_store *store = n->ir;
+        if (store->idx->type == IR_SYM &&
+            ((struct ir_sym *) store->idx->ir)->deref &&
+            back_end_reads_slot(store->idx, idx)) {
+            return 1;
+        }
+        return back_end_reads_slot(store->body, idx);
+    }
+    case IR_COND:
+        return back_end_reads_slot(((struct ir_cond *) n->ir)->cond, idx);
+    case IR_RET:
+        return back_end_reads_slot(((struct ir_ret *) n->ir)->body, idx);
+    case IR_FN_CALL:
+        for (struct ir_node *a = ((struct ir_fn_call *) n->ir)->args; a; a = a->next) {
+            if (back_end_reads_slot(a, idx)) {
+                return 1;
+            }
+        }
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+/* The reload following a spill, if it can take the value from
+   the spilled register instead of memory. Other reloads may come
+   first: the move is emitted ahead of them. */
+static struct ir_node *back_end_forwarded_reload(struct ir_node *node)
+{
+    struct ir_push *push = node->ir;
+    struct ir_node *next = node->next;
+    struct ir_node *stmt = node->next;
+
+    while (next && next->type == IR_POP &&
+           ((struct ir_pop *) next->ir)->sym_idx != push->sym_idx) {
+        next = next->next;
+    }
+    if (!next || next->type != IR_POP) {
+        return NULL;
+    }
+    struct ir_pop *pop = next->ir;
+
+    if (pop->is_float != push->is_float) {
+        return NULL;
+    }
+    /* No earlier reload may overwrite the moved value. */
+    for (struct ir_node *it = node->next; it != next; it = it->next) {
+        struct ir_pop *other = it->ir;
+        if (other->reg == pop->reg && other->is_float == pop->is_float) {
+            return NULL;
+        }
+    }
+    /* A narrow load also extends the value, a move does not. */
+    if (!push->is_float && back_end_bytes_of(push->sym_idx) < 4) {
+        return NULL;
+    }
+    /* Jumps to a statement land on its first reload, and then the
+       value is only in memory. */
+    while (stmt && (stmt->type == IR_PUSH || stmt->type == IR_POP)) {
+        stmt = stmt->next;
+    }
+    if (!stmt || stmt->instr_idx >= back_end_max_instrs || back_end_target[stmt->instr_idx]) {
+        return NULL;
+    }
+    return next;
+}
+
+/* Whether anything besides `forwarded` reads the slot. */
+static bool back_end_slot_needed(uint64_t idx, struct ir_node *forwarded)
+{
+    for (struct ir_node *it = back_end_fn_body; it; it = it->next) {
+        if (it->type == IR_POP) {
+            if (it != forwarded && ((struct ir_pop *) it->ir)->sym_idx == idx) {
+                return 1;
+            }
+        } else if (back_end_reads_slot(it, idx)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void back_end_put_forward(struct ir_push *push, struct ir_pop *pop)
+{
+    if (pop->reg == push->reg) {
+        return;
+    }
+    if (push->is_float) {
+        back_end_native_fmv(back_end_hw_freg(pop->reg), back_end_hw_freg(push->reg));
+    } else {
+        back_end_native_mv(back_end_hw_reg(pop->reg), back_end_hw_reg(push->reg));
+    }
+}
+
 static void back_end_put_epilogue()
 {
-    back_end_reload_pool(/*callee_saved=*/1);
+    back_end_reload_pool(/*callee_saved=*/1, back_end_live_all);
     back_end_native_epilogue(back_end_frame_size, back_end_fn_has_call);
     back_end_native_ret();
 }
@@ -1331,6 +1701,214 @@ static void back_end_analyze(struct ir_fn_decl *fn)
         if (it->type == IR_JUMP) {
             back_end_mark(back_end_target, ((struct ir_jump *) it->ir)->target, &changed);
         }
+    }
+}
+
+/**********************************************
+ ** Liveness across calls                    **
+ **********************************************/
+
+static uint64_t back_end_reg_bit(int reg, bool is_float)
+{
+    return (uint64_t) 1 << (reg + (is_float ? 32 : 0));
+}
+
+static uint64_t back_end_reg_uses(struct ir_node *n)
+{
+    uint64_t set = 0;
+
+    if (!n) {
+        return 0;
+    }
+
+    switch (n->type) {
+    case IR_SYM:
+        if (n->claimed_reg != IR_NO_CLAIMED_REG) {
+            struct ir_sym *sym = n->ir;
+            set = back_end_reg_bit(n->claimed_reg, back_end_var_in_float_reg(sym->idx));
+        }
+        break;
+    case IR_BIN: {
+        struct ir_bin *bin = n->ir;
+        set = back_end_reg_uses(bin->lhs) | back_end_reg_uses(bin->rhs);
+        break;
+    }
+    case IR_STORE: {
+        struct ir_store *store = n->ir;
+        set = back_end_reg_uses(store->body);
+        /* A dereference reads the pointer. */
+        if (store->idx->type == IR_SYM && ((struct ir_sym *) store->idx->ir)->deref) {
+            set |= back_end_reg_uses(store->idx);
+        }
+        break;
+    }
+    case IR_COND:
+        return back_end_reg_uses(((struct ir_cond *) n->ir)->cond);
+    case IR_RET:
+        return back_end_reg_uses(((struct ir_ret *) n->ir)->body);
+    case IR_FN_CALL:
+        for (struct ir_node *a = ((struct ir_fn_call *) n->ir)->args; a; a = a->next) {
+            set |= back_end_reg_uses(a);
+        }
+        break;
+    case IR_PUSH: {
+        struct ir_push *push = n->ir;
+        return back_end_reg_bit(push->reg, push->is_float);
+    }
+    default:
+        break;
+    }
+
+    return set;
+}
+
+static uint64_t back_end_reg_defs(struct ir_node *n)
+{
+    if (n->type == IR_POP) {
+        struct ir_pop *pop = n->ir;
+        return back_end_reg_bit(pop->reg, pop->is_float);
+    }
+    if (n->type == IR_STORE) {
+        struct ir_node *idx = ((struct ir_store *) n->ir)->idx;
+
+        if (idx->type == IR_SYM && idx->claimed_reg != IR_NO_CLAIMED_REG) {
+            struct ir_sym *sym = idx->ir;
+            if (!sym->deref && !sym->addr_of) {
+                return back_end_reg_bit(idx->claimed_reg, back_end_var_in_float_reg(sym->idx));
+            }
+        }
+    }
+    return 0;
+}
+
+static bool back_end_has_call(struct ir_node *n)
+{
+    if (!n) {
+        return 0;
+    }
+
+    switch (n->type) {
+    case IR_FN_CALL: return 1;
+    case IR_BIN: {
+        struct ir_bin *bin = n->ir;
+        return back_end_has_call(bin->lhs) || back_end_has_call(bin->rhs);
+    }
+    case IR_STORE: return back_end_has_call(((struct ir_store *) n->ir)->body);
+    case IR_COND:  return back_end_has_call(((struct ir_cond *) n->ir)->cond);
+    case IR_RET:   return back_end_has_call(((struct ir_ret *) n->ir)->body);
+    default:       return 0;
+    }
+}
+
+/* The call is the whole value of the statement, so nothing is
+   computed before it that is needed after it. */
+static bool back_end_call_is_plain(struct ir_node *n)
+{
+    switch (n->type) {
+    case IR_FN_CALL: return 1;
+    case IR_STORE:   return ((struct ir_store *) n->ir)->body->type == IR_FN_CALL;
+    case IR_RET:     return ((struct ir_ret *) n->ir)->body->type == IR_FN_CALL;
+    default:         return 0;
+    }
+}
+
+/* Live set where a jump to `instr_idx` lands, which is the first
+   reload of the statement. */
+static uint64_t back_end_live_at(uint64_t instr_idx)
+{
+    int64_t reload = -1;
+
+    vector_foreach(back_end_flow, i) {
+        struct ir_node *n = vector_at(back_end_flow, i).node;
+
+        if (n->type == IR_POP) {
+            if (reload < 0) {
+                reload = (int64_t) i;
+            }
+        } else if (n->type != IR_PUSH) {
+            if (n->instr_idx == instr_idx) {
+                return vector_at(back_end_flow, reload < 0 ? i : (uint64_t) reload).live_in;
+            }
+            reload = -1;
+        }
+    }
+    return 0;
+}
+
+static uint64_t back_end_live_out(uint64_t i)
+{
+    struct ir_node *n    = vector_at(back_end_flow, i).node;
+    uint64_t        next = i + 1 < back_end_flow.count
+        ? vector_at(back_end_flow, i + 1).live_in
+        : 0;
+
+    switch (n->type) {
+    case IR_RET:  return 0;
+    case IR_JUMP: return back_end_live_at(((struct ir_jump *) n->ir)->target->instr_idx);
+    case IR_COND: return next | back_end_live_at(((struct ir_cond *) n->ir)->target->instr_idx);
+    default:      return next;
+    }
+}
+
+/* Finds what each call has to preserve: the registers whose
+   values are read after it returns. */
+static void back_end_analyze_calls(struct ir_fn_decl *fn)
+{
+    bool prev_live = 1;
+    bool changed   = 1;
+
+    vector_clear(back_end_flow);
+    for (struct ir_node *it = fn->body; it; it = it->next) {
+        bool live = back_end_node_live(it, prev_live);
+        if (it->type != IR_PUSH && it->type != IR_POP) {
+            prev_live = live;
+        }
+        if (live) {
+            struct back_end_flow_node f = { .node = it };
+            vector_push_back(back_end_flow, f);
+        }
+    }
+
+    while (changed) {
+        changed = 0;
+        for (uint64_t i = back_end_flow.count; i-- > 0;) {
+            struct ir_node *n  = vector_at(back_end_flow, i).node;
+            uint64_t        in = back_end_reg_uses(n) |
+                (back_end_live_out(i) & ~back_end_reg_defs(n));
+
+            if (in != vector_at(back_end_flow, i).live_in) {
+                vector_at(back_end_flow, i).live_in = in;
+                changed = 1;
+            }
+        }
+    }
+
+    memset(back_end_call_live, 0, sizeof (back_end_call_live));
+    back_end_call_live_any = 0;
+
+    vector_foreach(back_end_flow, i) {
+        struct ir_node *n      = vector_at(back_end_flow, i).node;
+        uint64_t        across = back_end_live_all;
+
+        if (!back_end_has_call(n)) {
+            continue;
+        }
+        if (back_end_call_is_plain(n)) {
+            across = back_end_live_out(i) & ~back_end_reg_defs(n);
+            /* `*p = f()` reads `p` once `f` has returned. */
+            if (n->type == IR_STORE) {
+                struct ir_node *idx = ((struct ir_store *) n->ir)->idx;
+                if (idx->type == IR_SYM && ((struct ir_sym *) idx->ir)->deref) {
+                    across |= back_end_reg_uses(idx);
+                }
+            }
+        }
+        if (n->instr_idx < back_end_max_instrs) {
+            back_end_call_live[n->instr_idx] = across;
+        } else {
+            across = back_end_live_all;
+        }
+        back_end_call_live_any |= across;
     }
 }
 
@@ -1539,7 +2117,7 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
 
     back_end_map_add(BACK_END_MAP_PROLOGUE, 0, back_end_seek());
     back_end_native_prologue(back_end_frame_size, back_end_fn_has_call);
-    back_end_spill_pool(/*callee_saved=*/1);
+    back_end_spill_pool(/*callee_saved=*/1, back_end_live_all);
 
     /* Move incoming arguments to their stack slots. */
     for (struct ir_node *it = fn->args; it; it = it->next) {
@@ -1585,13 +2163,26 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
     }
 
     bool prev_live = 1;
+    struct ir_node *forwarded = NULL; /* Reload already done. */
     for (struct ir_node *it = fn->body; it; it = it->next) {
         bool live = back_end_node_live(it, prev_live);
         struct ir_jump *merged = NULL;
         if (it->type != IR_PUSH && it->type != IR_POP) {
             prev_live = live;
         }
-        if (!live) {
+        struct ir_node *reload = NULL;
+        if (!live || it == forwarded) {
+            continue;
+        }
+        if (it->type == IR_PUSH && (reload = back_end_forwarded_reload(it))) {
+            struct ir_push *push = it->ir;
+            if (back_end_slot_needed(push->sym_idx, reload)) {
+                back_end_put_spill(push);
+            }
+            /* Like a reload, the move belongs to the statement. */
+            pending = (int64_t) back_end_seek();
+            back_end_put_forward(push, reload->ir);
+            forwarded = reload;
             continue;
         }
         if (it->type == IR_POP) {
@@ -1605,6 +2196,9 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
                 back_end_map_add(BACK_END_MAP_INSTR, it->instr_idx, (uint64_t) back_end_instr_off[it->instr_idx]);
             }
             pending = -1;
+            back_end_fn_call_live = it->instr_idx < back_end_max_instrs
+                ? back_end_call_live[it->instr_idx]
+                : back_end_live_all;
         }
         if (it->type == IR_COND && (merged = back_end_merge_jump(it))) {
             back_end_put_cond(it->ir, merged);
@@ -1653,16 +2247,21 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     uint64_t calls     = back_end_call_fixups.count;
     uint64_t maps      = back_end_map_entries.count;
     back_end_fn_name = fn->name;
+    back_end_fn_body = fn->body;
     back_end_fn_ret_type = fn->ret_type;
     back_end_fn_regs = ir_reg_alloc_info(fn);
     back_end_analyze(fn);
+    back_end_analyze_calls(fn);
 
     back_end_fn_last_stmt = back_end_last_stmt_of(fn);
     back_end_fn_has_call = 0;
     back_end_used_regs_mask = 0;
     back_end_used_fregs_mask = 0;
     memset(back_end_short_br, 0, sizeof (back_end_short_br));
+    memset(back_end_slot_used, 0, sizeof (back_end_slot_used));
+    back_end_trim_slots = 0;
     back_end_gen_pass(fn);
+    back_end_trim_slots = 1;
 
     uint32_t discover  = back_end_used_regs_mask;
     uint32_t fdiscover = back_end_used_fregs_mask;
@@ -1720,6 +2319,8 @@ void back_end_gen(struct ir_unit *unit)
     vector_clear(back_end_map_entries);
 
     ir_reg_alloc(unit, back_end_var_regs, back_end_fvar_regs);
+    ir_dump_unit(stdout, unit);
+
     back_end_seek_set(0);
     back_end_emit_sym("_start", 0);
 

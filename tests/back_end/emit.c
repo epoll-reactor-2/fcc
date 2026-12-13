@@ -83,7 +83,6 @@ void __gen_test(const char *path, const char *filename, FILE *out_stream)
     ir_cfg_build(&ir);
     ir_opt_reorder(&ir);
     ir_opt_motion(&ir);
-    ir_dump_unit(stdout, &ir);
     back_end_gen(&ir);
     ir_unit_cleanup(&ir);
 

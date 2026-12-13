@@ -29,7 +29,7 @@ struct ir_fn_decl;
     call with many spilled arguments, for instance) keeps the
     remaining operands in memory, which the code generator
     addresses directly. */
-#define IR_REG_SCRATCH      3
+#define IR_REG_SCRATCH      2
 
 /** Register class a variable belongs to. */
 enum ir_reg_class {
