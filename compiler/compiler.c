@@ -111,7 +111,7 @@ void opt(struct ir_unit *ir)
     ir_type_pass(ir);
     ir_opt_reorder(ir);
     ir_opt_motion(ir);
-    ir_opt_unreachable_code(ir);
+    ir_opt_data_flow(ir);
     ir_opt_arith(ir);
 }
 

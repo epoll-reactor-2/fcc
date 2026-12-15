@@ -7,16 +7,22 @@
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/ir.h"
 
-void ir_remove(struct ir_node **ir, struct ir_node **list_head)
+struct ir_node *ir_remove(struct ir_node *ir, struct ir_node **list_head)
 {
-    if ((*ir)->prev)
-        (*ir)->prev->next = (*ir)->next;
+    struct ir_node *next = ir->next;
 
-    if ((*ir)->next)
-        (*ir)->next->prev = (*ir)->prev;
+    if (ir->prev)
+        ir->prev->next = ir->next;
 
-    if (!(*ir)->prev) {
-        (*ir) = (*ir)->next;
-        (*list_head) = (*ir);
-    }
+    if (ir->next)
+        ir->next->prev = ir->prev;
+
+    if (ir == *list_head)
+        *list_head = next;
+
+    /* We don't clear the IR value since it is spread
+       across DDG/CFG arrays. After IR processing will
+       be completed, `ir_unit_cleanup` will purge everything. */
+
+    return next;
 }

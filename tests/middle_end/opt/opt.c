@@ -96,10 +96,10 @@ void __opt_combined_test(const char *path, const char *filename, FILE *out_strea
         ir_ssa_build(&ir);
 
     ir_opt_fold(&ir);
-    // ir_opt_reorder(&ir);
+    ir_opt_reorder(&ir);
     ir_opt_arith(&ir);
     ir_opt_motion(&ir);
-    // ir_opt_data_flow(&ir);
+    ir_opt_data_flow(&ir);
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;
@@ -170,12 +170,6 @@ int main()
 #if 1
     opt_fn = ir_opt_reorder;
     if (run("reorder") < 0)
-        return -1;
-#endif
-
-#if 1
-    opt_fn = ir_opt_unreachable_code;
-    if (run("unreachable") < 0)
         return -1;
 #endif
 

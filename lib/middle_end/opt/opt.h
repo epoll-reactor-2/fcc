@@ -75,8 +75,6 @@ void ir_opt_arith(struct ir_unit *ir);
 void ir_opt_dead_code_elimination(struct ir_unit *ir);
 #endif
 
-void ir_opt_unreachable_code(struct ir_unit *ir);
-
 /** Instruction reordering.
    
     This collects all alloca instructions in function

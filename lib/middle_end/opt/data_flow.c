@@ -98,15 +98,16 @@ static void traverse(bool *visited, struct ir_node *ir)
     }
 }
 
-static void cut(bool *visited, struct ir_node *ir)
+static void cut(const bool *visited, struct ir_node **ir)
 {
-    struct ir_node *it = ir;
+    struct ir_node *it = *ir;
 
     while (it) {
-        if (!visited[it->instr_idx])
-            ir_remove(&it, &ir);
-        if (it)
+        if (!visited[it->instr_idx]) {
+            it = ir_remove(it, ir);
+        } else {
             it = it->next;
+        }
     }
 }
 
@@ -114,7 +115,7 @@ static void ir_opt_data_flow_fn_decl(struct ir_fn_decl *ir)
 {
     bool visited[8192] = {0};
     traverse(visited, ir->body);
-    cut(visited, ir->body);
+    cut(visited, &ir->body);
 }
 
 void ir_opt_data_flow(struct ir_unit *ir)
