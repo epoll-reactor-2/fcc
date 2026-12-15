@@ -71,10 +71,6 @@ void ir_opt_fold(struct ir_unit *ir);
            - A | B = B | A */
 void ir_opt_arith(struct ir_unit *ir);
 
-#if 0
-void ir_opt_dead_code_elimination(struct ir_unit *ir);
-#endif
-
 /** Instruction reordering.
    
     This collects all alloca instructions in function

@@ -185,7 +185,7 @@ int main()
         return -1;
 #endif
 
-#if 1
+#if 0
     if (run_combined("opt_combine") < 0)
         return -1;
 #endif

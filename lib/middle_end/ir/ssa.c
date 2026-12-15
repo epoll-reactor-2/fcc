@@ -13,6 +13,7 @@
 #include "util/hashmap.h"
 #include "util/vector.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 static void assigns_collect(struct ir_fn_decl *decl, hashmap_t *out)
