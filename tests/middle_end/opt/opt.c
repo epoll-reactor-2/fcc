@@ -95,11 +95,11 @@ void __opt_combined_test(const char *path, const char *filename, FILE *out_strea
     if (opt_needs_ssa)
         ir_ssa_build(&ir);
 
-    ir_opt_fold(&ir);
+    ir_opt_motion(&ir);
     ir_opt_reorder(&ir);
     ir_opt_arith(&ir);
-    ir_opt_motion(&ir);
-    ir_opt_data_flow(&ir);
+    ir_opt_fold(&ir);
+    // ir_opt_data_flow(&ir);
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;
@@ -185,7 +185,7 @@ int main()
         return -1;
 #endif
 
-#if 0
+#if 1
     if (run_combined("opt_combine") < 0)
         return -1;
 #endif
