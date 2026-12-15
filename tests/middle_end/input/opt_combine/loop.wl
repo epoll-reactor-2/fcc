@@ -9,5 +9,5 @@ int main() {
         int acc3 = acc1 + acc2;
         r += acc3;
     }
-    return r & 1;
+    return r;
 }
