@@ -5,13 +5,11 @@
  */
 
 #include "back_end/tools.h"
+#include "back_end/back_end.h"
+#include "back_end/emit.h"
 #include "front_end/ast/ast_dump.h"
 #include "middle_end/ir/ir.h"
-#include "middle_end/ir/ir_dump.h"
 #include "middle_end/opt/opt.h"
-#include "back_end/emit.h"
-#include "back_end/back_end.h"
-#include "back_end/native.h"
 #include "util/io.h"
 #include "utils/test_utils.h"
 
@@ -81,8 +79,7 @@ void __gen_test(const char *path, const char *filename, FILE *out_stream)
     struct ir_unit ir = gen_ir(path);
     ir_type_pass(&ir);
     ir_cfg_build(&ir);
-    ir_opt_reorder(&ir);
-    ir_opt_motion(&ir);
+    ir_opt(&ir);
     back_end_gen(&ir);
     ir_unit_cleanup(&ir);
 
