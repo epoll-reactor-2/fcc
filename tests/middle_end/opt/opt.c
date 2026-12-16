@@ -97,13 +97,11 @@ void __opt_combined_test(const char *path, const char *filename, FILE *out_strea
 
     /* Note: Optimizations order should not affect correctness of the
              program, but it define heavily the quality of the result
-             IR.
-
-       Bug:  Fold optimization doesn't differentiate SSA indices. */
+             IR. */
     ir_opt_motion(&ir);
-    // ir_opt_reorder(&ir);
-    // ir_opt_arith(&ir);
-    // ir_opt_fold(&ir);
+    ir_opt_reorder(&ir);
+    ir_opt_arith(&ir);
+    ir_opt_fold(&ir);
     // ir_opt_data_flow(&ir);
 
     while (it) {
@@ -163,6 +161,14 @@ int main()
 #if 1
     opt_fn = ir_opt_fold;
     if (run("fold") < 0)
+        return -1;
+#endif
+
+#if 1
+    /* Same as above, but facts are kept per SSA version and are
+       valid across basic blocks. */
+    opt_fn = ir_opt_fold;
+    if (run_ssa("fold_ssa") < 0)
         return -1;
 #endif
 

@@ -5,226 +5,279 @@
  */
 
 #include "middle_end/ir/ir.h"
-#include "middle_end/ir/meta.h"
+#include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
-#include "util/compiler.h"
+#include "front_end/lex/data_type.h"
+#include "front_end/lex/tok_type.h"
 #include "util/hashmap.h"
-#include "util/unreachable.h"
-#include <string.h>
+#include <assert.h>
+#include <limits.h>
 
-/* Hashmap to refer by variable index. */
-static hashmap_t consts_mapping;
-static hashmap_t loop_dependent_stmts;
+/* Key:   (symbol, version), see const_key().
+   Value: int32_t constant. */
+static hashmap_t consts;
+/* Key:   symbol index of a tracked variable.
+   Value: unused. */
+static hashmap_t tracked;
+/* Is SSA form computed for the function being folded? */
+static bool      ssa;
 
-
-
-static void fold_opt_reset()
+/**********************************************
+ **             Constants mapping            **
+ **********************************************/
+static uint64_t const_key(struct ir_sym *sym)
 {
-    hashmap_reset(&consts_mapping, 256);
-    hashmap_reset(&loop_dependent_stmts, 256);
+    /* Without SSA every symbol has the single version IR_NO_SSA_IDX,
+       which is the same as UINT32_MAX after truncation. Versions are
+       small counters, never reaching that value. */
+    assert(sym->idx     <= UINT32_MAX);
+    assert(sym->ssa_idx <  UINT32_MAX || sym->ssa_idx == IR_NO_SSA_IDX);
+
+    return (sym->idx << 32) | (sym->ssa_idx & UINT32_MAX);
 }
 
-static void consts_mapping_add(uint64_t idx, uint64_t value)
+/* Can a fact about this symbol occurrence be stored or used at all? */
+static bool sym_tracked(struct ir_sym *sym)
 {
-    __weak_debug_msg("Consts mapping: put %lu:%lu\n", idx, value);
-    hashmap_put(&consts_mapping, idx, value);
+    /* Value is read or written through memory, not the symbol. */
+    if (sym->deref || sym->addr_of)
+        return 0;
+
+    /* With SSA computed, an occurrence without a version is either
+       a parameter, a use of an uninitialized variable, or code
+       unreachable from the entry. Its value is unknown. */
+    if (ssa && sym->ssa_idx == IR_NO_SSA_IDX)
+        return 0;
+
+    return hashmap_has(&tracked, sym->idx);
 }
 
-static void consts_mapping_remove(uint64_t idx)
+static void const_put(struct ir_sym *sym, int32_t value)
 {
-    __weak_debug_msg("Consts mapping: remove %lu\n", idx);
-    hashmap_remove(&consts_mapping, idx);
+    hashmap_put(&consts, const_key(sym), (uint64_t) (uint32_t) value);
 }
 
-static union ir_imm_val consts_mapping_get(uint64_t idx)
+static void const_forget(struct ir_sym *sym)
 {
-    bool ok = 0;
-    uint64_t got = hashmap_get(&consts_mapping, idx, &ok);
-    if (!ok) {
-        weak_unreachable("Cannot get by index %lu", idx);
-    }
-    __weak_debug_msg("Consts mapping: get %lu:%lu\n", idx, got);
-    return (union ir_imm_val) (int32_t) got;
+    hashmap_remove(&consts, const_key(sym));
 }
 
-static void consts_mapping_update(uint64_t idx, uint64_t value)
+static bool const_get(struct ir_sym *sym, int32_t *value)
 {
-    hashmap_remove(&consts_mapping, idx);
-    __weak_debug_msg("Consts mapping: update %lu:%lu\n", idx, value);
-    hashmap_put(&consts_mapping, idx, value);
-}
+    bool     ok  = 0;
+    uint64_t got = 0;
 
-static bool consts_mapping_is_const(uint64_t idx)
-{
-    bool ok = 0;
-    hashmap_get(&consts_mapping, idx, &ok);
-    __weak_debug_msg("Consts mapping: is const? idx:%lu -> %d\n", idx, ok);
+    if (!sym_tracked(sym))
+        return 0;
+
+    got = hashmap_get(&consts, const_key(sym), &ok);
+    if (ok)
+        *value = (int32_t) (uint32_t) got;
+
     return ok;
 }
 
-static void loop_dependent_put(uint64_t sym_idx, uint64_t loop_idx)
+/**********************************************
+ **         Tracked symbols collection       **
+ **********************************************/
+static void tracked_add_alloca(struct ir_node *ir)
 {
-    __weak_debug_msg("Loop dependence mapping: add idx:%lu, loop_idx:%lu\n", sym_idx, loop_idx);
-    hashmap_put(&loop_dependent_stmts, sym_idx, loop_idx);
+    if (ir->type != IR_ALLOCA)
+        return;
+
+    struct ir_alloca *alloca = ir->ir;
+
+    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0)
+        hashmap_put(&tracked, alloca->idx, 1);
 }
 
-static bool loop_dependent(uint64_t sym_idx)
+static void aliased_remove_expr(struct ir_node *ir)
 {
-    bool ok = 0;
-    hashmap_get(&loop_dependent_stmts, sym_idx, &ok);
-    __weak_debug_msg("Loop dependence mapping: is depends on loop conditions? idx:%lu -> %d\n", sym_idx, ok);
-    return ok;
-}
+    if (!ir)
+        return;
 
-static bool fold_booleans(enum token_type op, bool l, bool r)
-{
-    switch (op) {
-    case TOK_BIT_AND: return l & r;
-    case TOK_BIT_OR:  return l | r;
-    case TOK_XOR:     return l ^ r;
-    case TOK_ASSIGN:  return 0;
+    switch (ir->type) {
+    case IR_SYM: {
+        struct ir_sym *sym = ir->ir;
+
+        if (sym->deref || sym->addr_of)
+            hashmap_remove(&tracked, sym->idx);
+        break;
+    }
+    case IR_BIN: {
+        struct ir_bin *bin = ir->ir;
+        aliased_remove_expr(bin->lhs);
+        aliased_remove_expr(bin->rhs);
+        break;
+    }
+    case IR_STORE: {
+        struct ir_store *store = ir->ir;
+        aliased_remove_expr(store->idx);
+        aliased_remove_expr(store->body);
+        break;
+    }
+    case IR_RET: {
+        struct ir_ret *ret = ir->ir;
+        aliased_remove_expr(ret->body);
+        break;
+    }
+    case IR_COND: {
+        struct ir_cond *cond = ir->ir;
+        aliased_remove_expr(cond->cond);
+        break;
+    }
+    case IR_FN_CALL: {
+        struct ir_fn_call *call = ir->ir;
+        struct ir_node    *arg  = call->args;
+
+        while (arg) {
+            aliased_remove_expr(arg);
+            arg = arg->next;
+        }
+        break;
+    }
     default:
-        weak_unreachable("Unknown token type `%s`.", tok_to_string(op));
+        break;
     }
 }
 
-static int32_t fold_ints(enum token_type op, int32_t l, int32_t r)
+static void tracked_collect(struct ir_fn_decl *decl)
 {
-    switch (op) {
-    case TOK_AND:     return l && r;
-    case TOK_OR:      return l || r;
-    case TOK_XOR:     return l  ^ r;
-    case TOK_BIT_AND: return l  & r;
-    case TOK_BIT_OR:  return l  | r;
-    case TOK_EQ:      return l == r;
-    case TOK_NEQ:     return l != r;
-    case TOK_GT:      return l  > r;
-    case TOK_LT:      return l  < r;
-    case TOK_GE:      return l >= r;
-    case TOK_LE:      return l <= r;
-    case TOK_SHL:     return l << r;
-    case TOK_SHR:     return l >> r;
-    case TOK_PLUS:    return l  + r;
-    case TOK_MINUS:   return l  - r;
-    case TOK_STAR:    return l  * r;
-    case TOK_SLASH:   return l  / r;
-    case TOK_MOD:     return l  % r;
-    case TOK_ASSIGN:  return -1;
-    default:
-        weak_unreachable("Unknown token type `%s`.", tok_to_string(op));
+    struct ir_node *it = NULL;
+
+    hashmap_reset(&tracked, 256);
+
+    for (it = decl->args; it; it = it->next)
+        tracked_add_alloca(it);
+
+    for (it = decl->body; it; it = it->next)
+        tracked_add_alloca(it);
+
+    /* A variable whose address is taken anywhere in the function may
+       be changed by a store through a pointer, which is not visible
+       as a definition of that variable. */
+    for (it = decl->body; it; it = it->next)
+        aliased_remove_expr(it);
+}
+
+static bool ssa_computed(struct ir_fn_decl *decl)
+{
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_PHI)
+            return 1;
+
+        if (it->type == IR_STORE) {
+            struct ir_store *store = it->ir;
+            struct ir_sym   *sym   = store->idx->ir;
+
+            if (sym->ssa_idx != IR_NO_SSA_IDX)
+                return 1;
+        }
     }
-}
 
-static float fold_floats(enum token_type op, float l, float r)
-{
-    switch (op) {
-    case TOK_EQ:      return l == r;
-    case TOK_NEQ:     return l != r;
-    case TOK_GT:      return l  > r;
-    case TOK_LT:      return l  < r;
-    case TOK_GE:      return l >= r;
-    case TOK_LE:      return l <= r;
-    case TOK_PLUS:    return l  + r;
-    case TOK_MINUS:   return l  - r;
-    case TOK_STAR:    return l  * r;
-    case TOK_SLASH:   return l  / r;
-    case TOK_ASSIGN:  return -1.0;
-    default:
-        weak_unreachable("Unknown token type `%s`.", tok_to_string(op));
-    }
-}
-
-wur static struct ir_node *compute_imm(
-    enum  token_type  op,
-    enum  ir_imm_type type,
-    union ir_imm_val  lhs,
-    union ir_imm_val  rhs
-) {
-    switch (type) {
-    case IMM_BOOL:  return ir_imm_bool_init (fold_booleans(op, lhs.__bool,  rhs.__bool));
-    case IMM_CHAR:  return ir_imm_char_init (fold_ints    (op, lhs.__char,  rhs.__char));
-    case IMM_FLOAT: return ir_imm_float_init(fold_floats  (op, lhs.__float, rhs.__float));
-    case IMM_INT:   return ir_imm_int_init  (fold_ints    (op, lhs.__int,   rhs.__int));
-    default:
-        weak_unreachable("Unknown immediate IR type (numeric: %d).", type);
-    }
-}
-
-static struct ir_node *fold_node(struct ir_node *ir);
-
-wur static struct ir_node *no_result()
-{
-    static struct ir_node ir = {0};
-    ir.instr_idx = -1;
-    ir.ir = NULL;
-    ir.idom = NULL;
-    return &ir;
-}
-
-wur static bool is_no_result(struct ir_node *ir)
-{
-    if (!ir) return 1;
-    return ir == no_result();
-}
-
-static uint64_t get_store_idx(struct ir_node *ir)
-{
-    struct ir_sym *store = ir->ir;
-    return store->idx;
-}
-
-static struct ir_node *fold_sym(struct ir_sym *ir)
-{
-    if (consts_mapping_is_const(ir->idx))
-        return ir_imm_int_init(consts_mapping_get(ir->idx).__int);
-
-    return no_result();
-}
-
-static struct ir_node *fold_imm(struct ir_imm *ir)
-{
-    return ir_imm_int_init(ir->imm.__int);
-}
-
-static bool fold_store_mark_loop_dependent(struct ir_node *ir)
-{
-    struct ir_store *store = ir->ir;
-
-    if (ir->meta.sym.loop) {
-        loop_dependent_put(get_store_idx(store->idx), ir->meta.sym.loop_idx);
-        __weak_debug_msg("Added loop-dependent variable (loop attr) %p. Return\n", store->idx);
-        return 1;
-    }
     return 0;
 }
 
-static void fold_store_bin(struct ir_node *ir)
+/**********************************************
+ **                Folding                   **
+ **********************************************/
+/* Compute `l op r` as the target does. Operations which can trap or
+   whose result depends on the target are left alone. */
+static bool compute_int(enum token_type op, int32_t l, int32_t r, int32_t *out)
 {
-    struct ir_store *store = ir->ir;
+    uint32_t ul = (uint32_t) l;
+    uint32_t ur = (uint32_t) r;
 
-    if (ir->meta.kind != IR_META_UNKNOWN)
-        if (fold_store_mark_loop_dependent(ir))
-            return;
-
-    if (loop_dependent(get_store_idx(store->idx)))
-        return;
-
-    struct ir_node *folded = fold_node(store->body);
-
-    if (is_no_result(folded))
-        return;
-
-    switch (folded->type) {
-    case IR_BIN: {
-        ir_node_cleanup(store->body);
-        store->body = folded;
-        break;
+    switch (op) {
+    case TOK_AND:     *out = l && r; return 1;
+    case TOK_OR:      *out = l || r; return 1;
+    case TOK_XOR:     *out = (int32_t) (ul ^ ur); return 1;
+    case TOK_BIT_AND: *out = (int32_t) (ul & ur); return 1;
+    case TOK_BIT_OR:  *out = (int32_t) (ul | ur); return 1;
+    case TOK_EQ:      *out = l == r; return 1;
+    case TOK_NEQ:     *out = l != r; return 1;
+    case TOK_GT:      *out = l  > r; return 1;
+    case TOK_LT:      *out = l  < r; return 1;
+    case TOK_GE:      *out = l >= r; return 1;
+    case TOK_LE:      *out = l <= r; return 1;
+    /* Two's complement wrap around, as the target does. */
+    case TOK_PLUS:    *out = (int32_t) (ul + ur); return 1;
+    case TOK_MINUS:   *out = (int32_t) (ul - ur); return 1;
+    case TOK_STAR:    *out = (int32_t) (ul * ur); return 1;
+    case TOK_SHL:
+    case TOK_SHR:
+        if (r < 0 || r > 31)
+            return 0;
+        *out = op == TOK_SHL
+            ? (int32_t) (ul << r)
+            : l >> r;
+        return 1;
+    case TOK_SLASH:
+    case TOK_MOD:
+        /* Division by zero must still happen at run time. */
+        if (r == 0 || (l == INT32_MIN && r == -1))
+            return 0;
+        *out = op == TOK_SLASH ? l / r : l % r;
+        return 1;
+    default:
+        return 0;
     }
-    case IR_IMM: {
-        struct ir_imm *imm = folded->ir;
-        ir_node_cleanup(store->body);
-        store->body = folded;
-        consts_mapping_update(get_store_idx(store->idx), imm->imm.__int);
+}
+
+static bool imm_int(struct ir_node *ir, int32_t *value)
+{
+    if (ir->type != IR_IMM)
+        return 0;
+
+    struct ir_imm *imm = ir->ir;
+
+    if (imm->type != IMM_INT)
+        return 0;
+
+    *value = imm->imm.__int;
+    return 1;
+}
+
+static void replace_with_imm(struct ir_node **slot, int32_t value)
+{
+    struct ir_node *imm  = ir_imm_int_init(value);
+    struct ir_imm  *data = imm->ir;
+
+    /* The type pass may already be done, keep the result typed
+       the way it would make it. */
+    data->type_info.dt    = D_T_INT;
+    data->type_info.bytes = ir_type_size(D_T_INT);
+
+    imm->instr_idx = (*slot)->instr_idx;
+
+    ir_node_cleanup(*slot);
+    *slot = imm;
+}
+
+/* Replace known symbols with their values and evaluate the
+   operators whose operands became immediates. */
+static void fold_expr(struct ir_node **slot)
+{
+    struct ir_node *ir = *slot;
+    int32_t         l  = 0;
+    int32_t         r  = 0;
+    int32_t         v  = 0;
+
+    switch (ir->type) {
+    case IR_SYM:
+        if (const_get(ir->ir, &v))
+            replace_with_imm(slot, v);
+        break;
+    case IR_BIN: {
+        struct ir_bin *bin = ir->ir;
+
+        fold_expr(&bin->lhs);
+        fold_expr(&bin->rhs);
+
+        if (imm_int(bin->lhs, &l) &&
+            imm_int(bin->rhs, &r) &&
+            compute_int(bin->op, l, r, &v))
+            replace_with_imm(slot, v);
         break;
     }
     default:
@@ -232,203 +285,52 @@ static void fold_store_bin(struct ir_node *ir)
     }
 }
 
-static void fold_store_sym(struct ir_node *ir)
+static void fold_store(struct ir_store *store)
 {
-    struct ir_store *store = ir->ir;
-    struct ir_sym *sym = store->body->ir;
+    struct ir_sym *dst = store->idx->ir;
+    int32_t        v   = 0;
 
-    if (ir->meta.kind != IR_META_UNKNOWN)
-        if (fold_store_mark_loop_dependent(ir))
-            return;
+    /* The right hand side is read before the destination is written. */
+    fold_expr(&store->body);
 
-    if (consts_mapping_is_const(sym->idx)) {
-        union ir_imm_val imm = consts_mapping_get(sym->idx);
-
-        ir_node_cleanup(store->body);
-        /// \todo: Any type
-        store->body = ir_imm_int_init(imm.__int);
-        // store->type = IR_STORE_IMM;
-
-        consts_mapping_update(get_store_idx(store->idx), imm.__int);
-    } else {
-        consts_mapping_remove(get_store_idx(store->idx));
-    }
-}
-
-static void fold_store_imm(struct ir_node *ir)
-{
-    struct ir_store *store = ir->ir;
-    struct ir_imm   *imm = store->body->ir;
-
-    if (ir->meta.kind != IR_META_UNKNOWN)
-        if (fold_store_mark_loop_dependent(ir))
-            return;
-
-    if (consts_mapping_is_const(get_store_idx(store->idx))) {
-        consts_mapping_update(get_store_idx(store->idx), imm->imm.__int);
-    } else {
-        consts_mapping_add(get_store_idx(store->idx), imm->imm.__int);
-    }
-}
-
-static void fold_store(struct ir_node *ir)
-{
-    struct ir_store *store = ir->ir;
-    switch (store->body->type) {
-    case IR_BIN: {
-        fold_store_bin(ir);
-        break;
-    }
-    case IR_SYM: {
-        fold_store_sym(ir);
-        break;
-    }
-    case IR_IMM: {
-        fold_store_imm(ir);
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-/* This function tries to reduce binary statement
-   with respect to @noalias attribute. Symbols marked
-   with @noalias are always left as is. */
-static struct ir_node *fold_bin(struct ir_bin *ir)
-{
-    struct ir_node *l = NULL;
-    struct ir_node *r = NULL;
-
-    if (ir->lhs->meta.kind != IR_META_UNKNOWN) {
-        struct meta *meta = &ir->lhs->meta;
-        if (!meta->sym.noalias) {
-            l = fold_node(ir->lhs);
-        } else {
-            __weak_debug_msg("Found noalias attribute for %%%lu\n", ir->lhs->instr_idx);
-        }
-    } else {
-        l = fold_node(ir->lhs);
-    }
-
-    if (l) {
-        __weak_debug_msg("Bin: folded LHS -> ");
-        __weak_debug({
-            if (!is_no_result(l)) {
-                ir_dump_node(stdout, l);
-            } else {
-                printf(" <NO RESULT>");
-            }
-            puts("");
-        });
-    }
-
-    if (ir->rhs->meta.kind != IR_META_UNKNOWN) {
-        struct meta *meta = &ir->rhs->meta;
-        if (!meta->sym.noalias) {
-            r = fold_node(ir->rhs);
-        } else {
-            __weak_debug_msg("Found noalias attribute for %%%lu\n", ir->rhs->instr_idx);
-        }
-    } else {
-        r = fold_node(ir->rhs);
-    }
-
-    if (r) {
-        __weak_debug_msg("Bin: folded RHS -> ");
-        __weak_debug({
-            if (!is_no_result(r)) {
-                ir_dump_node(stdout, r);
-            } else {
-                printf(" <NO RESULT>");
-            }
-            puts("");
-        });
-    }
-
-    if (l && r && l->type == IR_IMM && r->type == IR_IMM) {
-        struct ir_imm *l_imm = l->ir;
-        struct ir_imm *r_imm = r->ir;
-
-        return compute_imm(ir->op, l_imm->type, l_imm->imm, r_imm->imm);
-    }
-
-    if (l && l->type == IR_SYM) {
-        struct ir_sym *sym = l->ir;
-
-        if (loop_dependent(sym->idx))
-            return no_result();
-    }
-
-    if (r && r->type == IR_SYM) {
-        struct ir_sym *sym = r->ir;
-
-        if (loop_dependent(sym->idx))
-            return no_result();
-    }
-
-    /* Attributes are lost, but this is not much important. */
-    return ir_bin_init(
-        ir->op,
-        is_no_result(l) ? ir_sym_init( ((struct ir_sym *) ir->lhs->ir)->idx) : l,
-        is_no_result(r) ? ir_sym_init( ((struct ir_sym *) ir->rhs->ir)->idx) : r
-    );
-}
-
-static void fold_ret(struct ir_ret *ir)
-{
-    if (!ir->body)
+    /* Store through a pointer: the pointer itself is unchanged. */
+    if (dst->deref)
         return;
 
-    struct ir_sym *sym = ir->body->ir;
-
-    if (consts_mapping_is_const(sym->idx)) {
-        union ir_imm_val imm = consts_mapping_get(sym->idx);
-
-        /* TODO: Immediate emit for all types. */
-        ir_node_cleanup(ir->body);
-        ir->body = ir_imm_int_init(imm.__int);
-    }
+    if (sym_tracked(dst) && imm_int(store->body, &v))
+        const_put(dst, v);
+    else
+        /* Only relevant without SSA: next uses of the symbol
+           see a value different from the one known before. */
+        const_forget(dst);
 }
 
-static void fold_cond(struct ir_cond *ir)
+static void fold_ret(struct ir_ret *ret)
 {
-    fold_node(ir->cond);
+    if (ret->body)
+        fold_expr(&ret->body);
 }
 
-static struct ir_node *fold_node(struct ir_node *ir)
+static void fold_stmt(struct ir_node *ir)
 {
     switch (ir->type) {
-    case IR_ALLOCA:
-    case IR_JUMP:
-    case IR_MEMBER:
-    case IR_TYPE_DECL:
-    case IR_FN_DECL:
-    case IR_FN_CALL:
-    case IR_PHI:
-        break;
-    case IR_IMM:
-        return fold_imm(ir->ir);
-    case IR_SYM:
-        return fold_sym(ir->ir);
     case IR_STORE:
-        fold_store(ir);
+        fold_store(ir->ir);
         break;
-    case IR_BIN:
-        return fold_bin(ir->ir);
     case IR_RET:
         fold_ret(ir->ir);
         break;
-    case IR_COND:
-        fold_cond(ir->ir);
-        break;
     default:
-        weak_unreachable("Unknown IR type (numeric: %d).", ir->type);
+        /* Conditions, calls and the rest are left as is. Phi nodes
+           are definitions whose value is not known, which is the
+           same as having no fact about the version they define. */
+        break;
     }
-
-    return no_result();
 }
 
+/**********************************************
+ **            Basic blocks                  **
+ **********************************************/
 static void collect_jump_targets(struct ir_fn_decl *decl, hashmap_t *targets)
 {
     struct ir_node *it = decl->body;
@@ -478,18 +380,22 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
     struct ir_node *prev = NULL;
     hashmap_t jump_targets = {0};
 
+    ssa = ssa_computed(decl);
+    tracked_collect(decl);
+    hashmap_reset(&consts, 256);
+
     hashmap_init(&jump_targets, 256);
     collect_jump_targets(decl, &jump_targets);
 
     while (it) {
-        /* Mappings are valid only inside a single basic block, hence
-           they are dropped _before_ the first statement of a new one.
-           Doing this after the statement was folded would immediately
-           throw away everything it has just computed. */
-        if (is_block_leader(it, prev, decl->body, &jump_targets)) {
-            fold_opt_reset();
-        }
-        fold_node(it);
+        /* Without SSA, facts are valid only inside a single basic
+           block, hence they are dropped _before_ the first statement
+           of a new one. With SSA, a fact about a version is valid
+           wherever that version is used. */
+        if (!ssa && is_block_leader(it, prev, decl->body, &jump_targets))
+            hashmap_reset(&consts, 256);
+
+        fold_stmt(it);
 
         prev = it;
         it = it->next;
@@ -505,4 +411,7 @@ void ir_opt_fold(struct ir_unit *ir)
         ir_opt_fold_fn_decl(it->ir);
         it = it->next;
     }
+
+    hashmap_destroy(&consts);
+    hashmap_destroy(&tracked);
 }
