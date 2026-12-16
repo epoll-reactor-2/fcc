@@ -362,8 +362,9 @@ static void ir_type_decl_cleanup(struct ir_type_decl *ir)
 {
     struct ir_node *it = ir->decls;
     while (it) {
+        struct ir_node *next = it->next;
         ir_node_cleanup(it);
-        it = it->next;
+        it = next;
     }
 }
 
@@ -371,14 +372,16 @@ static void ir_fn_decl_cleanup(struct ir_fn_decl *ir)
 {
     struct ir_node *it = ir->args;
     while (it) {
+        struct ir_node *next = it->next;
         ir_node_cleanup(it);
-        it = it->next;
+        it = next;
     }
 
     it = ir->body;
     while (it) {
+        struct ir_node *next = it->next;
         ir_node_cleanup(it);
-        it = it->next;
+        it = next;
     }
 
     weak_free(ir->name);
@@ -387,8 +390,9 @@ static void ir_fn_call_cleanup(struct ir_fn_call *ir)
 {
     struct ir_node *it = ir->args;
     while (it) {
+        struct ir_node *next = it->next;
         ir_node_cleanup(it);
-        it = it->next;
+        it = next;
     }
 
     weak_free(ir->name);
@@ -434,7 +438,8 @@ void ir_unit_cleanup(struct ir_unit *ir)
     struct ir_node *it = ir->fn_decls;
 
     while (it) {
+        struct ir_node *next = it->next;
         ir_node_cleanup(it);
-        it = it->next;
+        it = next;
     }
 }

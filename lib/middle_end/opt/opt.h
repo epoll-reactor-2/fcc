@@ -79,12 +79,21 @@ void ir_opt_arith(struct ir_unit *ir);
     we can subtract stack pointer once in a function. */
 void ir_opt_reorder(struct ir_unit *ir);
 
+/** Whole optimization pipeline.
+
+    Runs all optimizations in a loop, until none of them can improve
+    the IR any more. SSA form is computed by the pipeline itself and
+    is left at the end, the result has valid CFG and no phi nodes. */
+void ir_opt(struct ir_unit *ir);
+
 /** Data flow analysis.
    
-    This optimization keeps only things, needed to compute
-    a return value. There are two conditions
-      - All variable operations used to compute return values are left.
-      - All loops (including nested) used to compute return values are left. */
+    Removes unreachable code and definitions whose values are never
+    observed, and computes single-use temporaries in place of their
+    use.
+
+    \pre Computed CFG and SSA form (ir_ssa_build()). Without SSA
+         nothing is done. */
 void ir_opt_data_flow(struct ir_unit *ir);
 
 #endif // WEAK_COMPILER_MIDDLE_END_OPT_H

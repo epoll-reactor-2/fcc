@@ -521,6 +521,107 @@ static bool dst_sound_in_loop(
     return 1;
 }
 
+/* Does the expression read symbol `sym_idx` in a version which may
+   carry the value produced by `def`, namely the version `def` defines
+   or the one of any phi node? A version without a definition is
+   treated the same, nothing is known about it. */
+static bool expr_reads_merged(
+    struct ir_node *ir,
+    uint64_t        sym_idx,
+    struct ir_node *def,
+    hashmap_t      *defs
+) {
+    if (!ir)
+        return 0;
+
+    switch (ir->type) {
+    case IR_SYM: {
+        struct ir_sym  *sym = ir->ir;
+        struct ir_node *got = NULL;
+
+        if (sym->idx != sym_idx)
+            return 0;
+
+        got = def_of(defs, sym);
+
+        return !got || got == def || got->type == IR_PHI;
+    }
+    case IR_BIN: {
+        struct ir_bin *bin = ir->ir;
+
+        return expr_reads_merged(bin->lhs, sym_idx, def, defs)
+            || expr_reads_merged(bin->rhs, sym_idx, def, defs);
+    }
+    case IR_FN_CALL: {
+        struct ir_fn_call *call = ir->ir;
+
+        for (struct ir_node *arg = call->args; arg; arg = arg->next)
+            if (expr_reads_merged(arg, sym_idx, def, defs))
+                return 1;
+
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+/* The preheader is executed even when the loop performs no iteration
+   at all, so a hoisted definition overwrites the storage slot of the
+   symbol on a path where it used to keep its value from before the
+   loop. In SSA terms, the value read after the loop comes from a phi
+   node which merges the version defined before the loop with the one
+   defined by the hoisted statement. Such reads must not exist.
+
+       int t = 100;               int t = 100;
+       while (i < 0) {    -->     t = a * b;        <- wrong, t is 200
+           t = a * b;             while (i < 0) {
+       }                              ...
+       return t;                  return t; */
+static bool dst_dead_outside_loop(
+    struct ir_fn_decl *decl,
+    struct ir_node    *def,
+    uint64_t           sym_idx,
+    hashmap_t         *defs,
+    bool              *in_loop
+) {
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        struct ir_node *expr[2] = {0};
+
+        if (in_loop[it->instr_idx])
+            continue;
+
+        switch (it->type) {
+        case IR_STORE: {
+            struct ir_store *store = it->ir;
+            expr[0] = store->body;
+            /* `*p = x` reads `p`. */
+            expr[1] = ((struct ir_sym *) store->idx->ir)->deref
+                ? store->idx
+                : NULL;
+            break;
+        }
+        case IR_COND:
+            expr[0] = ((struct ir_cond *) it->ir)->cond;
+            break;
+        case IR_RET:
+            expr[0] = ((struct ir_ret *) it->ir)->body;
+            break;
+        case IR_FN_CALL:
+            expr[0] = it;
+            break;
+        default:
+            break;
+        }
+
+        for (int i = 0; i < 2; ++i)
+            if (expr_reads_merged(expr[i], sym_idx, def, defs))
+                return 0;
+    }
+
+    return 1;
+}
+
 static bool stmt_invariant(
     struct ir_fn_decl *decl,
     struct ir_node    *ir,
@@ -587,6 +688,9 @@ static bool stmt_invariant(
         return 0;
 
     if (!dst_sound_in_loop(decl, ir, dst->idx, in_loop))
+        return 0;
+
+    if (!dst_dead_outside_loop(decl, ir, dst->idx, defs, in_loop))
         return 0;
 
     return stmt_movable(ir, latch, in_loop);

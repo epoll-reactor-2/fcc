@@ -24,66 +24,66 @@
 //  t22  int   [ 45,  46] weight 2    #reg1
 //fun main():
 //       0:   int t0
-//       4:   int #reg0
-//       6:   int t3
-//       8:   int #reg3
-//      10:   int #reg2
-//      12:   int t6
-//      14:   int t7
-//      16:   int t8
-//      18:   int t9
-//      20:   int #reg0
-//      21:   int #reg1
-//      22:   int #reg0
-//      23:   int #reg1
-//      25:   int #reg3
-//      26:   int #reg0
-//      32:   int #reg2
-//      33:   int #reg3
-//      34:   int #reg1
-//      36:   int #reg2
-//      37:   int #reg3
-//      38:   int #reg2
-//      44:   int #reg1
-//       2:   int t1
-//       1:   #reg4 = 1
+//       1:   int t1
+//       2:   int #reg0
+//       3:   int t3
+//       4:   int #reg3
+//       5:   int #reg2
+//       6:   int t6
+//       7:   int t7
+//       8:   int t8
+//       9:   int t9
+//      10:   int #reg0
+//      11:   int #reg1
+//      12:   int #reg0
+//      13:   int #reg1
+//      14:   int #reg3
+//      15:   int #reg0
+//      16:   int #reg2
+//      17:   int #reg3
+//      18:   int #reg1
+//      19:   int #reg2
+//      20:   int #reg3
+//      21:   int #reg2
+//      22:   int #reg1
+//      23:   #reg4 = 1
 //            spill #reg4 -> t0
-//       3:   #reg4 = 2
+//      24:   #reg4 = 2
 //            spill #reg4 -> t1
-//       5:   #reg0 = 3
-//       7:   #reg4 = 4
+//      25:   #reg0 = 3
+//      26:   #reg4 = 4
 //            spill #reg4 -> t3
-//       9:   #reg3 = 5
-//      11:   #reg2 = 6
-//      13:   #reg4 = 7
+//      27:   #reg3 = 5
+//      28:   #reg2 = 6
+//      29:   #reg4 = 7
 //            spill #reg4 -> t6
-//      15:   #reg4 = 8
+//      30:   #reg4 = 8
 //            spill #reg4 -> t7
-//      17:   #reg4 = 9
+//      31:   #reg4 = 9
 //            spill #reg4 -> t8
-//      19:   #reg4 = 10
+//      32:   #reg4 = 10
 //            spill #reg4 -> t9
 //            reload #reg4 <- t1
-//      24:   #reg1 = #reg4 * #reg0
+//      33:   #reg1 = #reg4 * #reg0
 //            reload #reg4 <- t3
-//      27:   #reg0 = #reg4 / #reg3
-//      28:   #reg3 = #reg0 + #reg2
-//      29:   #reg0 = #reg1 - #reg3
+//      34:   #reg0 = #reg4 / #reg3
+//      35:   #reg3 = #reg0 + #reg2
+//      36:   #reg0 = #reg1 - #reg3
 //            reload #reg4 <- t0
-//      30:   #reg1 = #reg4 + #reg0
-//      31:   #reg0 = #reg1
+//      37:   #reg1 = #reg4 + #reg0
+//      38:   #reg0 = #reg1
 //            reload #reg4 <- t6
 //            reload #reg5 <- t7
-//      35:   #reg1 = #reg4 * #reg5
+//      39:   #reg1 = #reg4 * #reg5
 //            reload #reg4 <- t9
 //            reload #reg5 <- t0
-//      39:   #reg2 = #reg4 * #reg5
+//      40:   #reg2 = #reg4 * #reg5
 //            reload #reg4 <- t1
-//      40:   #reg3 = #reg2 - #reg4
+//      41:   #reg3 = #reg2 - #reg4
 //            reload #reg4 <- t8
-//      41:   #reg2 = #reg4 + #reg3
-//      42:   #reg3 = #reg1 - #reg2
-//      43:   #reg2 = #reg3
+//      42:   #reg2 = #reg4 + #reg3
+//      43:   #reg3 = #reg1 - #reg2
+//      44:   #reg2 = #reg3
 //      45:   #reg1 = #reg0 + #reg2
 //      46:   ret #reg1
 int main() {

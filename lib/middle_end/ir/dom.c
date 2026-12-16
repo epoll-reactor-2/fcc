@@ -6,9 +6,11 @@
 
 #include "middle_end/ir/dom.h"
 #include "middle_end/ir/ir.h"
+#include "util/unreachable.h"
 #include <string.h>
 
-#define MAX_VERTICES 512
+/* Statements of a function, including phi nodes. */
+#define MAX_VERTICES 8192
 
 #define MIN(a,b) (((a)<(b))?(a):(b))
 
@@ -130,8 +132,10 @@ static void dom_tree()
             uint64_t v = vector_at(reverse_graph[inverse_visit_time[u]], i);
             v = visit_time[v];
 
-            /* if (v == 0)
-                continue; */
+            /* Predecessor unreachable from the entry (not visited by
+               DFS). It does not constrain dominance. */
+            if (v == 0)
+                continue;
 
             if (v < u)
                 semidom[u] = MIN(semidom[u], semidom[v]);
@@ -155,8 +159,10 @@ static void dom_tree()
             uint64_t v = vector_at(graph[inverse_visit_time[u]], i);
             v = visit_time[v];
 
-            /* if (v == 0)
-                continue; */
+            /* Predecessor unreachable from the entry (not visited by
+               DFS). It does not constrain dominance. */
+            if (v == 0)
+                continue;
 
             if (parent_in_dfs_tree[v] == u)
                 union_find[v] = u;
@@ -178,6 +184,12 @@ static uint64_t dom_tree_fill(struct ir_node *it, struct ir_node **stmts)
     uint64_t cnt = 0;
 
     while (it) {
+        if (it->instr_idx >= MAX_VERTICES)
+            weak_fatal_error(
+                "Function is too large for dominator tree (%d statements max)",
+                MAX_VERTICES
+            );
+
         stmts[it->instr_idx] = it;
 
         vector_foreach(it->cfg.succs, i) {

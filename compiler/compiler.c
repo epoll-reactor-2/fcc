@@ -107,9 +107,8 @@ void dump_ir(struct ir_unit *ir)
 void opt(struct ir_unit *ir)
 {
     ir_cfg_build(ir);
-    ir_ssa_build(ir);
     ir_type_pass(ir);
-    ir_opt_motion(ir);
+    ir_opt(ir);
 }
 
 #ifdef CONFIG_USE_BACKEND_EVAL

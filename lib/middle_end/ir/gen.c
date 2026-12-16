@@ -1036,10 +1036,63 @@ really_inline static void link_stmt(struct ir_node *stmt)
         vector_push_back(stmt->cfg.succs, stmt->next);
 }
 
+/* Number statements by their position in the list.
+
+   The CFG links a statement with its fall through predecessor by
+   index, and the dominator tree indexes statements by position, so
+   both need dense indices in list order. Optimizations move, insert
+   and remove statements, so this is reestablished on each build.
+   Jump targets are resolved by index first (on the first build only
+   indices are known) and then follow the statements they point to. */
+static void renumber(struct ir_fn_decl *decl)
+{
+    struct ir_node *it      = NULL;
+    uint64_t        idx     = 0;
+    hashmap_t       old_map = {0};
+
+    hashmap_init(&old_map, 128);
+
+    for (it = decl->body; it; it = it->next)
+        hashmap_put(&old_map, it->instr_idx, (uint64_t) it);
+
+    for (it = decl->body; it; it = it->next) {
+        if (it->type == IR_JUMP) {
+            struct ir_jump *jump = it->ir;
+            if (!jump->target)
+                jump->target = link_target(&old_map, jump->idx);
+        }
+
+        if (it->type == IR_COND) {
+            struct ir_cond *cond = it->ir;
+            if (!cond->target)
+                cond->target = link_target(&old_map, cond->goto_label);
+        }
+    }
+
+    for (it = decl->body; it; it = it->next)
+        it->instr_idx = idx++;
+
+    for (it = decl->body; it; it = it->next) {
+        if (it->type == IR_JUMP) {
+            struct ir_jump *jump = it->ir;
+            jump->idx = jump->target->instr_idx;
+        }
+
+        if (it->type == IR_COND) {
+            struct ir_cond *cond = it->ir;
+            cond->goto_label = cond->target->instr_idx;
+        }
+    }
+
+    hashmap_destroy(&old_map);
+}
+
 static void link(struct ir_fn_decl *decl)
 {
     struct ir_node *it       = decl->body;
     hashmap_t       stmt_map = {0};
+
+    renumber(decl);
 
     link_stmt_map(&stmt_map, it);
 

@@ -95,14 +95,10 @@ void __opt_combined_test(const char *path, const char *filename, FILE *out_strea
     if (opt_needs_ssa)
         ir_ssa_build(&ir);
 
-    /* Note: Optimizations order should not affect correctness of the
-             program, but it define heavily the quality of the result
-             IR. */
-    ir_opt_motion(&ir);
-    ir_opt_reorder(&ir);
-    ir_opt_arith(&ir);
-    ir_opt_fold(&ir);
-    // ir_opt_data_flow(&ir);
+    /* Optimizations order does not affect correctness of the program,
+       but it defines the quality of the result. The pipeline repeats
+       optimizations until they stop improving the IR. */
+    ir_opt(&ir);
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;
@@ -186,7 +182,7 @@ int main()
 
 #if 1
     opt_fn = ir_opt_data_flow;
-    if (run("data_flow") < 0)
+    if (run_ssa("data_flow") < 0)
         return -1;
 #endif
 

@@ -135,8 +135,22 @@ int compare_with_comment(
            test inputs. */
         const char *regen = getenv("FCC_TEST_REGEN");
         if (regen) {
-            char out[1024] = {0};
-            snprintf(out, sizeof (out) - 1, "%s/%s", regen, filename);
+            /* <dir>/<test suite>/<test input name>, test inputs of
+               different suites may share names. */
+            char        out[1024]  = {0};
+            char        suite[256] = {0};
+            const char *end        = strrchr(path, '/');
+            const char *begin      = end;
+
+            while (begin && begin > path && begin[-1] != '/')
+                --begin;
+
+            if (begin && end > begin)
+                snprintf(suite, sizeof (suite) - 1, "%.*s", (int) (end - begin), begin);
+
+            snprintf(out, sizeof (out) - 1, "%s/%s", regen, suite);
+            mkdir(out, 0755);
+            snprintf(out, sizeof (out) - 1, "%s/%s/%s", regen, suite, filename);
             FILE *f = fopen(out, "w");
             if (f) {
                 fputs(generated, f);

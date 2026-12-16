@@ -11,24 +11,24 @@
 //  t9   int   [ 17,  18] weight 2    #reg0
 //fun main():
 //       0:   int #reg3
-//       4:   int #reg1
-//       5:   int #reg0
-//       8:   int #reg0
-//      10:   int #reg2
-//      12:   int #reg1
-//      14:   int #reg0
-//      15:   int #reg3
-//      16:   int #reg0
-//       2:   int t1
-//       1:   #reg3 = 0
-//       3:   #reg4 = 1
+//       1:   int t1
+//       2:   int #reg1
+//       3:   int #reg0
+//       4:   int #reg0
+//       5:   int #reg2
+//       6:   int #reg1
+//       7:   int #reg0
+//       8:   int #reg3
+//       9:   int #reg0
+//      10:   #reg3 = 0
+//      11:   #reg4 = 1
 //            spill #reg4 -> t1
 //            reload #reg4 <- t1
-//       6:   #reg0 = #reg3 + #reg4
-//       7:   #reg1 = #reg0
-//       9:   #reg0 = #reg3
-//      11:   #reg2 = 9
-//      13:   #reg1 = 8
+//      12:   #reg0 = #reg3 + #reg4
+//      13:   #reg1 = #reg0
+//      14:   #reg0 = #reg3
+//      15:   #reg2 = 9
+//      16:   #reg1 = 8
 //            reload #reg4 <- t1
 //      17:   #reg0 = #reg3 + #reg4
 //      18:   #reg3 = #reg2 + #reg0

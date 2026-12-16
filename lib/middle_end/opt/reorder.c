@@ -5,136 +5,90 @@
  */
 
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_ops.h"
+#include "middle_end/ir/ssa.h"
 #include "middle_end/opt/opt.h"
 #include "util/vector.h"
-#include <stddef.h>
 
-/* This function follows alloca instructions chain and sets jump
-   targets to instructions, that placed after alloca's. */
-really_inline static void reindex(ir_vector_t *stmts)
+/* Move every declaration to the beginning of the function, keeping
+   their relative order:
+
+       int t0                     int t0
+       t0 = 1                     int t1
+       L1: int t1        -->      int t2
+       t1 = t0                    t0 = 1
+       int t2                     L1: t1 = t0
+       ...                        ...
+
+   A declaration only reserves storage, so it may be placed anywhere
+   in front of the uses of the symbol. Jumps which landed on a moved
+   declaration land on the next statement which stays in place.
+
+   Statements are moved by pointers, not by indices, so the pass
+   works on any IR, including IR after other optimizations, where
+   indices do not reflect positions in the list any more. */
+static bool ir_opt_reorder_fn_decl(struct ir_fn_decl *decl)
 {
-    vector_foreach(*stmts, i) {
-        struct ir_node *curr = vector_at(*stmts, i);
+    ir_vector_t     allocas = {0};
+    struct ir_node *it      = decl->body;
+    struct ir_node *last    = NULL;
 
-        /* We move allocas to most outer block, hence
-            out of any loop. */
-        if (curr->type == IR_ALLOCA)
-            curr->meta.block_depth = 0;
-
-        if (curr->type == IR_COND) {
-            struct ir_cond *cond = curr->ir;
-            uint64_t jump_idx = cond->goto_label;
-
-            while (vector_at(*stmts, cond->goto_label)->type == IR_ALLOCA) {
-                ++cond->goto_label;
-                ++jump_idx;
-                cond->target = vector_at(*stmts, jump_idx);
-            }
-        }
-
-        if (curr->type == IR_JUMP) {
-            struct ir_jump *jump = curr->ir;
-            uint64_t jump_idx = jump->idx;
-
-            while (vector_at(*stmts, jump->idx)->type == IR_ALLOCA) {
-                ++jump->idx;
-                ++jump_idx;
-                jump->target = vector_at(*stmts, jump_idx);
-            }
-        }
-    }
-}
-
-/* +-------+ -- next --> +-------+ -- next --> +-------+ -- next --> +-------+
-   |   1   |             |   2   |             |  ir   |             |   3   |
-   +-------+ <-- prev -- +-------+ <-- prev -- +-------+ <-- prev -- +-------+
-  
-   +-------+ -- next --> +-------+ -- next --> +-------+ -- next --> +-------+
-   |   1   |             |  ir   |             |   2   |             |   3   |
-   +-------+ <-- prev -- +-------+ <-- prev -- +-------+ <-- prev -- +-------+ */
-really_inline static void swap(struct ir_node *ir)
-{
-    if (!ir->prev)
-        return;
-
-    if (!ir->prev->prev) {
-        ir->prev->next = ir;
-        ir->prev = NULL;
-        return;
-    }
-
-    if (ir->type == IR_RET)
-        return;
-
-    if (ir->type != IR_ALLOCA)
-        return;
-
-    struct ir_node *_1 = ir->prev->prev;
-    struct ir_node *_2 = ir->prev;
-    struct ir_node *_3 = ir->next;
-
-    _1->next = ir;
-    ir->prev = _1;
-    ir->next = _2;
-    _2->prev = ir;
-    _2->next = _3;
-    _3->prev = _2;
-}
-
-/* This generally needed to force reordering algorithm to begin.
-   If we start from first alloca statements, wi will fall
-   into the senseless infinite recursion. */
-really_inline static bool initial_move(struct ir_node **ir)
-{
-    (*ir) = (*ir)->next;
-    if ((*ir))
-        (*ir) = (*ir)->next;
-
-    return (*ir);
-}
-
-/* This function traversing the list and group all
-   alloca instructions together. This purpose of this
-   optimization is easily determine, how many stack
-   storage we must allocate for given function. */
-static void ir_opt_reorder_fn_decl(struct ir_fn_decl *decl)
-{
-    struct ir_node *it = decl->body;
-
-    ir_vector_t stmts = {0};
-
-    while (it) {
-        vector_push_back(stmts, it);
+    /* Declarations which already form the prefix of the function
+       stay where they are. */
+    while (it && (it->type == IR_ALLOCA || it->type == IR_ALLOCA_ARRAY)) {
+        last = it;
         it = it->next;
     }
-    reindex(&stmts);
-
-    it = decl->body;
-
-    if (!initial_move(&it))
-        return;
-
-    struct ir_node *_ = it;
-    swap(it);
 
     while (it) {
-        it = _;
-        it = it->next;
-        while (it && it->type != IR_ALLOCA)
-            it = it->next;
+        struct ir_node *next = it->next;
 
-        while (it && it->prev != IR_ALLOCA)
-            swap(it);
+        if (it->type == IR_ALLOCA || it->type == IR_ALLOCA_ARRAY) {
+            ir_stmt_remove(decl, it);
+            vector_push_back(allocas, it);
+        }
+
+        it = next;
     }
 
-    vector_free(stmts);
+    vector_foreach(allocas, i) {
+        struct ir_node *alloca = vector_at(allocas, i);
+        struct ir_node *after  = last ? last->next : decl->body;
+
+        alloca->prev = last;
+        alloca->next = after;
+
+        if (last)
+            last->next = alloca;
+        else
+            decl->body = alloca;
+
+        if (after)
+            after->prev = alloca;
+
+        /* Not inside of any loop or branch any more. */
+        alloca->meta.block_depth = 0;
+
+        last = alloca;
+    }
+
+    bool moved = allocas.count > 0;
+
+    vector_free(allocas);
+
+    return moved;
 }
 
 void ir_opt_reorder(struct ir_unit *ir)
 {
-    struct ir_node *it = ir->fn_decls;
+    struct ir_node *it    = ir->fn_decls;
+    bool            moved = 0;
+
     while (it) {
-        ir_opt_reorder_fn_decl(it->ir);
+        moved |= ir_opt_reorder_fn_decl(it->ir);
         it = it->next;
     }
+
+    if (moved)
+        ir_ssa_restore(ir);
 }

@@ -28,6 +28,12 @@ static void assigns_collect(struct ir_fn_decl *decl, hashmap_t *out)
             assert(store->idx->type == IR_SYM);
             struct ir_sym *sym = store->idx->ir;
 
+            /* `*p = x` writes the pointee, `p` itself is only read. */
+            if (sym->deref) {
+                it = it->next;
+                continue;
+            }
+
             bool ok = 0;
             uint64_t addr = hashmap_get(out, sym->idx, &ok);
 
@@ -346,6 +352,12 @@ static void ssa_rename_store(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *
     if (store->idx->type == IR_SYM) {
         struct ir_sym *sym = store->idx->ir;
 
+        /* `*p = x` reads `p`, it does not define it. */
+        if (sym->deref) {
+            ssa_rename_sym(store->idx, sym_idx, stack);
+            return;
+        }
+
         if (sym->idx == sym_idx) {
             sym->ssa_idx = ssa_idx++;
             ssa_stack_push(stack, sym->ssa_idx);
@@ -466,6 +478,132 @@ void ir_ssa_build(struct ir_unit *unit)
 
         assigns_destroy(&assigns);
     }
+}
+
+/**********************************************
+ **                 Rebuild                  **
+ **********************************************/
+static void ssa_reset_expr(struct ir_node *ir)
+{
+    if (!ir)
+        return;
+
+    switch (ir->type) {
+    case IR_SYM: {
+        struct ir_sym *sym = ir->ir;
+        sym->ssa_idx = IR_NO_SSA_IDX;
+        break;
+    }
+    case IR_BIN: {
+        struct ir_bin *bin = ir->ir;
+        ssa_reset_expr(bin->lhs);
+        ssa_reset_expr(bin->rhs);
+        break;
+    }
+    case IR_STORE: {
+        struct ir_store *store = ir->ir;
+        ssa_reset_expr(store->idx);
+        ssa_reset_expr(store->body);
+        break;
+    }
+    case IR_COND: {
+        struct ir_cond *cond = ir->ir;
+        ssa_reset_expr(cond->cond);
+        break;
+    }
+    case IR_RET: {
+        struct ir_ret *ret = ir->ir;
+        ssa_reset_expr(ret->body);
+        break;
+    }
+    case IR_FN_CALL: {
+        struct ir_fn_call *call = ir->ir;
+        for (struct ir_node *arg = call->args; arg; arg = arg->next)
+            ssa_reset_expr(arg);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* Drop phi nodes, versions and every analysis derived from the
+   control flow, so that SSA can be computed from scratch. */
+static void ssa_destroy(struct ir_fn_decl *decl)
+{
+    struct ir_node *it = decl->body;
+
+    while (it) {
+        struct ir_node *next = it->next;
+
+        if (it->type == IR_PHI) {
+            /* Phi nodes are never jump targets, see the generated
+               jumps, which land on the first real statement. */
+            ir_remove(it, &decl->body);
+        } else {
+            ssa_reset_expr(it);
+
+            it->idom = NULL;
+            vector_clear(it->idom_back);
+            vector_clear(it->df);
+            vector_clear(it->cfg.preds);
+            vector_clear(it->cfg.succs);
+        }
+
+        it = next;
+    }
+}
+
+static bool ssa_computed(struct ir_fn_decl *decl)
+{
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_PHI)
+            return 1;
+
+        if (it->type == IR_STORE) {
+            struct ir_store *store = it->ir;
+            struct ir_sym   *sym   = store->idx->ir;
+
+            if (!sym->deref && sym->ssa_idx != IR_NO_SSA_IDX)
+                return 1;
+        }
+    }
+
+    return 0;
+}
+
+void ir_ssa_destroy(struct ir_unit *unit)
+{
+    for (struct ir_node *it = unit->fn_decls; it; it = it->next)
+        ssa_destroy(it->ir);
+
+    ir_cfg_build(unit);
+}
+
+void ir_ssa_restore(struct ir_unit *unit)
+{
+    bool ssa = 0;
+
+    for (struct ir_node *it = unit->fn_decls; it; it = it->next)
+        ssa |= ssa_computed(it->ir);
+
+    if (ssa)
+        ir_ssa_rebuild(unit);
+    else
+        ir_ssa_destroy(unit);
+}
+
+void ir_ssa_rebuild(struct ir_unit *unit)
+{
+    struct ir_node *it = unit->fn_decls;
+
+    while (it) {
+        ssa_destroy(it->ir);
+        it = it->next;
+    }
+
+    ir_cfg_build(unit);
+    ir_ssa_build(unit);
 }
 
 /*

@@ -6,232 +6,222 @@
 
 #include "middle_end/opt/opt.h"
 #include "middle_end/ir/ir.h"
-#include "util/unreachable.h"
-#include <assert.h>
+#include "middle_end/ir/type.h"
+#include "front_end/lex/data_type.h"
+#include "front_end/lex/tok_type.h"
+#include "util/hashmap.h"
 
-static struct ir_node *opt_arith_node(struct ir_node *ir);
+/* Key:   symbol index of an `int` variable.
+   Value: unused. */
+static hashmap_t ints;
 
-wur static struct ir_node *no_result()
+static void ints_add(struct ir_node *ir)
 {
-    static struct ir_node ir = {0};
-    ir.instr_idx = -1;
-    ir.ir = NULL;
-    ir.idom = NULL;
-    return &ir;
-}
-
-wur static bool is_no_result(struct ir_node *ir)
-{
-    if (!ir) return 1;
-    return ir == no_result();
-}
-
-static inline bool is_power_of_two(int32_t x)
-{
-    if (x <= 0) return 0;
-    return (x & (x - 1)) == 0;
-}
-
-static inline int32_t nth_bit(int32_t x)
-{
-    assert(is_power_of_two(x));
-
-    int32_t idx = 0;
-
-    while (x > 0) {
-        if (x & 1) return idx;
-        x >>= 1;
-        ++idx;
-    }
-
-    weak_unreachable("Expected power of 2 as input, got %d.", x);
-}
-
-#define __match(__op, l, r) \
-    (bin->op == __op && lhs->type == l && rhs->type == r)
-
-static struct ir_node *opt_arith_bin(struct ir_bin *bin)
-{
-    struct ir_node *lhs = bin->lhs;
-    struct ir_node *rhs = bin->rhs;
-
-    /* x - x = 0 */
-    if (__match(TOK_MINUS, IR_SYM, IR_SYM)) {
-        struct ir_sym *l_sym = lhs->ir;
-        struct ir_sym *r_sym = rhs->ir;
-
-        if (l_sym->idx == r_sym->idx) {
-            return ir_imm_int_init(0);
-        }
-    }
-
-    /* x + 0 = x */
-    if (__match(TOK_PLUS, IR_SYM, IR_IMM)) {
-        struct ir_sym *l_sym = lhs->ir;
-        struct ir_imm *r_imm = rhs->ir;
-
-        if (r_imm->imm.__int == 0)
-            return ir_sym_init(l_sym->idx);
-    }
-
-    /* x - 0 = x */
-    if (__match(TOK_MINUS, IR_SYM, IR_IMM)) {
-        struct ir_sym *l_sym = lhs->ir;
-        struct ir_imm *r_imm = rhs->ir;
-
-        if (r_imm->imm.__int == 0)
-            return ir_sym_init(l_sym->idx);
-    }
-
-    /* x * 0 = 0 */
-    if (__match(TOK_STAR, IR_SYM, IR_IMM)) {
-        struct ir_imm *r_imm = rhs->ir;
-
-        if (r_imm->imm.__int == 0)
-            return ir_imm_int_init(0);
-    }
-
-    /* x & 0 = 0 */
-    if (__match(TOK_BIT_AND, IR_SYM, IR_IMM)) {
-        struct ir_imm *r_imm = rhs->ir;
-
-        if (r_imm->imm.__int == 0)
-            return ir_imm_int_init(0);
-    }
-
-    /* x | 0 = x */
-    if (__match(TOK_BIT_OR, IR_SYM, IR_IMM)) {
-        struct ir_sym *l_sym = lhs->ir;
-        struct ir_imm *r_imm = rhs->ir;
-
-        if (r_imm->imm.__int == 0)
-            return ir_sym_init(l_sym->idx);
-    }
-
-    /* x * (power of 2) = x << (n'th bit) */
-    if (__match(TOK_STAR, IR_SYM, IR_IMM)) {
-        struct ir_sym *l_sym = lhs->ir;
-        struct ir_imm *r_imm = rhs->ir;
-
-        if (is_power_of_two(r_imm->imm.__int))
-            return ir_bin_init(
-                TOK_SHL,
-                ir_sym_init(l_sym->idx),
-                ir_imm_int_init(nth_bit(r_imm->imm.__int))
-            );
-    }
-
-    return no_result();
-}
-
-static void opt_arith_store(struct ir_store *store)
-{
-    if (store->body->type != IR_BIN) return;
-
-    struct ir_node *node = opt_arith_node(store->body);
-
-    if (is_no_result(node)) return;
-
-    ir_node_cleanup(store->body);
-    store->body = node;
-}
-
-static void opt_arith_ret(struct ir_ret *ret)
-{
-    if (!ret->body)
+    if (ir->type != IR_ALLOCA)
         return;
 
-    struct ir_node *body = opt_arith_node(ret->body);
+    struct ir_alloca *alloca = ir->ir;
 
-    if (!is_no_result(body)) {
-        ir_node_cleanup(ret->body);
-        ret->body = body;
+    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0)
+        hashmap_put(&ints, alloca->idx, 1);
+}
+
+static void ints_collect(struct ir_fn_decl *decl)
+{
+    hashmap_reset(&ints, 256);
+
+    for (struct ir_node *it = decl->args; it; it = it->next)
+        ints_add(it);
+
+    for (struct ir_node *it = decl->body; it; it = it->next)
+        ints_add(it);
+}
+
+/* Identities below hold for integers only (e.g. x * 0 is not 0 for
+   a NaN, and float has no shifts), so other operands are left as is. */
+static bool int_sym(struct ir_node *ir)
+{
+    if (ir->type != IR_SYM)
+        return 0;
+
+    struct ir_sym *sym = ir->ir;
+
+    return !sym->deref && !sym->addr_of && hashmap_has(&ints, sym->idx);
+}
+
+static bool int_imm(struct ir_node *ir, int32_t value)
+{
+    if (ir->type != IR_IMM)
+        return 0;
+
+    struct ir_imm *imm = ir->ir;
+
+    return imm->type == IMM_INT && imm->imm.__int == value;
+}
+
+static bool int_imm_pow2(struct ir_node *ir, int32_t *shift)
+{
+    if (ir->type != IR_IMM)
+        return 0;
+
+    struct ir_imm *imm = ir->ir;
+    int32_t        x   = imm->imm.__int;
+
+    /* 1 is handled by x * 1 = x. */
+    if (imm->type != IMM_INT || x <= 1 || (x & (x - 1)) != 0)
+        return 0;
+
+    *shift = __builtin_ctz((uint32_t) x);
+    return 1;
+}
+
+static bool same_value(struct ir_node *l, struct ir_node *r)
+{
+    struct ir_sym *ls = l->ir;
+    struct ir_sym *rs = r->ir;
+
+    return ls->idx == rs->idx && ls->ssa_idx == rs->ssa_idx;
+}
+
+static struct ir_node *new_int(int32_t value)
+{
+    struct ir_node *node = ir_imm_int_init(value);
+    struct ir_imm  *imm  = node->ir;
+
+    /* The type pass may already be done. */
+    imm->type_info.dt    = D_T_INT;
+    imm->type_info.bytes = ir_type_size(D_T_INT);
+
+    return node;
+}
+
+/* Replace the binary operator in `*slot` with `with`, which is either
+   a fresh node or one of the operands of the operator. An operand is
+   taken over as it is, keeping its SSA version and attributes. */
+static void replace(struct ir_node **slot, struct ir_node *with)
+{
+    struct ir_bin  *bin  = (*slot)->ir;
+    struct ir_node *node = *slot;
+
+    if (bin->lhs == with) bin->lhs = new_int(0);
+    if (bin->rhs == with) bin->rhs = new_int(0);
+
+    with->instr_idx = node->instr_idx;
+
+    ir_node_cleanup(node);
+    *slot = with;
+}
+
+static void arith_bin(struct ir_node **slot)
+{
+    struct ir_bin  *bin   = (*slot)->ir;
+    struct ir_node *l     = bin->lhs;
+    struct ir_node *r     = bin->rhs;
+    bool            l_sym = int_sym(l);
+    bool            r_sym = int_sym(r);
+    int32_t         shift = 0;
+
+    switch (bin->op) {
+    case TOK_MINUS:
+        /* x - x = 0 */
+        if (l_sym && r_sym && same_value(l, r))
+            return replace(slot, new_int(0));
+        /* x - 0 = x */
+        if (l_sym && int_imm(r, 0))
+            return replace(slot, l);
+        break;
+
+    case TOK_PLUS:
+    case TOK_BIT_OR:
+    case TOK_XOR:
+        /* x + 0 = 0 + x = x, the same for | and ^ */
+        if (l_sym && int_imm(r, 0))
+            return replace(slot, l);
+        if (r_sym && int_imm(l, 0))
+            return replace(slot, r);
+        /* x ^ x = 0 */
+        if (bin->op == TOK_XOR && l_sym && r_sym && same_value(l, r))
+            return replace(slot, new_int(0));
+        break;
+
+    case TOK_STAR:
+        /* x * 0 = 0 * x = 0 */
+        if ((l_sym && int_imm(r, 0)) || (r_sym && int_imm(l, 0)))
+            return replace(slot, new_int(0));
+        /* x * 1 = 1 * x = x */
+        if (l_sym && int_imm(r, 1))
+            return replace(slot, l);
+        if (r_sym && int_imm(l, 1))
+            return replace(slot, r);
+        /* x * 2^n = 2^n * x = x << n */
+        if (l_sym && int_imm_pow2(r, &shift)) {
+            bin->op = TOK_SHL;
+            ((struct ir_imm *) r->ir)->imm.__int = shift;
+            return;
+        }
+        if (r_sym && int_imm_pow2(l, &shift)) {
+            bin->op  = TOK_SHL;
+            bin->lhs = r;
+            bin->rhs = l;
+            ((struct ir_imm *) l->ir)->imm.__int = shift;
+            return;
+        }
+        break;
+
+    case TOK_SLASH:
+        /* x / 1 = x */
+        if (l_sym && int_imm(r, 1))
+            return replace(slot, l);
+        break;
+
+    case TOK_BIT_AND:
+        /* x & 0 = 0 & x = 0 */
+        if ((l_sym && int_imm(r, 0)) || (r_sym && int_imm(l, 0)))
+            return replace(slot, new_int(0));
+        /* x & x = x */
+        if (l_sym && r_sym && same_value(l, r))
+            return replace(slot, l);
+        break;
+
+    case TOK_SHL:
+    case TOK_SHR:
+        /* x << 0 = x >> 0 = x */
+        if (l_sym && int_imm(r, 0))
+            return replace(slot, l);
+        break;
+
+    default:
+        break;
     }
 }
 
-static struct ir_node *opt_arith_node(struct ir_node *ir)
+static void arith_expr(struct ir_node **slot)
+{
+    if (*slot && (*slot)->type == IR_BIN)
+        arith_bin(slot);
+}
+
+static void arith_stmt(struct ir_node *ir)
 {
     switch (ir->type) {
-    case IR_JUMP:
-    case IR_MEMBER:
-    case IR_TYPE_DECL:
-    case IR_FN_DECL:
-    case IR_FN_CALL:
-    case IR_ALLOCA:
-    case IR_ALLOCA_ARRAY:
-    case IR_IMM:
-    case IR_SYM:
-    case IR_PHI:
-        break;
     case IR_STORE:
-        opt_arith_store(ir->ir);
+        arith_expr(&((struct ir_store *) ir->ir)->body);
         break;
-    case IR_BIN:
-        return opt_arith_bin(ir->ir);
     case IR_RET:
-        opt_arith_ret(ir->ir);
-        break;
-    case IR_COND:
+        arith_expr(&((struct ir_ret *) ir->ir)->body);
         break;
     default:
-        weak_unreachable("Unknown IR type (numeric: %d).", ir->type);
+        /* Conditions require binary operator as operand. */
+        break;
     }
-
-    return no_result();
 }
-
-/* Transform arithmetic operations.
-  
-       1. Negation laws:
-          - A - (-B) = A + B
-          -(-A) = A
-  
-       2. Double negation laws:
-          - ~(~A) = A
-  
-       3. Bitwise complement laws:
-          - ~A + 1 = -A
-          - ~(-A) - 1 = A
-  
-       4. Zero laws:
-          - A + 0 = A
-          - A - 0 = A
-          - A * 0 = 0
-          - A & 0 = 0
-          - A | 0 = A
-  
-       5. Identity laws:
-          - A + (-A) = 0
-          - A - A = 0
-          - A * 1 = A
-          - A & 1 = A
-          - A | 1 = 1
-  
-       6. De Morgan's laws:
-          - ~(A & B) = ~A | ~B
-          - ~(A | B) = ~A & ~B
-  
-       7. Distributive laws:
-          - A * (B + C) = (A * B) + (A * C)
-          - A + (B * C) = (A + B) * (A + C)
-  
-       8. Associative laws:
-          - (A + B) + C = A + (B + C)
-          - (A * B) * C = A * (B * C)
-  
-       9. Commutative laws:
-          - A + B = B + A
-          - A * B = B * A
-          - A & B = B & A
-          - A | B = B | A */
 
 static void ir_opt_arith_fn_decl(struct ir_fn_decl *decl)
 {
-    struct ir_node *it = decl->body;
-    while (it) {
-        opt_arith_node(it);
-        it = it->next;
-    }
+    ints_collect(decl);
+
+    for (struct ir_node *it = decl->body; it; it = it->next)
+        arith_stmt(it);
 }
 
 void ir_opt_arith(struct ir_unit *ir)
@@ -241,4 +231,6 @@ void ir_opt_arith(struct ir_unit *ir)
         ir_opt_arith_fn_decl(it->ir);
         it = it->next;
     }
+
+    hashmap_destroy(&ints);
 }

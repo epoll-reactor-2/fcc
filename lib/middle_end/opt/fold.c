@@ -5,6 +5,8 @@
  */
 
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_ops.h"
+#include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
 #include "front_end/lex/data_type.h"
@@ -21,6 +23,8 @@ static hashmap_t consts;
 static hashmap_t tracked;
 /* Is SSA form computed for the function being folded? */
 static bool      ssa;
+/* Was control flow changed by folding a condition? */
+static bool      cfg_changed;
 
 /**********************************************
  **             Constants mapping            **
@@ -311,7 +315,49 @@ static void fold_ret(struct ir_ret *ret)
         fold_expr(&ret->body);
 }
 
-static void fold_stmt(struct ir_node *ir)
+static bool value_of(struct ir_node *ir, int32_t *value)
+{
+    if (imm_int(ir, value))
+        return 1;
+
+    return ir->type == IR_SYM && const_get(ir->ir, value);
+}
+
+/* A condition with known outcome is either always taken, and becomes
+   a jump, or never taken, and disappears. The code which became
+   unreachable is removed by data flow optimization.
+
+   Returns the statement which is now in place of `ir`, or NULL. */
+static struct ir_node *fold_cond(struct ir_fn_decl *decl, struct ir_node *ir)
+{
+    struct ir_cond *cond = ir->ir;
+    struct ir_bin  *bin  = cond->cond->ir;
+    int32_t         l    = 0;
+    int32_t         r    = 0;
+    int32_t         v    = 0;
+
+    /* Conditions require a binary operator, so operands are not
+       replaced one by one, only the outcome is used. */
+    if (!value_of(bin->lhs, &l) ||
+        !value_of(bin->rhs, &r) ||
+        !compute_int(bin->op, l, r, &v))
+        return ir;
+
+    if (v) {
+        struct ir_node *jump = ir_jump_init(cond->goto_label);
+
+        ((struct ir_jump *) jump->ir)->target = cond->target;
+        ir_stmt_replace(decl, ir, jump);
+        cfg_changed = 1;
+        return jump;
+    }
+
+    ir_stmt_remove(decl, ir);
+    cfg_changed = 1;
+    return NULL;
+}
+
+static struct ir_node *fold_stmt(struct ir_fn_decl *decl, struct ir_node *ir)
 {
     switch (ir->type) {
     case IR_STORE:
@@ -320,12 +366,16 @@ static void fold_stmt(struct ir_node *ir)
     case IR_RET:
         fold_ret(ir->ir);
         break;
+    case IR_COND:
+        return fold_cond(decl, ir);
     default:
-        /* Conditions, calls and the rest are left as is. Phi nodes
-           are definitions whose value is not known, which is the
-           same as having no fact about the version they define. */
+        /* Calls and the rest are left as is. Phi nodes are
+           definitions whose value is not known, which is the same
+           as having no fact about the version they define. */
         break;
     }
+
+    return ir;
 }
 
 /**********************************************
@@ -388,6 +438,8 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
     collect_jump_targets(decl, &jump_targets);
 
     while (it) {
+        struct ir_node *next = it->next;
+
         /* Without SSA, facts are valid only inside a single basic
            block, hence they are dropped _before_ the first statement
            of a new one. With SSA, a fact about a version is valid
@@ -395,10 +447,14 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
         if (!ssa && is_block_leader(it, prev, decl->body, &jump_targets))
             hashmap_reset(&consts, 256);
 
-        fold_stmt(it);
+        it = fold_stmt(decl, it);
 
-        prev = it;
-        it = it->next;
+        /* A removed condition falls through to the next statement,
+           which therefore continues the same block. */
+        if (it)
+            prev = it;
+
+        it = next;
     }
 
     hashmap_destroy(&jump_targets);
@@ -407,6 +463,9 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
 void ir_opt_fold(struct ir_unit *ir)
 {
     struct ir_node *it = ir->fn_decls;
+
+    cfg_changed = 0;
+
     while (it) {
         ir_opt_fold_fn_decl(it->ir);
         it = it->next;
@@ -414,4 +473,7 @@ void ir_opt_fold(struct ir_unit *ir)
 
     hashmap_destroy(&consts);
     hashmap_destroy(&tracked);
+
+    if (cfg_changed)
+        ir_ssa_restore(ir);
 }

@@ -33,14 +33,12 @@ bool     hashmap_remove (hashmap_t *map, uint64_t key);
 bool     hashmap_has    (hashmap_t *map, uint64_t key);
 
 #define hashmap_foreach(map, k, v) \
-    for (uint64_t _i = 0, (k), (v); (k) = (map)->buckets[_i].key, \
-                                    (v) = (map)->buckets[_i].val, \
-                                     _i < (map)->capacity; ++_i)  \
-                                /*
-                                            ^^^^^^^^
-                                     Must be comparison with count of
-                                     occupied entries, not with capacity.
-                                 */                          \
+    /* Bounds are checked before the bucket is read. */             \
+    for (uint64_t _i = 0, (k), (v);                                 \
+         _i < (map)->capacity &&                                    \
+         ((k) = (map)->buckets[_i].key,                             \
+          (v) = (map)->buckets[_i].val, 1);                         \
+         ++_i)                                                      \
         if ((map)->buckets[_i].is_occupied && !(map)->buckets[_i].is_deleted)
 
 #endif // WEAK_COMPILER_UTIL_HASHMAP_H
