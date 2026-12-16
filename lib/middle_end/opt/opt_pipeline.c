@@ -93,8 +93,9 @@ void ir_opt(struct ir_unit *ir)
         ir_opt_unroll(ir);
 
         curr = fingerprint(ir);
-        if (round > 0 && curr == prev)
+        if (round > 0 && curr == prev) {
             break;
+        }
         prev = curr;
     }
 

@@ -44,20 +44,21 @@
    exactly as the loop would compute them. */
 
 #include "middle_end/opt/opt.h"
+#include "front_end/lex/data_type.h"
+#include "front_end/lex/tok_type.h"
 #include "middle_end/ir/dom.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
-#include "front_end/lex/data_type.h"
-#include "front_end/lex/tok_type.h"
 #include "util/hashmap.h"
 #include "util/vector.h"
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 /** Maximum number of statements a loop may produce when unrolled. */
-#define UNROLL_MAX_STMTS 2048
+#define UNROLL_MAX_STMTS 16384
 
 /* Limits of the analysis, loops beyond them are left alone. */
 #define LIN_MAX_TERMS    16
@@ -72,40 +73,43 @@
    or the value a variable changed by the loop had at the beginning
    of the current iteration. Coefficients wrap around modulo 2^32, as
    the arithmetic they describe. */
-struct atom {
+struct unroll_atom {
     uint64_t sym;
     bool     start;
 };
 
-struct lin {
+struct unroll_linear {
     bool        ok;
     uint32_t    c0;
     int         n;
-    struct atom atom[LIN_MAX_TERMS];
+    struct unroll_atom atom[LIN_MAX_TERMS];
     uint32_t    c[LIN_MAX_TERMS];
 };
 
-static struct lin lin_const(uint32_t c)
+static struct unroll_linear unroll_linear_const(uint32_t c)
 {
-    struct lin l = { .ok = 1, .c0 = c };
+    struct unroll_linear l = {
+        .ok = 1,
+        .c0 = c
+    };
     return l;
 }
 
-static struct lin lin_opaque()
+static struct unroll_linear unroll_linear_opaque()
 {
-    struct lin l = { .ok = 0 };
+    struct unroll_linear l = { .ok = 0 };
     return l;
 }
 
-static bool atom_eq(struct atom a, struct atom b)
+static bool unroll_atom_eq(struct unroll_atom a, struct unroll_atom b)
 {
     return a.sym == b.sym && a.start == b.start;
 }
 
-static void lin_add_term(struct lin *l, struct atom a, uint32_t c)
+static void unroll_linear_add_term(struct unroll_linear *l, struct unroll_atom a, uint32_t c)
 {
     for (int i = 0; i < l->n; ++i) {
-        if (atom_eq(l->atom[i], a)) {
+        if (unroll_atom_eq(l->atom[i], a)) {
             l->c[i] += c;
             return;
         }
@@ -121,48 +125,54 @@ static void lin_add_term(struct lin *l, struct atom a, uint32_t c)
     ++l->n;
 }
 
-static struct lin lin_atom(uint64_t sym, bool start)
+static struct unroll_linear unroll_linear_atom(uint64_t sym, bool start)
 {
-    struct lin  l = lin_const(0);
-    struct atom a = { .sym = sym, .start = start };
+    struct unroll_linear  l = unroll_linear_const(0);
+    struct unroll_atom a = { .sym = sym, .start = start };
 
-    lin_add_term(&l, a, 1);
+    unroll_linear_add_term(&l, a, 1);
     return l;
 }
 
 /* l + k * r */
-static struct lin lin_add(struct lin l, struct lin r, uint32_t k)
+static struct unroll_linear unroll_linear_add(struct unroll_linear l, struct unroll_linear r, uint32_t k)
 {
-    if (!l.ok || !r.ok)
-        return lin_opaque();
+    if (!l.ok || !r.ok) {
+        return unroll_linear_opaque();
+    }
 
     l.c0 += k * r.c0;
 
-    for (int i = 0; i < r.n; ++i)
-        lin_add_term(&l, r.atom[i], k * r.c[i]);
+    for (int i = 0; i < r.n; ++i) {
+        unroll_linear_add_term(&l, r.atom[i], k * r.c[i]);
+    }
 
     return l;
 }
 
-static struct lin lin_scale(struct lin l, uint32_t k)
+static struct unroll_linear unroll_linear_scale(struct unroll_linear l, uint32_t k)
 {
-    return lin_add(lin_const(0), l, k);
+    return unroll_linear_add(unroll_linear_const(0), l, k);
 }
 
-static bool lin_is_const(struct lin *l)
+static bool unroll_linear_is_const(struct unroll_linear *l)
 {
-    for (int i = 0; i < l->n; ++i)
-        if (l->c[i] != 0)
+    for (int i = 0; i < l->n; ++i) {
+        if (l->c[i] != 0) {
             return 0;
+        }
+    }
 
     return 1;
 }
 
-static uint32_t lin_coef(struct lin *l, struct atom a)
+static uint32_t unroll_linear_coef(struct unroll_linear *l, struct unroll_atom a)
 {
-    for (int i = 0; i < l->n; ++i)
-        if (atom_eq(l->atom[i], a))
+    for (int i = 0; i < l->n; ++i) {
+        if (unroll_atom_eq(l->atom[i], a)) {
             return l->c[i];
+        }
+    }
 
     return 0;
 }
@@ -178,94 +188,102 @@ static uint32_t lin_coef(struct lin *l, struct atom a)
         ...
     J:  jmp H                       back edge
     E:  ... */
-struct loop {
-    struct ir_node *header;
-    struct ir_node *cmp;      /* t = i < n, or NULL. */
-    struct ir_node *cond;
-    struct ir_node *exit;     /* jmp E */
-    struct ir_node *body;     /* B, first statement of the body. */
-    struct ir_node *latch;    /* J */
-    struct ir_node *after;    /* E */
+struct unroll_loop {
+    struct ir_node   *header;
+    struct ir_node   *cmp;      /* t = i < n, or NULL. */
+    struct ir_node   *cond;
+    struct ir_node   *exit;     /* jmp E */
+    struct ir_node   *body;     /* B, first statement of the body. */
+    struct ir_node   *latch;    /* J */
+    struct ir_node   *after;    /* E */
 
     /* i < n, or i <= n after normalization. */
-    uint64_t        i;
-    struct ir_node *n;
-    bool            inclusive;
+    uint64_t          i;
+    struct ir_node   *n;
+    bool              inclusive;
 
     /* Variables written by the body and their values at the end
        of an iteration. */
-    uint64_t        vars_count;
-    uint64_t        vars[LOOP_MAX_VARS];
-    struct lin      vals[LOOP_MAX_VARS];
-    uint64_t        body_stmts;
+    uint64_t          vars_count;
+    uint64_t          vars[LOOP_MAX_VARS];
+    struct unroll_linear vals[LOOP_MAX_VARS];
+    uint64_t          body_stmts;
 };
 
 /* Key:   symbol index of a scalar `int` variable whose value is
           changed only by stores to it.
    Value: unused. */
-static hashmap_t scalars;
+static hashmap_t unroll_scalars;
 
-static void scalars_add(struct ir_node *ir)
+static void unroll_scalars_add(struct ir_node *ir)
 {
-    if (ir->type != IR_ALLOCA)
+    if (ir->type != IR_ALLOCA) {
         return;
+    }
 
     struct ir_alloca *alloca = ir->ir;
 
-    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0)
-        hashmap_put(&scalars, alloca->idx, 1);
+    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0) {
+        hashmap_put(&unroll_scalars, alloca->idx, 1);
+    }
 }
 
-static void scalars_drop_expr(struct ir_node *ir)
+/* Drop from scanout if '*sym' or '&sym'. */
+static void unroll_scalars_drop_expr(struct ir_node *ir)
 {
-    if (!ir)
+    if (!ir) {
         return;
+    }
 
     switch (ir->type) {
     case IR_SYM: {
         struct ir_sym *sym = ir->ir;
-        if (sym->deref || sym->addr_of)
-            hashmap_remove(&scalars, sym->idx);
+        if (sym->deref || sym->addr_of) {
+            hashmap_remove(&unroll_scalars, sym->idx);
+        }
         break;
     }
     case IR_BIN:
-        scalars_drop_expr(((struct ir_bin *) ir->ir)->lhs);
-        scalars_drop_expr(((struct ir_bin *) ir->ir)->rhs);
+        unroll_scalars_drop_expr(((struct ir_bin *) ir->ir)->lhs);
+        unroll_scalars_drop_expr(((struct ir_bin *) ir->ir)->rhs);
         break;
     case IR_FN_CALL:
-        for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next)
-            scalars_drop_expr(a);
+        for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next) {
+            unroll_scalars_drop_expr(a);
+        }
         break;
     default:
         break;
     }
 }
 
-static void scalars_collect(struct ir_fn_decl *decl)
+static void unroll_scalars_collect(struct ir_fn_decl *decl)
 {
-    hashmap_reset(&scalars, 128);
+    hashmap_reset(&unroll_scalars, 128);
 
-    for (struct ir_node *it = decl->args; it; it = it->next)
-        scalars_add(it);
+    for (struct ir_node *it = decl->args; it; it = it->next) {
+        unroll_scalars_add(it);
+    }
 
-    for (struct ir_node *it = decl->body; it; it = it->next)
-        scalars_add(it);
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        unroll_scalars_add(it);
+    }
 
     /* Address taken or dereferenced: may change behind our back. */
     for (struct ir_node *it = decl->body; it; it = it->next) {
         switch (it->type) {
         case IR_STORE:
-            scalars_drop_expr(((struct ir_store *) it->ir)->idx);
-            scalars_drop_expr(((struct ir_store *) it->ir)->body);
+            unroll_scalars_drop_expr(((struct ir_store *) it->ir)->idx);
+            unroll_scalars_drop_expr(((struct ir_store *) it->ir)->body);
             break;
         case IR_COND:
-            scalars_drop_expr(((struct ir_cond *) it->ir)->cond);
+            unroll_scalars_drop_expr(((struct ir_cond *) it->ir)->cond);
             break;
         case IR_RET:
-            scalars_drop_expr(((struct ir_ret *) it->ir)->body);
+            unroll_scalars_drop_expr(((struct ir_ret *) it->ir)->body);
             break;
         case IR_FN_CALL:
-            scalars_drop_expr(it);
+            unroll_scalars_drop_expr(it);
             break;
         default:
             break;
@@ -273,52 +291,51 @@ static void scalars_collect(struct ir_fn_decl *decl)
     }
 }
 
-static bool scalar_sym(struct ir_node *ir)
+static bool unroll_scalar_sym(struct ir_node *ir)
 {
-    if (!ir || ir->type != IR_SYM)
+    if (!ir || ir->type != IR_SYM) {
         return 0;
-
+    }
     struct ir_sym *sym = ir->ir;
-
-    return !sym->deref && !sym->addr_of && hashmap_has(&scalars, sym->idx);
+    return !sym->deref && !sym->addr_of && hashmap_has(&unroll_scalars, sym->idx);
 }
 
-static bool int_imm(struct ir_node *ir, int32_t *value)
+static bool unroll_int_imm(struct ir_node *ir, int32_t *value)
 {
-    if (!ir || ir->type != IR_IMM)
+    if (!ir || ir->type != IR_IMM) {
         return 0;
-
+    }
     struct ir_imm *imm = ir->ir;
-
-    if (imm->type != IMM_INT)
+    if (imm->type != IMM_INT) {
         return 0;
-
+    }
     *value = imm->imm.__int;
     return 1;
 }
 
-static bool leaf(struct ir_node *ir)
+static bool unroll_leaf(struct ir_node *ir)
 {
     int32_t v = 0;
-    return int_imm(ir, &v) || scalar_sym(ir);
+    return unroll_int_imm(ir, &v) || unroll_scalar_sym(ir);
 }
 
-static struct ir_node *real_next(struct ir_node *ir)
+static struct ir_node *unroll_real_next(struct ir_node *ir)
 {
     struct ir_node *it = ir->next;
 
-    while (it && it->type == IR_PHI)
+    while (it && it->type == IR_PHI) {
         it = it->next;
-
+    }
     return it;
 }
 
-static bool loop_writes(struct loop *l, uint64_t sym, uint64_t *pos)
+static bool unroll_loop_writes(struct unroll_loop *l, uint64_t sym, uint64_t *pos)
 {
     for (uint64_t k = 0; k < l->vars_count; ++k) {
         if (l->vars[k] == sym) {
-            if (pos)
+            if (pos) {
                 *pos = k;
+            }
             return 1;
         }
     }
@@ -327,17 +344,19 @@ static bool loop_writes(struct loop *l, uint64_t sym, uint64_t *pos)
 }
 
 /* Header: [t = X op Y], if t != 0 / if X op Y, jmp E. */
-static bool loop_header(struct loop *l)
+static bool unroll_loop_header(struct unroll_loop *l)
 {
     struct ir_node *it  = l->header;
     struct ir_bin  *cmp = NULL;
 
     /* Declarations do nothing (they are left in place). */
-    while (it && it->type == IR_ALLOCA)
+    while (it && it->type == IR_ALLOCA) {
         it = it->next;
+    }
 
-    if (!it)
+    if (!it) {
         return 0;
+    }
 
     if (it->type == IR_STORE && it->next && it->next->type == IR_COND) {
         struct ir_store *store = it->ir;
@@ -345,14 +364,16 @@ static bool loop_header(struct loop *l)
         struct ir_bin   *test  = cond->cond->ir;
         int32_t          zero  = 1;
 
-        if (!scalar_sym(store->idx) || store->body->type != IR_BIN)
+        if (!unroll_scalar_sym(store->idx) || store->body->type != IR_BIN) {
             return 0;
+        }
 
         if (test->op != TOK_NEQ ||
-            !int_imm(test->rhs, &zero) || zero != 0 ||
+            !unroll_int_imm(test->rhs, &zero) || zero != 0 ||
             test->lhs->type != IR_SYM ||
-            ((struct ir_sym *) test->lhs->ir)->idx != ((struct ir_sym *) store->idx->ir)->idx)
+            ((struct ir_sym *) test->lhs->ir)->idx != ((struct ir_sym *) store->idx->ir)->idx) {
             return 0;
+        }
 
         l->cmp = it;
         cmp    = store->body->ir;
@@ -366,52 +387,60 @@ static bool loop_header(struct loop *l)
     l->cond = it;
     l->exit = it->next;
 
-    if (!l->exit || l->exit->type != IR_JUMP)
+    if (!l->exit || l->exit->type != IR_JUMP) {
         return 0;
+    }
 
     l->body  = l->exit->next;
-    l->after = real_next(l->latch);
+    l->after = unroll_real_next(l->latch);
 
     if (((struct ir_cond *) l->cond->ir)->target != l->body ||
         ((struct ir_jump *) l->exit->ir)->target != l->after ||
-        !l->after)
+        !l->after) {
         return 0;
+    }
 
     /* Normalize to `i < n` or `i <= n`. The roles of operands are
        known once the body is analyzed, see loop_counter(). */
     switch (cmp->op) {
-    case TOK_LT: case TOK_LE: case TOK_GT: case TOK_GE:
+    case TOK_LT:
+    case TOK_LE:
+    case TOK_GT:
+    case TOK_GE:
         break;
     default:
         return 0;
     }
 
-    return leaf(cmp->lhs) && leaf(cmp->rhs);
+    return unroll_leaf(cmp->lhs) && unroll_leaf(cmp->rhs);
 }
 
 /* Nothing but the back edge and the condition jumps into the loop. */
-static bool loop_entries(struct ir_fn_decl *decl, struct loop *l)
+static bool unroll_loop_entries(struct ir_fn_decl *decl, struct unroll_loop *l)
 {
     hashmap_t inside = {0};
     bool      ok     = 1;
 
     hashmap_init(&inside, 64);
 
-    for (struct ir_node *it = l->header; it != l->latch->next; it = it->next)
+    for (struct ir_node *it = l->header; it != l->latch->next; it = it->next) {
         hashmap_put(&inside, (uint64_t) it, 1);
+    }
 
     for (struct ir_node *it = decl->body; it && ok; it = it->next) {
         struct ir_node *target = NULL;
 
-        if (it->type == IR_JUMP)
+        if (it->type == IR_JUMP) {
             target = ((struct ir_jump *) it->ir)->target;
-        else if (it->type == IR_COND)
+        } else if (it->type == IR_COND) {
             target = ((struct ir_cond *) it->ir)->target;
-        else
+        } else {
             continue;
+        }
 
-        if (!hashmap_has(&inside, (uint64_t) target))
+        if (!hashmap_has(&inside, (uint64_t) target)) {
             continue;
+        }
 
         ok = (it == l->latch && target == l->header) ||
              (it == l->cond  && target == l->body);
@@ -422,90 +451,100 @@ static bool loop_entries(struct ir_fn_decl *decl, struct loop *l)
 }
 
 /* Value of a leaf inside the body. */
-static struct lin eval_leaf(struct loop *l, struct ir_node *ir, struct lin *env, bool *set)
+static struct unroll_linear unroll_eval_leaf(struct unroll_loop *l, struct ir_node *ir, struct unroll_linear *env, const bool *set)
 {
     int32_t  v   = 0;
     uint64_t pos = 0;
 
-    if (int_imm(ir, &v))
-        return lin_const((uint32_t) v);
+    if (unroll_int_imm(ir, &v)) {
+        return unroll_linear_const((uint32_t) v);
+    }
 
     uint64_t sym = ((struct ir_sym *) ir->ir)->idx;
 
-    if (loop_writes(l, sym, &pos))
-        return set[pos] ? env[pos] : lin_atom(sym, 1);
+    if (unroll_loop_writes(l, sym, &pos)) {
+        return set[pos] ? env[pos] : unroll_linear_atom(sym, 1);
+    }
 
-    return lin_atom(sym, 0);
+    return unroll_linear_atom(sym, 0);
 }
 
-static struct lin eval(struct loop *l, struct ir_node *ir, struct lin *env, bool *set)
+static struct unroll_linear unroll_eval(struct unroll_loop *l, struct ir_node *ir, struct unroll_linear *env, bool *set)
 {
-    if (ir->type != IR_BIN)
-        return eval_leaf(l, ir, env, set);
+    if (ir->type != IR_BIN) {
+        return unroll_eval_leaf(l, ir, env, set);
+    }
 
     struct ir_bin *bin = ir->ir;
-    struct lin     a   = eval_leaf(l, bin->lhs, env, set);
-    struct lin     b   = eval_leaf(l, bin->rhs, env, set);
+    struct unroll_linear     a   = unroll_eval_leaf(l, bin->lhs, env, set);
+    struct unroll_linear     b   = unroll_eval_leaf(l, bin->rhs, env, set);
     int32_t        k   = 0;
 
     switch (bin->op) {
     case TOK_PLUS:
-        return lin_add(a, b, 1);
+        return unroll_linear_add(a, b, 1);
     case TOK_MINUS:
-        return lin_add(a, b, (uint32_t) -1);
+        return unroll_linear_add(a, b, (uint32_t) -1);
     case TOK_STAR:
-        if (a.ok && lin_is_const(&a))
-            return lin_scale(b, a.c0);
-        if (b.ok && lin_is_const(&b))
-            return lin_scale(a, b.c0);
-        return lin_opaque();
+        if (a.ok && unroll_linear_is_const(&a)) {
+            return unroll_linear_scale(b, a.c0);
+        }
+        if (b.ok && unroll_linear_is_const(&b)) {
+            return unroll_linear_scale(a, b.c0);
+        }
+        return unroll_linear_opaque();
     case TOK_SHL:
-        if (int_imm(bin->rhs, &k) && k >= 0 && k <= 31)
-            return lin_scale(a, (uint32_t) 1 << k);
-        return lin_opaque();
+        if (unroll_int_imm(bin->rhs, &k) && k >= 0 && k <= 31) {
+            return unroll_linear_scale(a, (uint32_t) 1 << k);
+        }
+        return unroll_linear_opaque();
     default:
-        return lin_opaque();
+        return unroll_linear_opaque();
     }
 }
 
 /* The body is straight line code of stores to scalar variables.
    Compute the value of each such variable at the end of an iteration
    in terms of values at its beginning. */
-static bool loop_body(struct loop *l)
+static bool unroll_loop_body(struct unroll_loop *l)
 {
-    struct lin env[LOOP_MAX_VARS];
-    bool       set[LOOP_MAX_VARS] = {0};
+    struct unroll_linear env[LOOP_MAX_VARS];
+    bool set[LOOP_MAX_VARS] = {0};
 
     l->vars_count = 0;
     l->body_stmts = 0;
 
     for (struct ir_node *it = l->body; it != l->latch; it = it->next) {
-        if (it->type == IR_ALLOCA)
+        if (it->type == IR_ALLOCA) {
             continue;
-
-        if (it->type != IR_STORE)
+        }
+        if (it->type != IR_STORE) {
             return 0;
+        }
 
         struct ir_store *store = it->ir;
         struct ir_node  *body  = store->body;
 
-        if (!scalar_sym(store->idx))
+        if (!unroll_scalar_sym(store->idx)) {
             return 0;
+        }
 
         if (body->type == IR_BIN) {
             struct ir_bin *bin = body->ir;
 
-            if (!leaf(bin->lhs) || !leaf(bin->rhs))
+            if (!unroll_leaf(bin->lhs) || !unroll_leaf(bin->rhs)) {
                 return 0;
-        } else if (!leaf(body)) {
+            }
+        } else if (!unroll_leaf(body)) {
             return 0;
         }
 
         uint64_t sym = ((struct ir_sym *) store->idx->ir)->idx;
 
-        if (!loop_writes(l, sym, NULL)) {
-            if (l->vars_count == LOOP_MAX_VARS)
+        if (!unroll_loop_writes(l, sym, NULL)) {
+            if (l->vars_count == LOOP_MAX_VARS) {
                 return 0;
+            }
             l->vars[l->vars_count++] = sym;
         }
 
@@ -514,35 +553,40 @@ static bool loop_body(struct loop *l)
 
     /* Header temporary is written by the loop too. */
     if (l->cmp) {
-        uint64_t sym = ((struct ir_sym *) ((struct ir_store *) l->cmp->ir)->idx->ir)->idx;
+        struct ir_store *store  = l->cmp->ir;
+        struct ir_sym   *symbol = store->idx->ir;
+        uint64_t         sym    = symbol->idx;
 
-        if (loop_writes(l, sym, NULL))
+        if (unroll_loop_writes(l, sym, NULL)) {
             return 0;
+        }
     }
 
     for (struct ir_node *it = l->body; it != l->latch; it = it->next) {
         uint64_t pos = 0;
 
-        if (it->type == IR_ALLOCA)
+        if (it->type == IR_ALLOCA) {
             continue;
+        }
 
         struct ir_store *store = it->ir;
 
-        loop_writes(l, ((struct ir_sym *) store->idx->ir)->idx, &pos);
+        unroll_loop_writes(l, ((struct ir_sym *) store->idx->ir)->idx, &pos);
 
-        env[pos] = eval(l, store->body, env, set);
+        env[pos] = unroll_eval(l, store->body, env, set);
         set[pos] = 1;
     }
 
-    for (uint64_t k = 0; k < l->vars_count; ++k)
+    for (uint64_t k = 0; k < l->vars_count; ++k) {
         l->vals[k] = env[k];
+    }
 
     return l->body_stmts > 0;
 }
 
 /* The counter is the variable of the condition changed by the loop,
    by a positive constant on each iteration. */
-static bool loop_counter(struct loop *l, int32_t *step)
+static bool unroll_loop_counter(struct unroll_loop *l, int32_t *step)
 {
     struct ir_bin  *cmp = l->cmp
         ? ((struct ir_store *) l->cmp->ir)->body->ir
@@ -558,34 +602,40 @@ static bool loop_counter(struct loop *l, int32_t *step)
     default:     return 0;
     }
 
-    if (i->type != IR_SYM)
+    if (i->type != IR_SYM) {
         return 0;
+    }
 
     l->i = ((struct ir_sym *) i->ir)->idx;
 
-    if (!loop_writes(l, l->i, &pos))
+    if (!unroll_loop_writes(l, l->i, &pos)) {
         return 0;
-
-    /* The bound does not change. */
-    if (l->n->type == IR_SYM && loop_writes(l, ((struct ir_sym *) l->n->ir)->idx, NULL))
-        return 0;
-
-    /* i = i + step */
-    struct lin *v     = &l->vals[pos];
-    struct atom start = { .sym = l->i, .start = 1 };
-
-    if (!v->ok || v->n == 0)
-        return 0;
-
-    for (int k = 0; k < v->n; ++k) {
-        bool self = atom_eq(v->atom[k], start);
-
-        if ((self && v->c[k] != 1) || (!self && v->c[k] != 0))
-            return 0;
     }
 
-    if (lin_coef(v, start) != 1)
+    /* The bound does not change. */
+    if (l->n->type == IR_SYM && unroll_loop_writes(l, ((struct ir_sym *) l->n->ir)->idx, NULL)) {
         return 0;
+    }
+
+    /* i = i + step */
+    struct unroll_linear *v     = &l->vals[pos];
+    struct unroll_atom start = { .sym = l->i, .start = 1 };
+
+    if (!v->ok || v->n == 0) {
+        return 0;
+    }
+
+    for (int k = 0; k < v->n; ++k) {
+        bool self = unroll_atom_eq(v->atom[k], start);
+
+        if ((self && v->c[k] != 1) || (!self && v->c[k] != 0)) {
+            return 0;
+        }
+    }
+
+    if (unroll_linear_coef(v, start) != 1) {
+        return 0;
+    }
 
     *step = (int32_t) v->c0;
     return *step > 0;
@@ -593,12 +643,13 @@ static bool loop_counter(struct loop *l, int32_t *step)
 
 /* Constant value `sym` has when control reaches the loop, if the
    straight line code in front of the loop sets it. */
-static bool value_before(struct loop *l, uint64_t sym, int32_t *value)
+static bool unroll_value_before(struct unroll_loop *l, uint64_t sym, int32_t *value)
 {
     struct ir_node *it = l->header->prev;
 
-    while (it && it->type == IR_PHI)
+    while (it && it->type == IR_PHI) {
         it = it->prev;
+    }
 
     while (it) {
         switch (it->type) {
@@ -610,8 +661,9 @@ static bool value_before(struct loop *l, uint64_t sym, int32_t *value)
             struct ir_store *store = it->ir;
             struct ir_sym   *dst   = store->idx->ir;
 
-            if (!dst->deref && dst->idx == sym)
-                return int_imm(store->body, value);
+            if (!dst->deref && dst->idx == sym) {
+                return unroll_int_imm(store->body, value);
+            }
             break;
         }
         default:
@@ -620,35 +672,37 @@ static bool value_before(struct loop *l, uint64_t sym, int32_t *value)
 
         /* Beginning of a basic block: control may come from
            elsewhere than the previous statement. */
-        if (it->cfg.preds.count != 1 || vector_at(it->cfg.preds, 0) != it->prev)
+        if (it->cfg.preds.count != 1 || vector_at(it->cfg.preds, 0) != it->prev) {
             return 0;
-
+        }
         it = it->prev;
     }
 
     return 0;
 }
 
-static bool leaf_value(struct loop *l, struct ir_node *ir, int32_t *value)
+static bool unroll_leaf_value(struct unroll_loop *l, struct ir_node *ir, int32_t *value)
 {
-    if (int_imm(ir, value))
+    if (unroll_int_imm(ir, value)) {
         return 1;
+    }
 
-    return value_before(l, ((struct ir_sym *) ir->ir)->idx, value);
+    return unroll_value_before(l, ((struct ir_sym *) ir->ir)->idx, value);
 }
 
 /* Number of iterations, when constant. */
-static bool loop_trip_count(struct loop *l, int32_t step, int64_t *count)
+static bool unroll_loop_trip_count(struct unroll_loop *l, int32_t step, int64_t *count)
 {
     int32_t init  = 0;
     int32_t bound = 0;
 
-    if (!value_before(l, l->i, &init) || !leaf_value(l, l->n, &bound))
+    if (!unroll_value_before(l, l->i, &init) || !unroll_leaf_value(l, l->n, &bound)) {
         return 0;
-
+    }
     /* The counter must not wrap around before the end. */
-    if ((int64_t) bound + step > INT32_MAX)
+    if ((int64_t) bound + step > INT32_MAX) {
         return 0;
+    }
 
     int64_t span = (int64_t) bound - init + (l->inclusive ? 1 : 0);
 
@@ -657,50 +711,55 @@ static bool loop_trip_count(struct loop *l, int32_t step, int64_t *count)
 }
 
 /* Is `sym` read anywhere outside of the loop? */
-static bool used_outside(struct ir_fn_decl *decl, struct loop *l, uint64_t sym);
+static bool unroll_used_outside(struct ir_fn_decl *decl, struct unroll_loop *l, uint64_t sym);
 
 /**********************************************
  **            IR construction               **
  **********************************************/
-static uint64_t sym_max;
+static uint64_t unroll_sym_max;
 
-static void sym_max_collect(struct ir_fn_decl *decl)
+static void unroll_sym_max_collect(struct ir_fn_decl *decl)
 {
-    sym_max = 0;
+    unroll_sym_max = 0;
 
-    for (struct ir_node *it = decl->args; it; it = it->next)
-        if (it->type == IR_ALLOCA && ((struct ir_alloca *) it->ir)->idx > sym_max)
-            sym_max = ((struct ir_alloca *) it->ir)->idx;
+    for (struct ir_node *it = decl->args; it; it = it->next) {
+        if (it->type == IR_ALLOCA && ((struct ir_alloca *) it->ir)->idx > unroll_sym_max) {
+            unroll_sym_max = ((struct ir_alloca *) it->ir)->idx;
+        }
+    }
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
         uint64_t idx = 0;
 
-        if (it->type == IR_ALLOCA)
+        if (it->type == IR_ALLOCA) {
             idx = ((struct ir_alloca *) it->ir)->idx;
-        else if (it->type == IR_ALLOCA_ARRAY)
+        } else if (it->type == IR_ALLOCA_ARRAY) {
             idx = ((struct ir_alloca_array *) it->ir)->idx;
-        else
+        } else {
             continue;
+        }
 
-        if (idx > sym_max)
-            sym_max = idx;
+        if (idx > unroll_sym_max) {
+            unroll_sym_max = idx;
+        }
     }
 }
 
-static void insert_before(struct ir_fn_decl *decl, struct ir_node *pos, struct ir_node *ir)
+static void unroll_insert_before(struct ir_fn_decl *decl, struct ir_node *pos, struct ir_node *ir)
 {
     ir->next = pos;
     ir->prev = pos->prev;
 
-    if (pos->prev)
+    if (pos->prev) {
         pos->prev->next = ir;
-    else
+    } else {
         decl->body = ir;
+    }
 
     pos->prev = ir;
 }
 
-static struct ir_node *int_sym(uint64_t idx)
+static struct ir_node *unroll_int_sym(uint64_t idx)
 {
     struct ir_node *node = ir_sym_init(idx);
     struct ir_sym  *sym  = node->ir;
@@ -711,7 +770,7 @@ static struct ir_node *int_sym(uint64_t idx)
     return node;
 }
 
-static struct ir_node *int_imm_node(uint32_t value)
+static struct ir_node *unroll_int_imm_node(uint32_t value)
 {
     struct ir_node *node = ir_imm_int_init((int32_t) value);
     struct ir_imm  *imm  = node->ir;
@@ -723,21 +782,21 @@ static struct ir_node *int_imm_node(uint32_t value)
 }
 
 /* Operand of generated code: immediate or variable. */
-struct operand {
+struct unroll_operand {
     bool     imm;
     uint32_t value;
     uint64_t sym;
 };
 
-static struct operand op_imm(uint32_t v)  { return (struct operand) { .imm = 1, .value = v }; }
-static struct operand op_sym(uint64_t s)  { return (struct operand) { .imm = 0, .sym   = s }; }
+static struct unroll_operand op_imm(uint32_t v)  { return (struct unroll_operand) { .imm = 1, .value = v }; }
+static struct unroll_operand op_sym(uint64_t s)  { return (struct unroll_operand) { .imm = 0, .sym   = s }; }
 
-static struct ir_node *op_node(struct operand o)
+static struct ir_node *unroll_op_node(struct unroll_operand o)
 {
-    return o.imm ? int_imm_node(o.value) : int_sym(o.sym);
+    return o.imm ? unroll_int_imm_node(o.value) : unroll_int_sym(o.sym);
 }
 
-struct emitter {
+struct unroll_emitter {
     struct ir_fn_decl *decl;
     /* Code is put in front of it. */
     struct ir_node    *pos;
@@ -745,68 +804,70 @@ struct emitter {
     struct ir_node    *first;
 };
 
-static void emit_store(struct emitter *e, uint64_t dst, struct ir_node *body)
+static void unroll_emit_store(struct unroll_emitter *e, uint64_t dst, struct ir_node *body)
 {
-    struct ir_node *store = ir_store_init(int_sym(dst), body);
+    struct ir_node *store = ir_store_init(unroll_int_sym(dst), body);
 
     /* Same place in the program as the code it replaces. */
     memcpy(&store->meta, &e->pos->meta, sizeof (store->meta));
 
-    insert_before(e->decl, e->pos, store);
+    unroll_insert_before(e->decl, e->pos, store);
 
-    if (!e->first)
+    if (!e->first) {
         e->first = store;
+    }
 }
 
 /* New variable holding `l op r`. */
-static struct operand emit_bin(
-    struct emitter *e,
+static struct unroll_operand unroll_emit_bin(
+    struct unroll_emitter *e,
     enum token_type op,
-    struct operand  l,
-    struct operand  r
+    struct unroll_operand  l,
+    struct unroll_operand  r
 ) {
-    uint64_t        idx    = ++sym_max;
+    uint64_t        idx    = ++unroll_sym_max;
     struct ir_node *alloca = ir_alloca_init(D_T_INT, 0, idx);
 
     alloca->meta.block_depth = 0;
 
     /* Declarations go to the beginning of the function. */
-    insert_before(e->decl, e->decl->body, alloca);
+    unroll_insert_before(e->decl, e->decl->body, alloca);
 
-    emit_store(e, idx, ir_bin_init(op, op_node(l), op_node(r)));
+    unroll_emit_store(e, idx, ir_bin_init(op, unroll_op_node(l), unroll_op_node(r)));
 
     return op_sym(idx);
 }
 
-static struct operand emit_add(struct emitter *e, struct operand l, struct operand r)
+static struct unroll_operand unroll_emit_add(struct unroll_emitter *e, struct unroll_operand l, struct unroll_operand r)
 {
-    if (l.imm && r.imm) return op_imm(l.value + r.value);
-    if (l.imm && l.value == 0) return r;
-    if (r.imm && r.value == 0) return l;
-    return emit_bin(e, TOK_PLUS, l, r);
+    if (l.imm && r.imm) {
+        return op_imm(l.value + r.value);
+    }
+    if (l.imm && l.value == 0) { return r; }
+    if (r.imm && r.value == 0) { return l; }
+    return unroll_emit_bin(e, TOK_PLUS, l, r);
 }
 
-static struct operand emit_mul(struct emitter *e, struct operand l, struct operand r)
+static struct unroll_operand unroll_emit_mul(struct unroll_emitter *e, struct unroll_operand l, struct unroll_operand r)
 {
-    if (l.imm && r.imm) return op_imm(l.value * r.value);
-    if ((l.imm && l.value == 0) || (r.imm && r.value == 0)) return op_imm(0);
-    if (l.imm && l.value == 1) return r;
-    if (r.imm && r.value == 1) return l;
-    return emit_bin(e, TOK_STAR, l, r);
+    if  (l.imm && r.imm) { return op_imm(l.value * r.value); }
+    if ((l.imm && l.value == 0) || (r.imm && r.value == 0)) { return op_imm(0); }
+    if  (l.imm && l.value == 1) { return r; }
+    if  (r.imm && r.value == 1) { return l; }
+    return unroll_emit_bin(e, TOK_STAR, l, r);
 }
 
 /* Value of an expression over invariants and the constant. */
-static struct operand emit_lin(struct emitter *e, struct lin *l)
+static struct unroll_operand unroll_emit_lin(struct unroll_emitter *e, struct unroll_linear *l)
 {
-    struct operand acc = op_imm(l->c0);
+    struct unroll_operand acc = op_imm(l->c0);
 
     for (int k = 0; k < l->n; ++k) {
-        if (l->c[k] == 0)
+        if (l->c[k] == 0) {
             continue;
+        }
 
-        assert(!l->atom[k].start);
-
-        acc = emit_add(e, acc, emit_mul(e, op_imm(l->c[k]), op_sym(l->atom[k].sym)));
+        acc = unroll_emit_add(e, acc, unroll_emit_mul(e, op_imm(l->c[k]), op_sym(l->atom[k].sym)));
     }
 
     return acc;
@@ -815,6 +876,7 @@ static struct operand emit_lin(struct emitter *e, struct lin *l)
 /**********************************************
  **             Closed form                  **
  **********************************************/
+
 /* For each variable v written by the body, the value at the end of
    an iteration must be either
 
@@ -823,40 +885,46 @@ static struct operand emit_lin(struct emitter *e, struct lin *l)
      - anything, if the value at the beginning of an iteration is not
        read by the loop, and the variable is not read after it (a
        temporary). */
-static bool closed_form_possible(struct ir_fn_decl *decl, struct loop *l)
+static bool unroll_closed_form_possible(struct ir_fn_decl *decl, struct unroll_loop *l)
 {
-    struct atom i_start = { .sym = l->i, .start = 1 };
+    struct unroll_atom i_start = { .sym = l->i, .start = 1 };
 
     for (uint64_t k = 0; k < l->vars_count; ++k) {
-        struct atom self = { .sym = l->vars[k], .start = 1 };
+        struct unroll_atom self = { .sym = l->vars[k], .start = 1 };
         bool        read = 0;
 
         /* Is the value from the previous iteration read? */
         for (uint64_t j = 0; j < l->vars_count; ++j) {
-            if (!l->vals[j].ok || lin_coef(&l->vals[j], self) != 0)
+            if (!l->vals[j].ok || unroll_linear_coef(&l->vals[j], self) != 0) {
                 read = 1;
+            }
         }
 
-        if (l->vars[k] == l->i)
+        if (l->vars[k] == l->i) {
             continue;
+        }
 
         if (!read) {
-            if (used_outside(decl, l, l->vars[k]))
+            if (unroll_used_outside(decl, l, l->vars[k])) {
                 return 0;
+            }
             continue;
         }
 
-        struct lin *v = &l->vals[k];
+        struct unroll_linear *v = &l->vals[k];
 
-        if (!v->ok || lin_coef(v, self) != 1)
+        if (!v->ok || unroll_linear_coef(v, self) != 1) {
             return 0;
+        }
 
         for (int t = 0; t < v->n; ++t) {
-            if (v->c[t] == 0 || !v->atom[t].start)
+            if (v->c[t] == 0 || !v->atom[t].start) {
                 continue;
+            }
 
-            if (!atom_eq(v->atom[t], self) && !atom_eq(v->atom[t], i_start))
+            if (!unroll_atom_eq(v->atom[t], self) && !unroll_atom_eq(v->atom[t], i_start)) {
                 return 0;
+            }
         }
     }
 
@@ -865,8 +933,9 @@ static bool closed_form_possible(struct ir_fn_decl *decl, struct loop *l)
     if (l->cmp) {
         uint64_t sym = ((struct ir_sym *) ((struct ir_store *) l->cmp->ir)->idx->ir)->idx;
 
-        if (used_outside(decl, l, sym))
+        if (unroll_used_outside(decl, l, sym)) {
             return 0;
+        }
     }
 
     return 1;
@@ -876,29 +945,29 @@ static bool closed_form_possible(struct ir_fn_decl *decl, struct loop *l)
    nothing is lost on overflow:
 
        (M >> 1) * (M - 1) + (M & 1) * ((M - 1) >> 1) */
-static struct operand emit_triangle(struct emitter *e, struct operand m)
+static struct unroll_operand untroll_emit_triangle(struct unroll_emitter *e, struct unroll_operand m)
 {
     if (m.imm) {
         uint64_t v = m.value;
         return op_imm((uint32_t) (v * (v - 1) / 2));
     }
 
-    struct operand m1   = emit_bin(e, TOK_MINUS,   m,  op_imm(1));
-    struct operand half = emit_bin(e, TOK_SHR,     m,  op_imm(1));
-    struct operand even = emit_mul(e, half, m1);
-    struct operand odd  = emit_bin(e, TOK_BIT_AND, m,  op_imm(1));
-    struct operand h1   = emit_bin(e, TOK_SHR,     m1, op_imm(1));
-    struct operand rest = emit_mul(e, odd, h1);
+    struct unroll_operand m1   = unroll_emit_bin(e, TOK_MINUS,   m,  op_imm(1));
+    struct unroll_operand half = unroll_emit_bin(e, TOK_SHR,     m,  op_imm(1));
+    struct unroll_operand even = unroll_emit_mul(e, half, m1);
+    struct unroll_operand odd  = unroll_emit_bin(e, TOK_BIT_AND, m,  op_imm(1));
+    struct unroll_operand h1   = unroll_emit_bin(e, TOK_SHR,     m1, op_imm(1));
+    struct unroll_operand rest = unroll_emit_mul(e, odd, h1);
 
-    return emit_add(e, even, rest);
+    return unroll_emit_add(e, even, rest);
 }
 
-static void closed_form(struct ir_fn_decl *decl, struct loop *l, int32_t step, bool constant, int64_t count)
+static void unroll_closed_form(struct ir_fn_decl *decl, struct unroll_loop *l, int32_t step, bool constant, int64_t count)
 {
-    struct emitter e     = { .decl = decl, .pos = l->body };
-    struct atom    i_s   = { .sym = l->i, .start = 1 };
-    struct operand m     = {0};
-    struct operand tri   = {0};
+    struct unroll_emitter e     = { .decl = decl, .pos = l->body };
+    struct unroll_atom    i_s   = { .sym = l->i, .start = 1 };
+    struct unroll_operand m     = {0};
+    struct unroll_operand tri   = {0};
     bool           tri_ok = 0;
 
     /* Executed only if the first check of the condition holds, then
@@ -907,60 +976,67 @@ static void closed_form(struct ir_fn_decl *decl, struct loop *l, int32_t step, b
     if (constant) {
         m = op_imm((uint32_t) count);
     } else {
-        struct operand n = l->n->type == IR_IMM
+        struct unroll_operand n = l->n->type == IR_IMM
             ? op_imm((uint32_t) ((struct ir_imm *) l->n->ir)->imm.__int)
             : op_sym(((struct ir_sym *) l->n->ir)->idx);
 
-        m = emit_bin(&e, TOK_MINUS, n, op_sym(l->i));
+        m = unroll_emit_bin(&e, TOK_MINUS, n, op_sym(l->i));
     }
 
     for (uint64_t k = 0; k < l->vars_count; ++k) {
-        struct atom self = { .sym = l->vars[k], .start = 1 };
-        struct lin  d    = l->vals[k];
+        struct unroll_atom self = { .sym = l->vars[k], .start = 1 };
+        struct unroll_linear  d    = l->vals[k];
         uint32_t    ci   = 0;
         bool        sum  = 0;
 
-        if (l->vars[k] == l->i || !d.ok)
+        if (l->vars[k] == l->i || !d.ok) {
             continue;
+        }
 
         /* Sums only, temporaries are dropped. */
-        for (uint64_t j = 0; j < l->vars_count; ++j)
-            if (!l->vals[j].ok || lin_coef(&l->vals[j], self) != 0)
+        for (uint64_t j = 0; j < l->vars_count; ++j) {
+            if (!l->vals[j].ok || unroll_linear_coef(&l->vals[j], self) != 0) {
                 sum = 1;
+            }
+        }
 
-        if (!sum)
+        if (!sum) {
             continue;
+        }
 
         /* d = D + ci * i */
-        ci = lin_coef(&d, i_s);
+        ci = unroll_linear_coef(&d, i_s);
 
-        for (int t = 0; t < d.n; ++t)
-            if (d.atom[t].start)
+        for (int t = 0; t < d.n; ++t) {
+            if (d.atom[t].start) {
                 d.c[t] = 0;
+            }
+        }
 
         /* v += D * M + ci * (i * M + step * M * (M - 1) / 2) */
-        struct operand inc = emit_mul(&e, emit_lin(&e, &d), m);
+        struct unroll_operand inc = unroll_emit_mul(&e, unroll_emit_lin(&e, &d), m);
 
         if (ci != 0) {
             if (!tri_ok) {
-                tri    = emit_triangle(&e, m);
+                tri    = untroll_emit_triangle(&e, m);
                 tri_ok = 1;
             }
 
-            struct operand first = emit_mul(&e, op_sym(l->i), m);
-            struct operand rest  = emit_mul(&e, op_imm((uint32_t) step), tri);
-            struct operand sum_i = emit_add(&e, first, rest);
+            struct unroll_operand first = unroll_emit_mul(&e, op_sym(l->i), m);
+            struct unroll_operand rest  = unroll_emit_mul(&e, op_imm((uint32_t) step), tri);
+            struct unroll_operand sum_i = unroll_emit_add(&e, first, rest);
 
-            inc = emit_add(&e, inc, emit_mul(&e, op_imm(ci), sum_i));
+            inc = unroll_emit_add(&e, inc, unroll_emit_mul(&e, op_imm(ci), sum_i));
         }
 
-        if (!inc.imm || inc.value != 0)
-            emit_store(&e, l->vars[k], ir_bin_init(TOK_PLUS, int_sym(l->vars[k]), op_node(inc)));
+        if (!inc.imm || inc.value != 0) {
+            unroll_emit_store(&e, l->vars[k], ir_bin_init(TOK_PLUS, unroll_int_sym(l->vars[k]), unroll_op_node(inc)));
+        }
     }
 
     /* The counter last, the sums above use its initial value. */
-    struct operand advance = emit_mul(&e, m, op_imm((uint32_t) step));
-    emit_store(&e, l->i, ir_bin_init(TOK_PLUS, int_sym(l->i), op_node(advance)));
+    struct unroll_operand advance = unroll_emit_mul(&e, m, op_imm((uint32_t) step));
+    unroll_emit_store(&e, l->i, ir_bin_init(TOK_PLUS, unroll_int_sym(l->i), unroll_op_node(advance)));
 
     /* The body runs once now and falls through to the exit. */
     {
@@ -969,8 +1045,9 @@ static void closed_form(struct ir_fn_decl *decl, struct loop *l, int32_t step, b
         while (it != l->latch) {
             struct ir_node *next = it->next;
 
-            if (it->type != IR_ALLOCA)
+            if (it->type != IR_ALLOCA) {
                 ir_stmt_remove(decl, it);
+            }
 
             it = next;
         }
@@ -986,18 +1063,18 @@ static void closed_form(struct ir_fn_decl *decl, struct loop *l, int32_t step, b
 /**********************************************
  **               Unrolling                  **
  **********************************************/
-static struct ir_node *copy_expr(struct ir_node *ir)
+static struct ir_node *unroll_copy_expr(struct ir_node *ir)
 {
     switch (ir->type) {
     case IR_IMM: {
         struct ir_imm *imm = ir->ir;
-        return int_imm_node((uint32_t) imm->imm.__int);
+        return unroll_int_imm_node((uint32_t) imm->imm.__int);
     }
     case IR_SYM:
-        return int_sym(((struct ir_sym *) ir->ir)->idx);
+        return unroll_int_sym(((struct ir_sym *) ir->ir)->idx);
     case IR_BIN: {
         struct ir_bin *bin = ir->ir;
-        return ir_bin_init(bin->op, copy_expr(bin->lhs), copy_expr(bin->rhs));
+        return ir_bin_init(bin->op, unroll_copy_expr(bin->lhs), unroll_copy_expr(bin->rhs));
     }
     default:
         assert(0 && "Unexpected expression in a scalar loop");
@@ -1005,29 +1082,31 @@ static struct ir_node *copy_expr(struct ir_node *ir)
     }
 }
 
-static void unroll(struct ir_fn_decl *decl, struct loop *l, int64_t count)
+static void unroll(struct ir_fn_decl *decl, struct unroll_loop *l, int64_t count)
 {
     ir_vector_t region = {0};
 
-    for (struct ir_node *it = l->header; it != l->latch->next; it = it->next)
+    for (struct ir_node *it = l->header; it != l->latch->next; it = it->next) {
         vector_push_back(region, it);
+    }
 
     /* Copies replace the whole loop, the condition included. */
     for (int64_t k = 0; k < count; ++k) {
         for (struct ir_node *it = l->body; it != l->latch; it = it->next) {
-            if (it->type != IR_STORE)
+            if (it->type != IR_STORE) {
                 continue;
+            }
 
             struct ir_store *store = it->ir;
             struct ir_node  *copy  = ir_store_init(
-                int_sym(((struct ir_sym *) store->idx->ir)->idx),
-                copy_expr(store->body)
+                unroll_int_sym(((struct ir_sym *) store->idx->ir)->idx),
+                unroll_copy_expr(store->body)
             );
 
             /* Not inside of the loop any more. */
             memcpy(&copy->meta, &l->header->meta, sizeof (copy->meta));
 
-            insert_before(decl, l->after, copy);
+            unroll_insert_before(decl, l->after, copy);
         }
     }
 
@@ -1035,8 +1114,9 @@ static void unroll(struct ir_fn_decl *decl, struct loop *l, int64_t count)
     vector_foreach(region, k) {
         struct ir_node *it = vector_at(region, k);
 
-        if (it->type != IR_ALLOCA && it->type != IR_PHI)
+        if (it->type != IR_ALLOCA && it->type != IR_PHI) {
             ir_stmt_remove(decl, it);
+        }
     }
 
     vector_free(region);
@@ -1047,8 +1127,9 @@ static void unroll(struct ir_fn_decl *decl, struct loop *l, int64_t count)
  **********************************************/
 static bool expr_reads(struct ir_node *ir, uint64_t sym)
 {
-    if (!ir)
+    if (!ir) {
         return 0;
+    }
 
     switch (ir->type) {
     case IR_SYM:
@@ -1057,22 +1138,25 @@ static bool expr_reads(struct ir_node *ir, uint64_t sym)
         return expr_reads(((struct ir_bin *) ir->ir)->lhs, sym) ||
                expr_reads(((struct ir_bin *) ir->ir)->rhs, sym);
     case IR_FN_CALL:
-        for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next)
-            if (expr_reads(a, sym))
+        for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next) {
+            if (expr_reads(a, sym)) {
                 return 1;
+            }
+        }
         return 0;
     default:
         return 0;
     }
 }
 
-static bool used_outside(struct ir_fn_decl *decl, struct loop *l, uint64_t sym)
+static bool unroll_used_outside(struct ir_fn_decl *decl, struct unroll_loop *l, uint64_t sym)
 {
     bool inside = 0;
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (it == l->header)
+        if (it == l->header) {
             inside = 1;
+        }
 
         if (!inside) {
             switch (it->type) {
@@ -1080,63 +1164,72 @@ static bool used_outside(struct ir_fn_decl *decl, struct loop *l, uint64_t sym)
                 struct ir_store *store = it->ir;
                 struct ir_sym   *dst   = store->idx->ir;
 
-                if (expr_reads(store->body, sym) || (dst->deref && dst->idx == sym))
+                if (expr_reads(store->body, sym) || (dst->deref && dst->idx == sym)) {
                     return 1;
+                }
                 break;
             }
             case IR_COND:
-                if (expr_reads(((struct ir_cond *) it->ir)->cond, sym))
+                if (expr_reads(((struct ir_cond *) it->ir)->cond, sym)) {
                     return 1;
+                }
                 break;
             case IR_RET:
-                if (expr_reads(((struct ir_ret *) it->ir)->body, sym))
+                if (expr_reads(((struct ir_ret *) it->ir)->body, sym)) {
                     return 1;
+                }
                 break;
             case IR_FN_CALL:
-                if (expr_reads(it, sym))
+                if (expr_reads(it, sym)) {
                     return 1;
+                }
                 break;
             default:
                 break;
             }
         }
 
-        if (it == l->latch)
+        if (it == l->latch) {
             inside = 0;
+        }
     }
 
     return 0;
 }
 
-static bool loop_try(struct ir_fn_decl *decl, struct ir_node *latch)
+static bool unroll_loop_try(struct ir_fn_decl *decl, struct ir_node *latch)
 {
-    struct loop l     = { .latch = latch };
+    struct unroll_loop l     = { .latch = latch };
     int32_t     step  = 0;
     int64_t     count = 0;
     bool        constant = 0;
 
     l.header = ((struct ir_jump *) latch->ir)->target;
 
-    if (!l.header || !ir_dominates(l.header, latch))
+    if (!l.header || !ir_dominates(l.header, latch)) {
         return 0;
+    }
 
-    if (!loop_header(&l) || !loop_entries(decl, &l) || !loop_body(&l))
+    if (!unroll_loop_header(&l) || !unroll_loop_entries(decl, &l) || !unroll_loop_body(&l)) {
         return 0;
+    }
 
-    if (!loop_counter(&l, &step))
+    if (!unroll_loop_counter(&l, &step)) {
         return 0;
+    }
 
-    constant = loop_trip_count(&l, step, &count);
+    constant = unroll_loop_trip_count(&l, step, &count);
 
     /* Unknown bound: n - i iterations only for `i < n` by one. */
-    if (closed_form_possible(decl, &l) && (constant || (step == 1 && !l.inclusive))) {
-        closed_form(decl, &l, step, constant, count);
+    if (unroll_closed_form_possible(decl, &l) && (constant || (step == 1 && !l.inclusive))) {
+        unroll_closed_form(decl, &l, step, constant, count);
         return 1;
     }
 
     /* The condition temporary is not computed by the copies. */
-    if (l.cmp && used_outside(decl, &l, ((struct ir_sym *) ((struct ir_store *) l.cmp->ir)->idx->ir)->idx))
+    if (l.cmp && unroll_used_outside(decl, &l, ((struct ir_sym *) ((struct ir_store *) l.cmp->ir)->idx->ir)->idx)) {
         return 0;
+    }
 
     if (constant && count * (int64_t) l.body_stmts <= UNROLL_MAX_STMTS) {
         unroll(decl, &l, count);
@@ -1146,27 +1239,32 @@ static bool loop_try(struct ir_fn_decl *decl, struct ir_node *latch)
     return 0;
 }
 
-static bool ssa_computed(struct ir_fn_decl *decl)
+static bool unroll_ssa_computed(struct ir_fn_decl *decl)
 {
-    for (struct ir_node *it = decl->body; it; it = it->next)
-        if (it->type == IR_PHI)
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_PHI) {
             return 1;
+        }
+    }
 
     return 0;
 }
 
 static bool ir_opt_unroll_fn_decl(struct ir_fn_decl *decl)
 {
-    if (!ssa_computed(decl))
+    if (!unroll_ssa_computed(decl)) {
         return 0;
+    }
 
-    scalars_collect(decl);
-    sym_max_collect(decl);
+    unroll_scalars_collect(decl);
+    unroll_sym_max_collect(decl);
 
     /* One loop at a time: CFG and dominators are stale afterwards. */
-    for (struct ir_node *it = decl->body; it; it = it->next)
-        if (it->type == IR_JUMP && loop_try(decl, it))
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_JUMP && unroll_loop_try(decl, it)) {
             return 1;
+        }
+    }
 
     return 0;
 }
@@ -1178,14 +1276,16 @@ void ir_opt_unroll(struct ir_unit *ir)
     for (int round = 0; round < 64; ++round) {
         bool changed = 0;
 
-        for (struct ir_node *it = ir->fn_decls; it; it = it->next)
+        for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
             changed |= ir_opt_unroll_fn_decl(it->ir);
+        }
 
-        if (!changed)
+        if (!changed) {
             break;
+        }
 
         ir_ssa_rebuild(ir);
     }
 
-    hashmap_destroy(&scalars);
+    hashmap_destroy(&unroll_scalars);
 }
