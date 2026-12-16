@@ -193,6 +193,12 @@ int main()
 #endif
 
 #if 1
+    opt_fn = ir_opt_unroll;
+    if (run_ssa("unroll") < 0)
+        return -1;
+#endif
+
+#if 1
     if (run_combined("opt_combine") < 0)
         return -1;
 #endif

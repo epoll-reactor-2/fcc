@@ -1,14 +1,5 @@
 //fun main():
-//       0:   int t2
-//       1:   int t3
-//       2:   t2 = 0
-//       3:   t3 = 0
-//       4:   | if t3 < 333 goto L6
-//       5:   | jmp L9
-//       6:   | t2 = t2 + 1110
-//       7:   | t3 = t3 + 1
-//       8:   | jmp L4
-//       9:   ret t2
+//       0:   ret 369630
 int main() {
     int a = 111;
     int b = 222;

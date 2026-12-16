@@ -1,13 +1,7 @@
 //fun calc(int t0):
 //       0:   int t3
-//       1:   int t9
-//       2:   t3 = t0 + 2
-//       3:   t9 = 0
-//       4:   | if t9 < 3 goto L6
-//       5:   | jmp L8
-//       6:   | t9 = t9 + 1
-//       7:   | jmp L4
-//       8:   ret t3
+//       1:   t3 = t0 + 2
+//       2:   ret t3
 //fun main():
 //       0:   int t0
 //       1:   t0 = call calc(40)

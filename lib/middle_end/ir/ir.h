@@ -332,10 +332,6 @@ struct ir_fn_call {
     predecessor where the symbol was never assigned). */
 #define IR_NO_SSA_IDX ((uint64_t) -1)
 
-/** Maximum number of control flow predecessors a join point
-    can have. */
-#define IR_PHI_MAX_ARGS 16
-
 struct ir_phi_arg {
     /** Instruction index of the control flow predecessor this
         operand comes from. */
@@ -350,8 +346,8 @@ struct ir_phi {
     uint64_t          sym_idx;
     uint64_t          ssa_idx;
     /** One operand per control flow predecessor of the join point. */
-    uint64_t          args_count;
-    struct ir_phi_arg args[IR_PHI_MAX_ARGS];
+    uint64_t           args_count;
+    struct ir_phi_arg *args;
 };
 
 void ir_reset_state();

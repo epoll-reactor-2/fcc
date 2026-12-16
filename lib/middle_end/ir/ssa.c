@@ -217,7 +217,7 @@ static void phi_insert(
                     /* Operands of the phi node are the control flow
                        predecessors of the join point. */
                     struct ir_node *head = ir_phi_chain_head(y);
-                    uint64_t        preds[IR_PHI_MAX_ARGS] = {0};
+                    uint64_t       *preds = NULL;
                     uint64_t        preds_cnt = head->cfg.preds.count;
 
                     if (preds_cnt < 2) {
@@ -226,12 +226,14 @@ static void phi_insert(
                         continue;
                     }
 
-                    assert(preds_cnt <= IR_PHI_MAX_ARGS);
+                    preds = weak_calloc(preds_cnt, sizeof (uint64_t));
 
                     vector_foreach(head->cfg.preds, pred_i)
                         preds[pred_i] = vector_at(head->cfg.preds, pred_i)->instr_idx;
 
                     struct ir_node *phi = ir_phi_init(sym_idx, preds, preds_cnt);
+
+                    weak_free(preds);
 
                     phi->instr_idx = ++phi_instr_idx;
 

@@ -79,6 +79,17 @@ void ir_opt_arith(struct ir_unit *ir);
     we can subtract stack pointer once in a function. */
 void ir_opt_reorder(struct ir_unit *ir);
 
+/** Scalar loops elimination.
+
+    Loops with a constant or loop invariant bound, whose body only
+    computes integer variables, are replaced with closed form sums
+    (`r += x` becomes `r += x * M`) or, if the number of iterations M
+    is a constant, unrolled up to a limit of statements.
+
+    \pre Computed CFG and SSA form (ir_ssa_build()). Without SSA
+         nothing is done. */
+void ir_opt_unroll(struct ir_unit *ir);
+
 /** Whole optimization pipeline.
 
     Runs all optimizations in a loop, until none of them can improve

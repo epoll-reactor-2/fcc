@@ -315,11 +315,10 @@ wur struct ir_node *ir_phi_init(
 ) {
     struct ir_phi *ir = weak_calloc(1, sizeof (struct ir_phi));
 
-    assert(preds_count <= IR_PHI_MAX_ARGS);
-
     ir->sym_idx = sym_idx;
     ir->ssa_idx = IR_NO_SSA_IDX;
     ir->args_count = preds_count;
+    ir->args       = weak_calloc(preds_count, sizeof (struct ir_phi_arg));
 
     for (uint64_t i = 0; i < preds_count; ++i) {
         ir->args[i].instr_idx = preds[i];
@@ -408,10 +407,10 @@ void ir_node_cleanup(struct ir_node *ir)
     case IR_JUMP:
     case IR_PUSH:
     case IR_POP:
-    case IR_MEMBER:
-    case IR_PHI: /* Fall through. */
+    case IR_MEMBER: /* Fall through. */
         /* Nothing to clean except ir->ir itself. */
         break;
+    case IR_PHI:          weak_free(((struct ir_phi *) ir->ir)->args); break;
     case IR_STRING:       ir_string_cleanup(ir->ir); break;
     case IR_STORE:        ir_store_cleanup(ir->ir); break;
     case IR_BIN:          ir_bin_cleanup(ir->ir); break;

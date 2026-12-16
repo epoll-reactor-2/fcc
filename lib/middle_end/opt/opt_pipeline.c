@@ -16,7 +16,11 @@
        expressions to work on;
      - motion moves invariant code out of loops, after which fold
        sees definitions which dominate the whole loop, and data flow
-       sees temporaries next to their uses.
+       sees temporaries next to their uses;
+     - unrolling replaces scalar loops with closed form sums or with
+       copies of their body, which fold turns into constants when
+       the inputs are known, and which may turn an enclosing loop
+       into a scalar one.
 
    Therefore the passes are repeated until the IR stops changing.
    Each pass leaves CFG, dominator tree and SSA form valid, so every
@@ -86,6 +90,7 @@ void ir_opt(struct ir_unit *ir)
         ir_opt_arith(ir);
         ir_opt_data_flow(ir);
         ir_opt_motion(ir);
+        ir_opt_unroll(ir);
 
         curr = fingerprint(ir);
         if (round > 0 && curr == prev)
