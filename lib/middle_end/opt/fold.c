@@ -26,6 +26,24 @@ static bool      ssa;
 /* Was control flow changed by folding a condition? */
 static bool      cfg_changed;
 
+/* Local arrays, see "Local arrays" below.
+
+   Key:   symbol index of a local array.
+   Value: number of elements. */
+static hashmap_t arrays;
+/* Key:   symbol index of a pointer variable.
+   Value: array it points into. */
+static hashmap_t pointers;
+/* Key:   symbol index of an array with at least one load.
+   Value: unused. */
+static hashmap_t arrays_read;
+/* Key:   (pointer, version), see const_key().
+   Value: index of the element it points to. */
+static hashmap_t addrs;
+/* Key:   (array, element index).
+   Value: int32_t constant. */
+static hashmap_t elems;
+
 /**********************************************
  **             Constants mapping            **
  **********************************************/
@@ -182,6 +200,499 @@ static bool ssa_computed(struct ir_fn_decl *decl)
     return 0;
 }
 
+static bool imm_int(struct ir_node *ir, int32_t *value);
+
+/**********************************************
+ **              Local arrays                **
+ **********************************************/
+/* The IR generator lowers `a[i]` to a pointer computation followed
+   by a dereference:
+
+       int * p                         int * p
+       p = a + i                       p = a + i
+       *p = x          (store)         y = *p + 1    (load)
+
+   An `int` array is local, if every pointer into it is computed as
+   `a + i`, `i + a` or `a`, or copied from another such pointer, and
+   pointers are only dereferenced: never passed anywhere, stored,
+   compared or offset. Nothing else can reach its elements then, so
+   the value of an element is known from the stores to it, the same
+   way the value of a scalar variable is.
+
+   Element values depend on the order of stores, not on versions, so
+   they are valid inside one basic block only. Which element pointer
+   version points to is a fact about the version, as for scalars. */
+
+/* Owner of a pointer which points into several arrays, or elsewhere. */
+#define OWNER_BAD UINT64_MAX
+
+/* Key:   symbol index of a local `int *` variable.
+   Value: unused. */
+static hashmap_t pointer_vars;
+/* Key:   symbol index of an array which escapes.
+   Value: unused. */
+static hashmap_t escaped;
+
+static bool plain_sym(struct ir_node *ir)
+{
+    if (!ir || ir->type != IR_SYM)
+        return 0;
+
+    struct ir_sym *sym = ir->ir;
+
+    return !sym->deref && !sym->addr_of;
+}
+
+static bool array_sym(struct ir_node *ir, uint64_t *array)
+{
+    if (!plain_sym(ir) || !hashmap_has(&arrays, ((struct ir_sym *) ir->ir)->idx))
+        return 0;
+
+    *array = ((struct ir_sym *) ir->ir)->idx;
+    return 1;
+}
+
+/* Integer immediate or variable. */
+static bool index_operand(struct ir_node *ir)
+{
+    if (ir->type == IR_IMM)
+        return ((struct ir_imm *) ir->ir)->type == IMM_INT;
+
+    if (!plain_sym(ir))
+        return 0;
+
+    uint64_t idx = ((struct ir_sym *) ir->ir)->idx;
+
+    return !hashmap_has(&arrays, idx) && !hashmap_has(&pointer_vars, idx);
+}
+
+static bool owner_of(uint64_t pointer, uint64_t *array)
+{
+    bool     ok  = 0;
+    uint64_t got = hashmap_get(&pointers, pointer, &ok);
+
+    if (ok)
+        *array = got;
+
+    return ok;
+}
+
+static void escape(uint64_t array)
+{
+    if (array != OWNER_BAD)
+        hashmap_put(&escaped, array, 1);
+}
+
+enum address_form {
+    ADDR_NONE,
+    /* p = a + i, p = i + a, p = a; `*from` is the array. */
+    ADDR_ARRAY,
+    /* p = q; `*from` is the copied pointer. */
+    ADDR_COPY
+};
+
+static enum address_form address_form(
+    struct ir_store *store,
+    uint64_t        *from,
+    struct ir_node **index
+) {
+    struct ir_sym  *dst  = store->idx->ir;
+    struct ir_node *body = store->body;
+
+    *index = NULL;
+
+    if (dst->deref || dst->addr_of || !hashmap_has(&pointer_vars, dst->idx))
+        return ADDR_NONE;
+
+    if (array_sym(body, from))
+        return ADDR_ARRAY;
+
+    if (plain_sym(body) && hashmap_has(&pointer_vars, ((struct ir_sym *) body->ir)->idx)) {
+        *from = ((struct ir_sym *) body->ir)->idx;
+        return ADDR_COPY;
+    }
+
+    if (body->type == IR_BIN && ((struct ir_bin *) body->ir)->op == TOK_PLUS) {
+        struct ir_bin *bin = body->ir;
+
+        if (array_sym(bin->lhs, from) && index_operand(bin->rhs)) {
+            *index = bin->rhs;
+            return ADDR_ARRAY;
+        }
+
+        if (array_sym(bin->rhs, from) && index_operand(bin->lhs)) {
+            *index = bin->lhs;
+            return ADDR_ARRAY;
+        }
+    }
+
+    return ADDR_NONE;
+}
+
+static bool owner_set(uint64_t pointer, uint64_t array)
+{
+    uint64_t curr = 0;
+
+    if (!owner_of(pointer, &curr)) {
+        hashmap_put(&pointers, pointer, array);
+        return 1;
+    }
+
+    if (curr == array || curr == OWNER_BAD)
+        return 0;
+
+    escape(curr);
+    escape(array);
+    hashmap_put(&pointers, pointer, OWNER_BAD);
+    return 1;
+}
+
+static void escape_all()
+{
+    hashmap_foreach(&arrays, k, v) {
+        (void) v;
+        escape(k);
+    }
+}
+
+/* Occurrence of a symbol outside of the accepted address forms. */
+static void visit_sym(struct ir_sym *sym, bool store_dst)
+{
+    uint64_t array = 0;
+
+    if (hashmap_has(&arrays, sym->idx)) {
+        escape(sym->idx);
+        return;
+    }
+
+    if (!owner_of(sym->idx, &array))
+        return;
+
+    if (!sym->deref || sym->addr_of)
+        escape(array);
+    else if (!store_dst && array != OWNER_BAD)
+        hashmap_put(&arrays_read, array, 1);
+}
+
+static void visit_expr(struct ir_node *ir)
+{
+    if (!ir)
+        return;
+
+    switch (ir->type) {
+    case IR_IMM:
+    case IR_STRING:
+        break;
+    case IR_SYM:
+        visit_sym(ir->ir, 0);
+        break;
+    case IR_BIN:
+        visit_expr(((struct ir_bin *) ir->ir)->lhs);
+        visit_expr(((struct ir_bin *) ir->ir)->rhs);
+        break;
+    case IR_FN_CALL:
+        for (struct ir_node *arg = ((struct ir_fn_call *) ir->ir)->args; arg; arg = arg->next)
+            visit_expr(arg);
+        break;
+    default:
+        /* Unknown expression, nothing can be assumed. */
+        escape_all();
+        break;
+    }
+}
+
+static void visit_stmt(struct ir_node *ir)
+{
+    switch (ir->type) {
+    case IR_STORE: {
+        struct ir_store *store = ir->ir;
+        struct ir_sym   *dst   = store->idx->ir;
+        uint64_t         from  = 0;
+        struct ir_node  *index = NULL;
+
+        switch (address_form(store, &from, &index)) {
+        case ADDR_ARRAY:
+            visit_expr(index);
+            return;
+        case ADDR_COPY:
+            return;
+        default:
+            break;
+        }
+
+        /* Pointer into an array computed some other way. */
+        if (!dst->deref && owner_of(dst->idx, &from))
+            escape(from);
+
+        visit_sym(dst, 1);
+        visit_expr(store->body);
+        break;
+    }
+    case IR_COND:
+        visit_expr(((struct ir_cond *) ir->ir)->cond);
+        break;
+    case IR_RET:
+        visit_expr(((struct ir_ret *) ir->ir)->body);
+        break;
+    case IR_FN_CALL:
+        visit_expr(ir);
+        break;
+    case IR_ALLOCA:
+    case IR_ALLOCA_ARRAY:
+    case IR_JUMP:
+    case IR_PHI:
+        break;
+    default:
+        escape_all();
+        break;
+    }
+}
+
+static void arrays_collect(struct ir_fn_decl *decl)
+{
+    bool changed = 1;
+
+    hashmap_reset(&arrays,       64);
+    hashmap_reset(&pointers,     64);
+    hashmap_reset(&arrays_read,  64);
+    hashmap_reset(&pointer_vars, 64);
+    hashmap_reset(&escaped,      64);
+
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_ALLOCA_ARRAY) {
+            struct ir_alloca_array *alloca = it->ir;
+
+            if (alloca->dt == D_T_INT &&
+                alloca->arity_size == 1 &&
+                alloca->arity[0] > 0)
+                hashmap_put(&arrays, alloca->idx, alloca->arity[0]);
+        }
+
+        if (it->type == IR_ALLOCA) {
+            struct ir_alloca *alloca = it->ir;
+
+            if (alloca->dt == D_T_INT && alloca->ptr_depth == 1)
+                hashmap_put(&pointer_vars, alloca->idx, 1);
+        }
+    }
+
+    /* Which array each pointer points into. Copies may come before
+       the pointers they copy. */
+    while (changed) {
+        changed = 0;
+
+        for (struct ir_node *it = decl->body; it; it = it->next) {
+            uint64_t        from  = 0;
+            uint64_t        array = 0;
+            struct ir_node *index = NULL;
+
+            if (it->type != IR_STORE)
+                continue;
+
+            struct ir_store *store = it->ir;
+            uint64_t         dst   = ((struct ir_sym *) store->idx->ir)->idx;
+
+            switch (address_form(store, &from, &index)) {
+            case ADDR_ARRAY:
+                changed |= owner_set(dst, from);
+                break;
+            case ADDR_COPY:
+                if (owner_of(from, &array))
+                    changed |= owner_set(dst, array);
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    /* Everything else must be a dereference. */
+    for (struct ir_node *it = decl->body; it; it = it->next)
+        visit_stmt(it);
+
+    hashmap_foreach(&escaped, array, v) {
+        (void) v;
+        hashmap_remove(&arrays, array);
+    }
+
+    hashmap_foreach(&pointers, pointer, array) {
+        if (!hashmap_has(&arrays, array))
+            hashmap_remove(&pointers, pointer);
+    }
+
+    hashmap_destroy(&escaped);
+}
+
+/* Element pointer `sym` points to, if known. */
+static bool element_of(struct ir_sym *sym, uint64_t *array, uint64_t *index)
+{
+    bool     ok  = 0;
+    uint64_t got = 0;
+
+    if (sym->addr_of || !owner_of(sym->idx, array))
+        return 0;
+
+    if (ssa && sym->ssa_idx == IR_NO_SSA_IDX)
+        return 0;
+
+    got = hashmap_get(&addrs, const_key(sym), &ok);
+    if (ok)
+        *index = got;
+
+    return ok;
+}
+
+static uint64_t elem_key(uint64_t array, uint64_t index)
+{
+    assert(array <= UINT32_MAX && index <= UINT32_MAX);
+    return (array << 32) | index;
+}
+
+/* p = a + i, p = a, p = q */
+static void address_record(struct ir_store *store)
+{
+    struct ir_sym  *dst   = store->idx->ir;
+    struct ir_node *index = NULL;
+    uint64_t        from  = 0;
+    uint64_t        array = 0;
+    uint64_t        elem  = 0;
+    int32_t         i     = 0;
+    bool            known = 0;
+
+    if (!owner_of(dst->idx, &array))
+        return;
+
+    if (ssa && dst->ssa_idx == IR_NO_SSA_IDX)
+        return;
+
+    switch (address_form(store, &from, &index)) {
+    case ADDR_ARRAY:
+        if (!index) {
+            known = 1;
+            elem  = 0;
+        } else if (imm_int(index, &i) &&
+                   i >= 0 && (uint64_t) i < hashmap_get(&arrays, array, &(bool) {0})) {
+            /* Out of bounds access is left to happen at run time. */
+            known = 1;
+            elem  = (uint64_t) i;
+        }
+        break;
+    case ADDR_COPY: {
+        struct ir_sym *src = store->body->ir;
+        uint64_t       a   = 0;
+
+        known = element_of(src, &a, &elem);
+        break;
+    }
+    default:
+        break;
+    }
+
+    if (known)
+        hashmap_put(&addrs, const_key(dst), elem);
+    else
+        hashmap_remove(&addrs, const_key(dst));
+}
+
+/* *p = x */
+static void element_store(struct ir_store *store)
+{
+    struct ir_sym *dst   = store->idx->ir;
+    uint64_t       array = 0;
+    uint64_t       index = 0;
+    int32_t        v     = 0;
+
+    if (!owner_of(dst->idx, &array))
+        return;
+
+    if (!element_of(dst, &array, &index)) {
+        /* Some element of the array changes. */
+        hashmap_foreach(&elems, key, val) {
+            (void) val;
+            if ((key >> 32) == array)
+                hashmap_remove(&elems, key);
+        }
+        return;
+    }
+
+    if (imm_int(store->body, &v))
+        hashmap_put(&elems, elem_key(array, index), (uint64_t) (uint32_t) v);
+    else
+        hashmap_remove(&elems, elem_key(array, index));
+}
+
+/* *p */
+static bool element_load(struct ir_sym *sym, int32_t *value)
+{
+    bool     ok    = 0;
+    uint64_t array = 0;
+    uint64_t index = 0;
+    uint64_t got   = 0;
+
+    if (!sym->deref || !element_of(sym, &array, &index))
+        return 0;
+
+    got = hashmap_get(&elems, elem_key(array, index), &ok);
+    if (ok)
+        *value = (int32_t) (uint32_t) got;
+
+    return ok;
+}
+
+/* Evaluation has no effect besides producing a value. */
+static bool expr_pure(struct ir_node *ir)
+{
+    switch (ir->type) {
+    case IR_IMM:
+    case IR_SYM:
+        return 1;
+    case IR_BIN: {
+        struct ir_bin *bin = ir->ir;
+        int32_t        r   = 0;
+
+        if ((bin->op == TOK_SLASH || bin->op == TOK_MOD) &&
+            (!imm_int(bin->rhs, &r) || r == 0 || r == -1))
+            return 0;
+
+        return expr_pure(bin->lhs) && expr_pure(bin->rhs);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* Stores into a local array which is never read are not observable.
+   This is the case once every load from it is folded. Pointer
+   computations and the declaration left unused after that are
+   removed by data flow optimization. */
+static void arrays_dead_stores_remove(struct ir_fn_decl *decl)
+{
+    struct ir_node *it = decl->body;
+
+    /* Loads might be folded just now. */
+    arrays_collect(decl);
+
+    while (it) {
+        struct ir_node *next  = it->next;
+        uint64_t        array = 0;
+
+        if (it->type == IR_STORE) {
+            struct ir_store *store = it->ir;
+            struct ir_sym   *dst   = store->idx->ir;
+
+            if (dst->deref &&
+                owner_of(dst->idx, &array) &&
+                !hashmap_has(&arrays_read, array) &&
+                expr_pure(store->body)) {
+                ir_stmt_remove(decl, it);
+                cfg_changed = 1;
+            }
+        }
+
+        it = next;
+    }
+}
+
 /**********************************************
  **                Folding                   **
  **********************************************/
@@ -269,7 +780,7 @@ static void fold_expr(struct ir_node **slot)
 
     switch (ir->type) {
     case IR_SYM:
-        if (const_get(ir->ir, &v))
+        if (const_get(ir->ir, &v) || element_load(ir->ir, &v))
             replace_with_imm(slot, v);
         break;
     case IR_BIN: {
@@ -298,8 +809,12 @@ static void fold_store(struct ir_store *store)
     fold_expr(&store->body);
 
     /* Store through a pointer: the pointer itself is unchanged. */
-    if (dst->deref)
+    if (dst->deref) {
+        element_store(store);
         return;
+    }
+
+    address_record(store);
 
     if (sym_tracked(dst) && imm_int(store->body, &v))
         const_put(dst, v);
@@ -320,7 +835,8 @@ static bool value_of(struct ir_node *ir, int32_t *value)
     if (imm_int(ir, value))
         return 1;
 
-    return ir->type == IR_SYM && const_get(ir->ir, value);
+    return ir->type == IR_SYM &&
+           (const_get(ir->ir, value) || element_load(ir->ir, value));
 }
 
 /* A condition with known outcome is either always taken, and becomes
@@ -432,7 +948,10 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
 
     ssa = ssa_computed(decl);
     tracked_collect(decl);
+    arrays_collect(decl);
     hashmap_reset(&consts, 256);
+    hashmap_reset(&addrs,  256);
+    hashmap_reset(&elems,  256);
 
     hashmap_init(&jump_targets, 256);
     collect_jump_targets(decl, &jump_targets);
@@ -444,8 +963,15 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
            block, hence they are dropped _before_ the first statement
            of a new one. With SSA, a fact about a version is valid
            wherever that version is used. */
-        if (!ssa && is_block_leader(it, prev, decl->body, &jump_targets))
-            hashmap_reset(&consts, 256);
+        if (is_block_leader(it, prev, decl->body, &jump_targets)) {
+            if (!ssa) {
+                hashmap_reset(&consts, 256);
+                hashmap_reset(&addrs,  256);
+            }
+
+            /* Array elements are memory, versions do not help. */
+            hashmap_reset(&elems, 256);
+        }
 
         it = fold_stmt(decl, it);
 
@@ -458,6 +984,8 @@ static void ir_opt_fold_fn_decl(struct ir_fn_decl *decl)
     }
 
     hashmap_destroy(&jump_targets);
+
+    arrays_dead_stores_remove(decl);
 }
 
 void ir_opt_fold(struct ir_unit *ir)
@@ -473,6 +1001,12 @@ void ir_opt_fold(struct ir_unit *ir)
 
     hashmap_destroy(&consts);
     hashmap_destroy(&tracked);
+    hashmap_destroy(&arrays);
+    hashmap_destroy(&pointers);
+    hashmap_destroy(&arrays_read);
+    hashmap_destroy(&pointer_vars);
+    hashmap_destroy(&addrs);
+    hashmap_destroy(&elems);
 
     if (cfg_changed)
         ir_ssa_restore(ir);

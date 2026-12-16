@@ -689,6 +689,15 @@ static void dead_remove(struct ir_fn_decl *decl)
                 stmt_remove(decl, it);
         }
 
+        /* An array is accessed only through its symbol, so nobody
+           can reach an array whose symbol is not mentioned. */
+        if (it->type == IR_ALLOCA_ARRAY) {
+            struct ir_alloca_array *alloca = it->ir;
+
+            if (!hashmap_has(&referenced, alloca->idx))
+                stmt_remove(decl, it);
+        }
+
         it = next;
     }
 
