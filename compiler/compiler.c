@@ -184,7 +184,6 @@ void parse_cmdline(int argc, char *argv[])
 
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
-        printf("Abc\n");
         struct ast_node *ast = front_end_pipeline(file);
         dump_ast(ast);
         ast_node_cleanup(ast);
