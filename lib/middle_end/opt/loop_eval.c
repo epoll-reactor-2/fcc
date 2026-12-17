@@ -37,7 +37,9 @@
        statement right after it;
      - consist of stores to scalar `int` and `float` variables (see
        scev.h), jumps and conditions over them, without mixing the
-       two types in one operation.
+       two types in one operation. Elements of local arrays (see
+       local_array.h) are variables too: `p = a + i`, `*p = x` and
+       `x = *p` are computed as well.
 
    Values the variables have when the loop is entered are found by
    their versions: the one a phi node of the header takes from
@@ -46,11 +48,24 @@
    immediate. A variable which has no known value may still be
    written by the loop before it is read.
 
+   Elements of arrays have no versions. The value of an element is
+   known, if the last store to it, in the code which always runs
+   right before the loop, is a store of an immediate:
+
+       mem[0] = 3;
+       mem[1] = 5;
+       for (int i = 0; i < 2; ++i)     sum = 8
+           sum += mem[i];
+
+   Elements written by the loop are stored after it with the values
+   they have at the end.
+
    Execution follows the target: `int` wraps around modulo 2^32,
    `float` is IEEE 754 single precision. It gives up, and the loop
    is left as is, when
 
-     - a variable without a known value is read;
+     - a variable or an element without a known value is read;
+     - an element out of the array is addressed;
      - an operation traps (division by zero) or depends on the
        target (shift by more than 31, infinity, NaN);
      - LOOP_EVAL_MAX_STEPS operations are done and the loop still
@@ -66,8 +81,10 @@
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/type.h"
+#include "middle_end/opt/local_array.h"
 #include "middle_end/opt/loop_emit.h"
 #include "middle_end/opt/scev.h"
+#include "util/alloc.h"
 #include "util/hashmap.h"
 #include "util/vector.h"
 #include <math.h>
@@ -144,10 +161,34 @@ struct eval_slot {
     bool              dirty;
     /* Version read by the loop, if it does not write the variable. */
     bool              read;
+    /* Read outside of the loop. */
+    bool              used;
     /* Version the variable has when the loop is entered. */
     uint64_t          entry;
     /* Occurrence of the variable, which has its type information. */
     struct ir_sym    *proto;
+    /* Pointer into a local array. Its value is the index of the
+       element it points to, always inside of the array. */
+    bool              is_ptr;
+    /* The array, see struct eval. */
+    uint32_t          array;
+};
+
+/* Element of a local array. */
+struct eval_cell {
+    int32_t value;
+    bool    defined;
+    /* Some store to the element was executed. */
+    bool    dirty;
+};
+
+struct eval_array {
+    uint64_t       sym;
+    /* Its elements are cells [base, base + size). */
+    uint32_t       base;
+    uint32_t       size;
+    /* Occurrence of the array, which has its type information. */
+    struct ir_sym *proto;
 };
 
 enum eval_kind {
@@ -157,6 +198,12 @@ enum eval_kind {
     EVAL_FLOAT_CMP,
     /* dst = l */
     EVAL_COPY,
+    /* dst = array + l */
+    EVAL_ADDR,
+    /* dst = *l */
+    EVAL_LOAD,
+    /* *dst = l */
+    EVAL_STORE,
     /* if l != 0 goto target */
     EVAL_BRANCH,
     EVAL_JUMP
@@ -188,6 +235,11 @@ struct eval {
     hashmap_t                   slot_of;
     vector_t(struct eval_slot)  slots;
     vector_t(struct eval_op)    ops;
+    /* Key:   symbol index of a local array the loop accesses.
+       Value: its index in `arrays`. */
+    hashmap_t                   array_of;
+    vector_t(struct eval_array) arrays;
+    vector_t(struct eval_cell)  cells;
 };
 
 static uint32_t eval_slot_new(struct eval *e, uint64_t sym, bool is_float)
@@ -223,6 +275,122 @@ static bool eval_sym(struct eval *e, struct ir_node *ir, uint32_t *slot)
     if (!ok) {
         *slot = eval_slot_new(e, sym->idx, dt == D_T_FLOAT);
         vector_at(e->slots, *slot).proto = sym;
+        hashmap_put(&e->slot_of, sym->idx, *slot);
+    }
+
+    return 1;
+}
+
+static uint32_t eval_int_const(struct eval *e, int32_t value)
+{
+    uint32_t slot = eval_slot_new(e, NO_SYM, 0);
+
+    vector_at(e->slots, slot).value.i = value;
+    vector_at(e->slots, slot).defined = 1;
+
+    return slot;
+}
+
+/* The variable is read here. If the loop does not write it, this is
+   the version it enters the loop with. */
+static void eval_read(struct eval *e, uint32_t slot, struct ir_sym *sym)
+{
+    struct eval_slot *s = &vector_at(e->slots, slot);
+
+    if (!s->read) {
+        s->read  = 1;
+        s->entry = sym->ssa_idx;
+    }
+}
+
+/* Some occurrence of a local array. There is one wherever a pointer
+   into it is computed. */
+static struct ir_sym *eval_array_proto(struct eval *e, uint64_t array)
+{
+    for (struct ir_node *it = e->decl->body; it; it = it->next) {
+        struct ir_node *index = NULL;
+        uint64_t        from  = 0;
+
+        if (it->type != IR_STORE) {
+            continue;
+        }
+
+        struct ir_store *store = it->ir;
+
+        if (local_array_address(store, &from, &index) != LOCAL_ADDR_ARRAY || from != array) {
+            continue;
+        }
+
+        if (store->body->type == IR_SYM) {
+            return store->body->ir;
+        }
+
+        struct ir_bin *bin = store->body->ir;
+
+        return bin->lhs == index ? bin->rhs->ir : bin->lhs->ir;
+    }
+
+    return NULL;
+}
+
+/* Cells of a local array. */
+static bool eval_array(struct eval *e, uint64_t sym, uint32_t *out)
+{
+    struct eval_array array = { .sym = sym, .base = (uint32_t) e->cells.count };
+    struct eval_cell  cell  = {0};
+    uint64_t          size  = 0;
+    bool              ok    = 0;
+
+    *out = (uint32_t) hashmap_get(&e->array_of, sym, &ok);
+
+    if (ok) {
+        return 1;
+    }
+
+    if (!local_array_size(sym, &size) || e->cells.count + size > LOOP_EVAL_MAX_ELEMS) {
+        return 0;
+    }
+
+    array.size  = (uint32_t) size;
+    array.proto = eval_array_proto(e, sym);
+
+    if (!array.proto) {
+        return 0;
+    }
+
+    for (uint64_t k = 0; k < size; ++k) {
+        vector_push_back(e->cells, cell);
+    }
+
+    *out = (uint32_t) e->arrays.count;
+    vector_push_back(e->arrays, array);
+    hashmap_put(&e->array_of, sym, *out);
+
+    return 1;
+}
+
+/* Slot of a pointer into a local array. */
+static bool eval_ptr(struct eval *e, struct ir_sym *sym, uint32_t *slot)
+{
+    uint64_t owner = 0;
+    uint32_t array = 0;
+    bool     ok    = 0;
+
+    if (sym->addr_of || !local_array_owner(sym->idx, &owner)) {
+        return 0;
+    }
+
+    *slot = (uint32_t) hashmap_get(&e->slot_of, sym->idx, &ok);
+
+    if (!ok) {
+        if (!eval_array(e, owner, &array)) {
+            return 0;
+        }
+
+        *slot = eval_slot_new(e, sym->idx, 0);
+        vector_at(e->slots, *slot).proto  = sym;
+        vector_at(e->slots, *slot).is_ptr = 1;
+        vector_at(e->slots, *slot).array  = array;
         hashmap_put(&e->slot_of, sym->idx, *slot);
     }
 
@@ -266,16 +434,29 @@ static bool eval_expr(struct eval *e, struct ir_node *ir, const uint32_t *dst, u
         return 1;
     }
     case IR_SYM: {
+        struct ir_sym *sym = ir->ir;
+
+        /* *p */
+        if (sym->deref) {
+            struct eval_op op = { .kind = EVAL_LOAD };
+
+            if (!eval_ptr(e, sym, &op.l)) {
+                return 0;
+            }
+
+            eval_read(e, op.l, sym);
+            op.dst = eval_slot_new(e, NO_SYM, 0);
+
+            vector_push_back(e->ops, op);
+            *out = op.dst;
+            return 1;
+        }
+
         if (!eval_sym(e, ir, out)) {
             return 0;
         }
 
-        struct eval_slot *slot = &vector_at(e->slots, *out);
-
-        if (!slot->read) {
-            slot->read  = 1;
-            slot->entry = ((struct ir_sym *) ir->ir)->ssa_idx;
-        }
+        eval_read(e, *out, sym);
         return 1;
     }
     case IR_BIN: {
@@ -320,10 +501,80 @@ static bool eval_expr(struct eval *e, struct ir_node *ir, const uint32_t *dst, u
     }
 }
 
+/* *p = x */
+static bool eval_elem_store(struct eval *e, struct ir_store *store)
+{
+    struct ir_sym  *sym = store->idx->ir;
+    struct eval_op  op  = { .kind = EVAL_STORE };
+
+    /* The pointer is read, not written. */
+    if (!eval_ptr(e, sym, &op.dst)) {
+        return 0;
+    }
+
+    eval_read(e, op.dst, sym);
+
+    if (!eval_expr(e, store->body, NULL, &op.l) || vector_at(e->slots, op.l).is_float) {
+        return 0;
+    }
+
+    vector_push_back(e->ops, op);
+    return 1;
+}
+
+/* p = a + i, p = a, p = q */
+static bool eval_address(struct eval *e, struct ir_store *store, uint32_t dst)
+{
+    struct eval_op  op    = { .kind = EVAL_ADDR, .dst = dst };
+    struct ir_node *index = NULL;
+    uint64_t        from  = 0;
+
+    vector_at(e->slots, dst).written = 1;
+
+    switch (local_array_address(store, &from, &index)) {
+    case LOCAL_ADDR_ARRAY:
+        if (!index) {
+            op.l = eval_int_const(e, 0);
+        } else if (!eval_expr(e, index, NULL, &op.l) || vector_at(e->slots, op.l).is_float) {
+            return 0;
+        }
+        break;
+    case LOCAL_ADDR_COPY: {
+        struct ir_sym *src = store->body->ir;
+
+        op.kind = EVAL_COPY;
+
+        if (!eval_ptr(e, src, &op.l)) {
+            return 0;
+        }
+
+        eval_read(e, op.l, src);
+        break;
+    }
+    default:
+        return 0;
+    }
+
+    vector_push_back(e->ops, op);
+    return 1;
+}
+
 static bool eval_store(struct eval *e, struct ir_store *store)
 {
     uint32_t dst = 0;
     uint32_t src = 0;
+
+    if (store->idx->type == IR_SYM) {
+        struct ir_sym *sym = store->idx->ir;
+
+        if (sym->deref) {
+            return eval_elem_store(e, store);
+        }
+
+        if (eval_ptr(e, sym, &dst)) {
+            return eval_address(e, store, dst);
+        }
+    }
 
     if (!eval_sym(e, store->idx, &dst)) {
         return 0;
@@ -485,7 +736,10 @@ static void eval_versions(struct eval *e, hashmap_t *inner)
         if (it->type == IR_STORE) {
             struct ir_sym *dst = ((struct ir_store *) it->ir)->idx->ir;
 
-            hashmap_put(inner, version_key(dst->idx, dst->ssa_idx), 1);
+            /* `*p = x` reads `p`. */
+            if (!dst->deref) {
+                hashmap_put(inner, version_key(dst->idx, dst->ssa_idx), 1);
+            }
         }
 
         if (it == e->latch) {
@@ -544,11 +798,182 @@ static void eval_entry_versions(struct eval *e)
     hashmap_destroy(&inner);
 }
 
+/* Element each pointer version points to, if it is a constant one:
+
+       p = a + 2
+       q = p
+
+   A version has one definition, so this holds wherever it is used.
+
+   Key:   (pointer, version), see version_key().
+   Value: index of the element. */
+static void eval_addresses(struct eval *e, hashmap_t *addrs)
+{
+    for (struct ir_node *it = e->decl->body; it; it = it->next) {
+        struct ir_node *at    = NULL;
+        uint64_t        from  = 0;
+        uint64_t        index = 0;
+        bool            ok    = 0;
+
+        if (it->type != IR_STORE) {
+            continue;
+        }
+
+        struct ir_store *store = it->ir;
+        struct ir_sym   *dst   = store->idx->ir;
+
+        if (dst->deref || dst->addr_of ||
+            dst->ssa_idx == IR_NO_SSA_IDX ||
+           !local_array_owner(dst->idx, &from)) {
+            continue;
+        }
+
+        if (local_array_element(store, &from, &index)) {
+            ok = 1;
+        } else if (local_array_address(store, &from, &at) == LOCAL_ADDR_COPY) {
+            struct ir_sym *src = store->body->ir;
+
+            if (src->ssa_idx != IR_NO_SSA_IDX) {
+                index = hashmap_get(addrs, version_key(src->idx, src->ssa_idx), &ok);
+            }
+        }
+
+        if (ok) {
+            hashmap_put(addrs, version_key(dst->idx, dst->ssa_idx), index);
+        }
+    }
+}
+
+/* *p = x in front of the loop, the walk goes from the loop up. The
+   first store met for an element is the last one executed. */
+static void eval_entry_store(struct eval *e, struct ir_store *store, hashmap_t *addrs, bool *decided)
+{
+    struct ir_sym *dst   = store->idx->ir;
+    uint64_t       owner = 0;
+    uint64_t       k     = 0;
+    uint64_t       index = 0;
+    bool           ok    = 0;
+
+    /* Other stores do not reach local arrays. */
+    if (!dst->deref || !local_array_owner(dst->idx, &owner)) {
+        return;
+    }
+
+    k = hashmap_get(&e->array_of, owner, &ok);
+
+    /* Not accessed by the loop. */
+    if (!ok) {
+        return;
+    }
+
+    struct eval_array *array = &vector_at(e->arrays, k);
+
+    ok = 0;
+
+    if (dst->ssa_idx != IR_NO_SSA_IDX) {
+        index = hashmap_get(addrs, version_key(dst->idx, dst->ssa_idx), &ok);
+    }
+
+    /* Any element might be written. */
+    if (!ok) {
+        for (uint32_t j = 0; j < array->size; ++j) {
+            decided[array->base + j] = 1;
+        }
+        return;
+    }
+
+    if (decided[array->base + index]) {
+        return;
+    }
+
+    decided[array->base + index] = 1;
+
+    if (store->body->type == IR_IMM && ((struct ir_imm *) store->body->ir)->type == IMM_INT) {
+        struct eval_cell *cell = &vector_at(e->cells, array->base + index);
+
+        cell->value   = ((struct ir_imm *) store->body->ir)->imm.__int;
+        cell->defined = 1;
+    }
+}
+
+/* Elements have no versions, so their values are taken from the
+   stores which always run right before the loop: those between the
+   loop and the nearest place above it, where control flow splits or
+   joins. Elements not stored there are unknown. */
+static void eval_entry_memory(struct eval *e, hashmap_t *addrs)
+{
+    hashmap_t  targets = {0};
+    bool      *decided = NULL;
+    bool       falls   = 1;
+
+    if (e->arrays.count == 0) {
+        return;
+    }
+
+    hashmap_init(&targets, 64);
+
+    for (struct ir_node *it = e->decl->body; it; it = it->next) {
+        struct ir_node *target = NULL;
+
+        if (it->type == IR_JUMP) {
+            target = ((struct ir_jump *) it->ir)->target;
+        } else if (it->type == IR_COND) {
+            target = ((struct ir_cond *) it->ir)->target;
+        }
+
+        if (!target) {
+            continue;
+        }
+
+        hashmap_put(&targets, (uint64_t) target, 1);
+
+        /* The loop is entered by a jump too, which brings its own
+           values. */
+        if (target == e->header && !hashmap_has(&e->start, (uint64_t) it)) {
+            falls = 0;
+        }
+    }
+
+    decided = weak_calloc(e->cells.count, sizeof (bool));
+
+    for (struct ir_node *it = e->header->prev; it && falls; it = it->prev) {
+        switch (it->type) {
+        case IR_STORE:
+            eval_entry_store(e, it->ir, addrs, decided);
+            break;
+        /* Do not write memory. A call does not reach a local array. */
+        case IR_ALLOCA:
+        case IR_ALLOCA_ARRAY:
+        case IR_PHI:
+        case IR_FN_CALL:
+            break;
+        default:
+            falls = 0;
+            break;
+        }
+
+        /* Control comes here from somewhere else too. */
+        if (hashmap_has(&targets, (uint64_t) it)) {
+            break;
+        }
+    }
+
+    weak_free(decided);
+    hashmap_destroy(&targets);
+}
+
 /* The version is known, if it is defined by a store of an immediate
-   of the type of the variable. */
+   of the type of the variable, or of a constant address in case of
+   a pointer. */
 static void eval_entry_values(struct eval *e)
 {
+    hashmap_t addrs = {0};
+
+    hashmap_init(&addrs, 64);
+
+    eval_addresses(e, &addrs);
     eval_entry_versions(e);
+    eval_entry_memory(e, &addrs);
 
     for (struct ir_node *it = e->decl->body; it; it = it->next) {
         bool ok = 0;
@@ -560,7 +985,7 @@ static void eval_entry_values(struct eval *e)
         struct ir_store *store = it->ir;
         struct ir_sym   *dst   = store->idx->ir;
 
-        if (dst->deref || dst->addr_of || store->body->type != IR_IMM) {
+        if (dst->deref || dst->addr_of) {
             continue;
         }
 
@@ -571,11 +996,26 @@ static void eval_entry_values(struct eval *e)
         }
 
         struct eval_slot *slot = &vector_at(e->slots, k);
-        struct ir_imm    *imm  = store->body->ir;
 
         if (slot->entry == IR_NO_SSA_IDX || slot->entry != dst->ssa_idx) {
             continue;
         }
+
+        if (slot->is_ptr) {
+            uint64_t index = hashmap_get(&addrs, version_key(dst->idx, dst->ssa_idx), &ok);
+
+            if (ok) {
+                slot->value.i = (int32_t) index;
+                slot->defined = 1;
+            }
+            continue;
+        }
+
+        if (store->body->type != IR_IMM) {
+            continue;
+        }
+
+        struct ir_imm *imm = store->body->ir;
 
         if (slot->is_float && imm->type == IMM_FLOAT) {
             slot->value.f = imm->imm.__float;
@@ -587,6 +1027,8 @@ static void eval_entry_values(struct eval *e)
             slot->defined = 1;
         }
     }
+
+    hashmap_destroy(&addrs);
 }
 
 /**********************************************
@@ -626,6 +1068,13 @@ static uint64_t eval_fingerprint(struct eval *e)
         hash = mix(hash, slot->defined ? (uint32_t) slot->value.i : 0);
     }
 
+    vector_foreach(e->cells, k) {
+        struct eval_cell *cell = &vector_at(e->cells, k);
+
+        hash = mix(hash, cell->defined);
+        hash = mix(hash, cell->defined ? (uint32_t) cell->value : 0);
+    }
+
     return hash;
 }
 
@@ -647,11 +1096,13 @@ static bool eval_given_up(uint64_t hash)
  **********************************************/
 static bool eval_run(struct eval *e)
 {
-    struct eval_slot *slots = e->slots.data;
-    struct eval_op   *ops   = e->ops.data;
-    uint32_t          end   = (uint32_t) e->ops.count;
-    uint32_t          pc    = 0;
-    uint64_t          hash  = eval_fingerprint(e);
+    struct eval_slot  *slots  = e->slots.data;
+    struct eval_op    *ops    = e->ops.data;
+    struct eval_array *arrays = e->arrays.data;
+    struct eval_cell  *cells  = e->cells.data;
+    uint32_t           end    = (uint32_t) e->ops.count;
+    uint32_t           pc     = 0;
+    uint64_t           hash   = eval_fingerprint(e);
 
     if (eval_given_up(hash)) {
         return 0;
@@ -684,6 +1135,40 @@ static bool eval_run(struct eval *e)
             }
             dst->value = l->value;
             break;
+        case EVAL_ADDR:
+            /* Out of bounds access is left to happen at run time. */
+            if (!l->defined || l->value.i < 0 || (uint32_t) l->value.i >= arrays[dst->array].size) {
+                return 0;
+            }
+            dst->value.i = l->value.i;
+            break;
+        case EVAL_LOAD: {
+            if (!l->defined) {
+                return 0;
+            }
+
+            struct eval_cell *cell = &cells[arrays[l->array].base + (uint32_t) l->value.i];
+
+            if (!cell->defined) {
+                return 0;
+            }
+            dst->value.i = cell->value;
+            break;
+        }
+        case EVAL_STORE: {
+            if (!dst->defined || !l->defined) {
+                return 0;
+            }
+
+            struct eval_cell *cell = &cells[arrays[dst->array].base + (uint32_t) dst->value.i];
+
+            cell->value   = l->value.i;
+            cell->defined = 1;
+            cell->dirty   = 1;
+            /* The pointer is not changed. */
+            ++pc;
+            continue;
+        }
         case EVAL_INT:
             if (!l->defined || !r->defined ||
                 !scev_compute_int(op->op, l->value.i, r->value.i, &dst->value.i)) {
@@ -715,8 +1200,85 @@ static bool eval_run(struct eval *e)
 /**********************************************
  **             Replacement                  **
  **********************************************/
-static struct ir_node *eval_result(struct eval_slot *slot)
+/* The type pass may already be done, so new occurrences are typed
+   as the existing ones. */
+static struct ir_node *eval_sym_node(struct ir_sym *proto, bool deref)
 {
+    struct ir_node *node = ir_sym_init(proto->idx);
+    struct ir_sym  *sym  = node->ir;
+
+    sym->deref = deref;
+    memcpy(&sym->type_info, &proto->type_info, sizeof (struct type));
+
+    return node;
+}
+
+/* p = a + index */
+static struct ir_node *eval_address_of(struct eval *e, struct eval_slot *ptr, uint32_t index)
+{
+    struct ir_sym *array = vector_at(e->arrays, ptr->array).proto;
+
+    return ir_store_init(
+        eval_sym_node(ptr->proto, 0),
+        ir_bin_init(TOK_PLUS, eval_sym_node(array, 0), loop_int_imm(index))
+    );
+}
+
+static void eval_emit(struct eval *e, uint64_t depth, struct ir_node *store)
+{
+    memcpy(&store->meta, &e->latch->meta, sizeof (store->meta));
+    store->meta.block_depth = depth;
+
+    loop_insert_before(e->decl, e->after, store);
+}
+
+/* Elements written by the loop get their last values:
+
+       p = a + k
+       *p = value
+
+   through some pointer of the array, which had a value in the loop:
+   there is one, since a store was executed through it. The pointer
+   gets its own last value back afterwards, if it is read later. */
+static void eval_store_elems(struct eval *e, uint64_t depth)
+{
+    vector_foreach(e->arrays, a) {
+        struct eval_array *array = &vector_at(e->arrays, a);
+        struct eval_slot  *ptr   = NULL;
+
+        vector_foreach(e->slots, k) {
+            struct eval_slot *slot = &vector_at(e->slots, k);
+
+            if (slot->is_ptr && slot->array == a && slot->defined) {
+                ptr = slot;
+                break;
+            }
+        }
+
+        for (uint32_t k = 0; ptr && k < array->size; ++k) {
+            struct eval_cell *cell = &vector_at(e->cells, array->base + k);
+
+            if (!cell->dirty) {
+                continue;
+            }
+
+            eval_emit(e, depth, eval_address_of(e, ptr, k));
+            eval_emit(e, depth, ir_store_init(
+                eval_sym_node(ptr->proto, 1),
+                loop_int_imm((uint32_t) cell->value)
+            ));
+
+            ptr->dirty = 1;
+        }
+    }
+}
+
+static struct ir_node *eval_result(struct eval *e, struct eval_slot *slot)
+{
+    if (slot->is_ptr) {
+        return eval_address_of(e, slot, (uint32_t) slot->value.i);
+    }
+
     enum data_type  dt   = slot->is_float ? D_T_FLOAT : D_T_INT;
     struct ir_node *sym  = ir_sym_init(slot->sym);
     struct ir_node *imm  = slot->is_float
@@ -748,20 +1310,23 @@ static void eval_replace(struct eval *e)
         }
     }
 
+    /* Before anything is emitted: stores of elements below read
+       pointers too. */
+    vector_foreach(e->slots, k) {
+        struct eval_slot *slot = &vector_at(e->slots, k);
+
+        slot->used = slot->sym != NO_SYM && scev_used_outside(e->decl, &loop, slot->sym);
+    }
+
+    eval_store_elems(e, depth);
+
     /* Variables nobody reads after the loop are dropped with it. */
     vector_foreach(e->slots, k) {
         struct eval_slot *slot = &vector_at(e->slots, k);
 
-        if (slot->sym == NO_SYM || !slot->dirty || !scev_used_outside(e->decl, &loop, slot->sym)) {
-            continue;
+        if (slot->dirty && slot->used) {
+            eval_emit(e, depth, eval_result(e, slot));
         }
-
-        struct ir_node *store = eval_result(slot);
-
-        memcpy(&store->meta, &e->latch->meta, sizeof (store->meta));
-        store->meta.block_depth = depth;
-
-        loop_insert_before(e->decl, e->after, store);
     }
 
     /* Declarations stay, phi nodes are dropped by SSA rebuild. */
@@ -809,8 +1374,9 @@ bool loop_eval(struct ir_fn_decl *decl, struct ir_node *back_edge)
         return 0;
     }
 
-    hashmap_init(&e.start,   64);
-    hashmap_init(&e.slot_of, 64);
+    hashmap_init(&e.start,    64);
+    hashmap_init(&e.slot_of,  64);
+    hashmap_init(&e.array_of, 64);
 
     ok = eval_compile(&e) && eval_entries(&e);
 
@@ -825,8 +1391,11 @@ bool loop_eval(struct ir_fn_decl *decl, struct ir_node *back_edge)
 
     hashmap_destroy(&e.start);
     hashmap_destroy(&e.slot_of);
+    hashmap_destroy(&e.array_of);
     vector_free(e.slots);
     vector_free(e.ops);
+    vector_free(e.arrays);
+    vector_free(e.cells);
 
     return ok;
 }

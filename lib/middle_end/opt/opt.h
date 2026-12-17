@@ -91,6 +91,8 @@ void ir_opt_reorder(struct ir_unit *ir);
     Other loops, whose inputs are all constants, are computed at
     compile time and replaced with their results: `int` and `float`
     series, products and recurrences, with any control flow inside.
+    Elements of local arrays are such inputs and results too, see
+    loop_eval.c.
 
     \pre Computed CFG and SSA form (ir_ssa_build()). Without SSA
          nothing is done. */

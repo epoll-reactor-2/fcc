@@ -46,19 +46,20 @@ static uint64_t           ir_meta_loop_idx;
    or use it as instruction operand. */
 static bool               ir_is_global_scope;
 static hashmap_t          ir_fn_return_types;
-/* This is stacks for `break` and `continue` instructions.
-   On the top of stack sits most recent loop (loop with maximum
-   current depth). This complication used to store correct states
-   for all nested loops where we are located now.
+/* Jumps of `break` and `continue` statements, whose targets are
+   not known yet:
 
-   When
-     - break   , jumps to the first statement after current loop.
-     - continue, jumps to the loop header (for, while, do-while conditions).
+     - break   , jumps to the first statement after its loop;
+     - continue, jumps to what follows the body of its loop: the
+                 increment of `for`, the condition of `while` and
+                 `do-while`.
 
-   Note, that there is no stack for continue statements. Indices for them
-   computed immediately from `ir_loop_header_stack`. */
+   A loop remembers how many jumps there were when it began. The
+   jumps above this mark belong to it (those of nested loops are
+   resolved and removed when these loops end), see
+   resolve_loop_jumps(). */
 static ir_vector_t        ir_break_stack;
-static vector_t(uint64_t) ir_loop_header_stack;
+static ir_vector_t        ir_continue_stack;
 /* Source line of the AST node being visited. */
 static uint16_t           ir_line_no;
 
@@ -139,7 +140,7 @@ static void reset_fn_state()
     ir_prev = NULL;
     ir_save_first = 1;
     vector_free(ir_break_stack);
-    vector_free(ir_loop_header_stack);
+    vector_free(ir_continue_stack);
 }
 
 static void reset_state()
@@ -303,42 +304,46 @@ static void visit_binary(struct ast_binary *ast)
 
 static void visit_break(unused struct ast_break *ast)
 {
-    struct ir_node *ir = ir_jump_init(0);
+    struct ir_node *ir = ir_jump_init(/* Not used for now. */-1);
     vector_push_back(ir_break_stack, ir);
     insert(ir);
 }
 
 static void visit_continue(unused struct ast_continue *ast)
 {
-    struct ir_node *ir = ir_jump_init(vector_back(ir_loop_header_stack));
+    struct ir_node *ir = ir_jump_init(/* Not used for now. */-1);
+    vector_push_back(ir_continue_stack, ir);
     insert(ir);
 }
 
-/* To emit correct `break`, we just attach it to the next
-   statement after the loop.
+/* Index of the statement which is emitted next. */
+static uint64_t next_instr_idx()
+{
+    return ir_last ? ir_last->instr_idx + 1 : 0;
+}
 
-   To emit correct `continue` we taking last (deepest right now)
-   loop header index from stack and then remove it from stack.
+/* Jumps of the current loop are those pushed since it began, that
+   is from `mark` to the top of the stack. All of them go to `idx`.
 
    while () {
-     continue;         | Level 0
+     continue;         | Level 0, resolved last
      while () {
-       continue;       | Level 1
+       continue;       | Level 1, resolved first
+       break;          | Level 1
      }
+     break;            | Level 0
    } */
-static void emit_loop_flow_instrs()
+static void resolve_loop_jumps(ir_vector_t *stack, uint64_t mark, uint64_t idx)
 {
-    if (ir_break_stack.count > 0) {
-        struct ir_node *back = vector_back(ir_break_stack);
-        struct ir_jump *jmp = back->ir;
-        jmp->idx = ir_last->instr_idx + 1;
+    while (stack->count > mark) {
+        struct ir_jump *jmp = vector_back(*stack)->ir;
+
+        jmp->idx = idx;
         /* Target will be added during linkage based on index. */
         jmp->target = NULL;
 
-        vector_pop_back(ir_break_stack);
+        vector_pop_back(*stack);
     }
-
-    vector_pop_back(ir_loop_header_stack);
 }
 
 static struct ir_node *zero_cond_immediate()
@@ -366,7 +371,10 @@ static void visit_for(struct ast_for *ast)
        L6:  jump to L1 (condition)
        L7:  after for instr
 
-       Initial part is optional. */
+       Initial part is optional.
+
+       `continue` jumps to L5, so the increment is not skipped,
+       `break` jumps to L7. */
 
     ir_meta_is_loop = 1;
     if (ast->init) visit(ast->init);
@@ -375,13 +383,12 @@ static void visit_for(struct ast_for *ast)
     /* Body starts with condition that is checked on each
       iteration. */
     uint64_t         next_iter_jump_idx = 0;
-    uint64_t         header_idx         = ir_last->instr_idx + 1;
+    uint64_t         breaks_mark        = ir_break_stack.count;
+    uint64_t         continues_mark     = ir_continue_stack.count;
     struct ir_node *cond                = NULL;
     struct ir_node *exit_jmp            = NULL;
     struct ir_jump *exit_jmp_ptr        = NULL;
     struct ir_node *body_start          = NULL;
-
-    vector_push_back(ir_loop_header_stack, header_idx);
 
     if (ir_block_depth == 0)
         ++ir_loop_idx;
@@ -412,6 +419,9 @@ static void visit_for(struct ast_for *ast)
     else
         body_start = NULL;
 
+    /* The increment, or the jump to the condition if there is none. */
+    resolve_loop_jumps(&ir_continue_stack, continues_mark, next_instr_idx());
+
     /* Increment is optional. */
     ir_meta_is_loop = 1;
     if (ast->increment) visit(ast->increment);
@@ -425,7 +435,7 @@ static void visit_for(struct ast_for *ast)
     insert_last();
     --ir_block_depth;
 
-    emit_loop_flow_instrs();
+    resolve_loop_jumps(&ir_break_stack, breaks_mark, next_instr_idx());
 }
 
 static void visit_while(struct ast_while *ast)
@@ -437,12 +447,13 @@ static void visit_while(struct ast_while *ast)
        L2: body instr 1
        L3: body instr 2
        L4: jump to L0 (condition)
-       L5: after while instr */
+       L5: after while instr
 
-    uint64_t next_iter_idx = ir_last ? ir_last->instr_idx + 1 : 0;
-    uint64_t header_idx    = ir_last ? ir_last->instr_idx + 1 : 0;
+       `continue` jumps to L0, `break` jumps to L5. */
 
-    vector_push_back(ir_loop_header_stack, header_idx);
+    uint64_t next_iter_idx  = next_instr_idx();
+    uint64_t breaks_mark    = ir_break_stack.count;
+    uint64_t continues_mark = ir_continue_stack.count;
 
     if (ir_block_depth == 0)
         ++ir_loop_idx;
@@ -471,7 +482,8 @@ static void visit_while(struct ast_while *ast)
 
     exit_jmp_ptr->idx = next_iter_jmp->instr_idx + 1;
 
-    emit_loop_flow_instrs();
+    resolve_loop_jumps(&ir_continue_stack, continues_mark, next_iter_idx);
+    resolve_loop_jumps(&ir_break_stack, breaks_mark, next_instr_idx());
 }
 
 static void visit_do_while(struct ast_do_while *ast)
@@ -482,26 +494,23 @@ static void visit_do_while(struct ast_do_while *ast)
        L1: body instr 2
        L2: allocate temporary for condition
        L3: store condition in temporary
-       L4: if condition is true jump to L0 */
+       L4: if condition is true jump to L0
+       L5: after do-while instr
 
-    uint64_t stmt_begin;
-    uint64_t header_idx
-        = ir_last
-        ? ir_last->instr_idx + 1
-        : 0;
+       `continue` jumps to L2, so the condition is still checked,
+       `break` jumps to L5. */
 
-    vector_push_back(ir_loop_header_stack, header_idx);
-
-    if (ir_last == NULL)
-        stmt_begin = 0;
-    else
-        stmt_begin = ir_last->instr_idx + 1;
+    uint64_t stmt_begin     = next_instr_idx();
+    uint64_t breaks_mark    = ir_break_stack.count;
+    uint64_t continues_mark = ir_continue_stack.count;
 
     if (ir_block_depth == 0)
         ++ir_loop_idx;
 
     ++ir_block_depth;
     visit(ast->body);
+
+    resolve_loop_jumps(&ir_continue_stack, continues_mark, next_instr_idx());
 
     ir_meta_is_loop = 1;
     visit(ast->condition);
@@ -519,7 +528,7 @@ static void visit_do_while(struct ast_do_while *ast)
     insert(cond);
     --ir_block_depth;
 
-    emit_loop_flow_instrs();
+    resolve_loop_jumps(&ir_break_stack, breaks_mark, next_instr_idx());
 }
 
 static void visit_if(struct ast_if *ast)

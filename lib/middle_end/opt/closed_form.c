@@ -55,6 +55,7 @@
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/ssa.h"
+#include "middle_end/opt/local_array.h"
 #include "middle_end/opt/loop_emit.h"
 #include "middle_end/opt/loop_eval.h"
 #include "middle_end/opt/scev.h"
@@ -427,6 +428,7 @@ bool ir_opt_closed_form_fn_decl(struct ir_fn_decl *decl)
     }
 
     scev_fn_begin(decl);
+    local_arrays_collect(decl);
     loop_emit_begin(decl);
 
     /* One loop at a time: CFG and dominators are stale afterwards.
@@ -463,4 +465,5 @@ void ir_opt_closed_form(struct ir_unit *ir)
     }
 
     scev_cleanup();
+    local_arrays_cleanup();
 }

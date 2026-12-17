@@ -48,6 +48,7 @@
        up to 20% slower loops when left in place. */
 
 #include "middle_end/opt/opt.h"
+#include "middle_end/opt/local_array.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ssa.h"
@@ -99,6 +100,7 @@ void ir_opt_loops(struct ir_unit *ir)
     }
 
     scev_cleanup();
+    local_arrays_cleanup();
 }
 
 void ir_opt(struct ir_unit *ir)
