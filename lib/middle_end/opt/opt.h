@@ -88,6 +88,10 @@ void ir_opt_reorder(struct ir_unit *ir);
     sums after the last iteration (`r += x` becomes `r += x * M`).
     The number of iterations M may be unknown.
 
+    Other loops, whose inputs are all constants, are computed at
+    compile time and replaced with their results: `int` and `float`
+    series, products and recurrences, with any control flow inside.
+
     \pre Computed CFG and SSA form (ir_ssa_build()). Without SSA
          nothing is done. */
 void ir_opt_closed_form(struct ir_unit *ir);

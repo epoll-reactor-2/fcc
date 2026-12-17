@@ -7,6 +7,7 @@
 #ifndef WEAK_COMPILER_MIDDLE_END_IR_SCEV_H
 #define WEAK_COMPILER_MIDDLE_END_IR_SCEV_H
 
+#include "front_end/lex/data_type.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -110,6 +111,11 @@ void scev_fn_begin(struct ir_fn_decl *decl);
 
 /** Release memory used by the analysis. */
 void scev_cleanup();
+
+/** Type of `sym`, if it is a scalar `int` or `float` variable of the
+    function given to scev_fn_begin(), whose value is changed only by
+    stores to it (its address is never taken). */
+bool scev_scalar_type(uint64_t sym, enum data_type *dt);
 
 /** Analyze the loop closed by `latch`, which is a jump.
 

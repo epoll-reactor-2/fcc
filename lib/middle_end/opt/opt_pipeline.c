@@ -20,7 +20,9 @@
      - loop passes replace scalar loops with closed form sums or with
        copies of their body, which fold turns into constants when
        the inputs are known, and which may turn an enclosing loop
-       into a scalar one.
+       into a scalar one. Loops whose inputs are all constants are
+       computed at compile time, their results are constants fold
+       propagates further, maybe into the bounds of the next loop.
 
    Therefore the passes are repeated until the IR stops changing.
    Each pass leaves CFG, dominator tree and SSA form valid, so every

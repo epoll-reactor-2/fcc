@@ -43,6 +43,10 @@
    32-bit two's complement arithmetic. Sums are computed modulo 2^32
    exactly as the loop would compute them.
 
+   A loop which has no such form, but whose every input is a constant
+   (a series of floating point terms, a product, a recurrence), is
+   computed at compile time instead, see loop_eval.c.
+
    \pre Computed CFG, dominator tree and SSA form (ir_ssa_build()).
         Without them nothing is done. */
 
@@ -52,6 +56,7 @@
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/ssa.h"
 #include "middle_end/opt/loop_emit.h"
+#include "middle_end/opt/loop_eval.h"
 #include "middle_end/opt/scev.h"
 
 static bool pow2(uint32_t p)
@@ -424,9 +429,14 @@ bool ir_opt_closed_form_fn_decl(struct ir_fn_decl *decl)
     scev_fn_begin(decl);
     loop_emit_begin(decl);
 
-    /* One loop at a time: CFG and dominators are stale afterwards. */
+    /* One loop at a time: CFG and dominators are stale afterwards.
+       A formula costs nothing to find, so it goes first. */
     for (struct ir_node *it = decl->body; it; it = it->next) {
         if (it->type == IR_JUMP && closed_form_try(decl, it)) {
+            return 1;
+        }
+
+        if (loop_eval(decl, it)) {
             return 1;
         }
     }

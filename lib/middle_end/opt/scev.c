@@ -216,9 +216,9 @@ bool scev_compute_int(int op, int32_t l, int32_t r, int32_t *out)
 /**********************************************
  **             Scalar variables             **
  **********************************************/
-/* Key:   symbol index of a scalar `int` variable whose value is
-          changed only by stores to it.
-   Value: unused. */
+/* Key:   symbol index of a scalar `int` or `float` variable whose
+          value is changed only by stores to it.
+   Value: its type. Scalar evolution is about `int` ones only. */
 static hashmap_t scalars;
 
 static void scalars_add(struct ir_node *ir)
@@ -229,8 +229,8 @@ static void scalars_add(struct ir_node *ir)
 
     struct ir_alloca *alloca = ir->ir;
 
-    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0) {
-        hashmap_put(&scalars, alloca->idx, 1);
+    if ((alloca->dt == D_T_INT || alloca->dt == D_T_FLOAT) && alloca->ptr_depth == 0) {
+        hashmap_put(&scalars, alloca->idx, alloca->dt);
     }
 }
 
@@ -302,13 +302,27 @@ void scev_cleanup()
     hashmap_destroy(&scalars);
 }
 
+bool scev_scalar_type(uint64_t sym, enum data_type *dt)
+{
+    bool     ok  = 0;
+    uint64_t got = hashmap_get(&scalars, sym, &ok);
+
+    if (ok) {
+        *dt = (enum data_type) got;
+    }
+
+    return ok;
+}
+
 static bool scalar_sym(struct ir_node *ir)
 {
+    enum data_type dt = D_T_UNKNOWN;
+
     if (!ir || ir->type != IR_SYM) {
         return 0;
     }
     struct ir_sym *sym = ir->ir;
-    return !sym->deref && !sym->addr_of && hashmap_has(&scalars, sym->idx);
+    return !sym->deref && !sym->addr_of && scev_scalar_type(sym->idx, &dt) && dt == D_T_INT;
 }
 
 static bool int_imm(struct ir_node *ir, int32_t *value)

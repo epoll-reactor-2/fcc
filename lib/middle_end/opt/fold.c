@@ -9,6 +9,7 @@
 #include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
+#include "middle_end/opt/loop_eval.h"
 #include "front_end/lex/data_type.h"
 #include "front_end/lex/tok_type.h"
 #include "util/hashmap.h"
@@ -16,10 +17,10 @@
 #include <limits.h>
 
 /* Key:   (symbol, version), see const_key().
-   Value: int32_t constant. */
+   Value: int32_t constant, or bits of a float one. */
 static hashmap_t consts;
 /* Key:   symbol index of a tracked variable.
-   Value: unused. */
+   Value: its type, `int` or `float`. */
 static hashmap_t tracked;
 /* Is SSA form computed for the function being folded? */
 static bool      ssa;
@@ -74,9 +75,43 @@ static bool sym_tracked(struct ir_sym *sym)
     return hashmap_has(&tracked, sym->idx);
 }
 
+/* A variable keeps constants of its own type only: a value of the
+   other type is converted by the store, which is left to the target. */
+static bool sym_tracked_as(struct ir_sym *sym, enum data_type dt)
+{
+    bool ok = 0;
+
+    return sym_tracked(sym) && hashmap_get(&tracked, sym->idx, &ok) == dt;
+}
+
+static uint32_t float_bits(float value)
+{
+    union {
+        float    f;
+        uint32_t bits;
+    } u = { .f = value };
+
+    return u.bits;
+}
+
+static float bits_float(uint32_t bits)
+{
+    union {
+        uint32_t bits;
+        float    f;
+    } u = { .bits = bits };
+
+    return u.f;
+}
+
 static void const_put(struct ir_sym *sym, int32_t value)
 {
     hashmap_put(&consts, const_key(sym), (uint64_t) (uint32_t) value);
+}
+
+static void const_put_float(struct ir_sym *sym, float value)
+{
+    hashmap_put(&consts, const_key(sym), float_bits(value));
 }
 
 static void const_forget(struct ir_sym *sym)
@@ -89,12 +124,27 @@ static bool const_get(struct ir_sym *sym, int32_t *value)
     bool     ok  = 0;
     uint64_t got = 0;
 
-    if (!sym_tracked(sym))
+    if (!sym_tracked_as(sym, D_T_INT))
         return 0;
 
     got = hashmap_get(&consts, const_key(sym), &ok);
     if (ok)
         *value = (int32_t) (uint32_t) got;
+
+    return ok;
+}
+
+static bool const_get_float(struct ir_sym *sym, float *value)
+{
+    bool     ok  = 0;
+    uint64_t got = 0;
+
+    if (!sym_tracked_as(sym, D_T_FLOAT))
+        return 0;
+
+    got = hashmap_get(&consts, const_key(sym), &ok);
+    if (ok)
+        *value = bits_float((uint32_t) got);
 
     return ok;
 }
@@ -109,8 +159,8 @@ static void tracked_add_alloca(struct ir_node *ir)
 
     struct ir_alloca *alloca = ir->ir;
 
-    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0)
-        hashmap_put(&tracked, alloca->idx, 1);
+    if ((alloca->dt == D_T_INT || alloca->dt == D_T_FLOAT) && alloca->ptr_depth == 0)
+        hashmap_put(&tracked, alloca->idx, alloca->dt);
 }
 
 static void aliased_remove_expr(struct ir_node *ir)
@@ -753,15 +803,28 @@ static bool imm_int(struct ir_node *ir, int32_t *value)
     return 1;
 }
 
-static void replace_with_imm(struct ir_node **slot, int32_t value)
+static bool imm_float(struct ir_node *ir, float *value)
 {
-    struct ir_node *imm  = ir_imm_int_init(value);
-    struct ir_imm  *data = imm->ir;
+    if (ir->type != IR_IMM)
+        return 0;
+
+    struct ir_imm *imm = ir->ir;
+
+    if (imm->type != IMM_FLOAT)
+        return 0;
+
+    *value = imm->imm.__float;
+    return 1;
+}
+
+static void replace_with(struct ir_node **slot, struct ir_node *imm, enum data_type dt)
+{
+    struct ir_imm *data = imm->ir;
 
     /* The type pass may already be done, keep the result typed
        the way it would make it. */
-    data->type_info.dt    = D_T_INT;
-    data->type_info.bytes = ir_type_size(D_T_INT);
+    data->type_info.dt    = dt;
+    data->type_info.bytes = ir_type_size(dt);
 
     imm->instr_idx = (*slot)->instr_idx;
 
@@ -769,19 +832,38 @@ static void replace_with_imm(struct ir_node **slot, int32_t value)
     *slot = imm;
 }
 
+static void replace_with_imm(struct ir_node **slot, int32_t value)
+{
+    replace_with(slot, ir_imm_int_init(value), D_T_INT);
+}
+
+static void replace_with_float(struct ir_node **slot, float value)
+{
+    replace_with(slot, ir_imm_float_init(value), D_T_FLOAT);
+}
+
 /* Replace known symbols with their values and evaluate the
-   operators whose operands became immediates. */
+   operators whose operands became immediates.
+
+   Both operands of a floating point operator are of this type (the
+   front end inserts no mixed-type arithmetic). Arithmetic gives
+   a `float`, comparison gives an `int`. */
 static void fold_expr(struct ir_node **slot)
 {
     struct ir_node *ir = *slot;
     int32_t         l  = 0;
     int32_t         r  = 0;
     int32_t         v  = 0;
+    float           fl = 0;
+    float           fr = 0;
+    float           fv = 0;
 
     switch (ir->type) {
     case IR_SYM:
         if (const_get(ir->ir, &v) || element_load(ir->ir, &v))
             replace_with_imm(slot, v);
+        else if (const_get_float(ir->ir, &fv))
+            replace_with_float(slot, fv);
         break;
     case IR_BIN: {
         struct ir_bin *bin = ir->ir;
@@ -793,6 +875,12 @@ static void fold_expr(struct ir_node **slot)
             imm_int(bin->rhs, &r) &&
             compute_int(bin->op, l, r, &v))
             replace_with_imm(slot, v);
+        else if (imm_float(bin->lhs, &fl) && imm_float(bin->rhs, &fr)) {
+            if (loop_eval_float_arith(bin->op, fl, fr, &fv))
+                replace_with_float(slot, fv);
+            else if (loop_eval_float_cmp(bin->op, fl, fr, &v))
+                replace_with_imm(slot, v);
+        }
         break;
     }
     default:
@@ -804,6 +892,7 @@ static void fold_store(struct ir_store *store)
 {
     struct ir_sym *dst = store->idx->ir;
     int32_t        v   = 0;
+    float          fv  = 0;
 
     /* The right hand side is read before the destination is written. */
     fold_expr(&store->body);
@@ -816,8 +905,10 @@ static void fold_store(struct ir_store *store)
 
     address_record(store);
 
-    if (sym_tracked(dst) && imm_int(store->body, &v))
+    if (sym_tracked_as(dst, D_T_INT) && imm_int(store->body, &v))
         const_put(dst, v);
+    else if (sym_tracked_as(dst, D_T_FLOAT) && imm_float(store->body, &fv))
+        const_put_float(dst, fv);
     else
         /* Only relevant without SSA: next uses of the symbol
            see a value different from the one known before. */
@@ -837,6 +928,31 @@ static bool value_of(struct ir_node *ir, int32_t *value)
 
     return ir->type == IR_SYM &&
            (const_get(ir->ir, value) || element_load(ir->ir, value));
+}
+
+static bool float_value_of(struct ir_node *ir, float *value)
+{
+    if (imm_float(ir, value))
+        return 1;
+
+    return ir->type == IR_SYM && const_get_float(ir->ir, value);
+}
+
+/* Outcome of a condition, if both of its operands are known. */
+static bool cond_value(struct ir_bin *bin, int32_t *value)
+{
+    int32_t l  = 0;
+    int32_t r  = 0;
+    float   fl = 0;
+    float   fr = 0;
+
+    if (value_of(bin->lhs, &l) && value_of(bin->rhs, &r))
+        return compute_int(bin->op, l, r, value);
+
+    if (float_value_of(bin->lhs, &fl) && float_value_of(bin->rhs, &fr))
+        return loop_eval_float_cmp(bin->op, fl, fr, value);
+
+    return 0;
 }
 
 /* An always taken condition guards nothing, so the code after it
@@ -879,16 +995,11 @@ static void cond_unnest(struct ir_node *ir)
 static struct ir_node *fold_cond(struct ir_fn_decl *decl, struct ir_node *ir)
 {
     struct ir_cond *cond = ir->ir;
-    struct ir_bin  *bin  = cond->cond->ir;
-    int32_t         l    = 0;
-    int32_t         r    = 0;
     int32_t         v    = 0;
 
     /* Conditions require a binary operator, so operands are not
        replaced one by one, only the outcome is used. */
-    if (!value_of(bin->lhs, &l) ||
-        !value_of(bin->rhs, &r) ||
-        !compute_int(bin->op, l, r, &v))
+    if (!cond_value(cond->cond->ir, &v))
         return ir;
 
     if (v) {
