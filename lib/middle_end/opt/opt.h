@@ -7,6 +7,8 @@
 #ifndef WEAK_COMPILER_MIDDLE_END_OPT_H
 #define WEAK_COMPILER_MIDDLE_END_OPT_H
 
+#include <stdbool.h>
+
 struct ir_fn_decl;
 struct ir_unit;
 
@@ -79,16 +81,38 @@ void ir_opt_arith(struct ir_unit *ir);
     we can subtract stack pointer once in a function. */
 void ir_opt_reorder(struct ir_unit *ir);
 
-/** Scalar loops elimination.
+/** Closed form of loops.
 
-    Loops with a constant or loop invariant bound, whose body only
-    computes integer variables, are replaced with closed form sums
-    (`r += x` becomes `r += x * M`) or, if the number of iterations M
-    is a constant, unrolled up to a limit of statements.
+    Counted loops whose live variables are sums, maybe depending on
+    the counter modulo a period, are replaced with the value of these
+    sums after the last iteration (`r += x` becomes `r += x * M`).
+    The number of iterations M may be unknown.
+
+    \pre Computed CFG and SSA form (ir_ssa_build()). Without SSA
+         nothing is done. */
+void ir_opt_closed_form(struct ir_unit *ir);
+
+/** Full unrolling of loops.
+
+    Counted loops with a constant number of iterations, whose body only
+    computes integer variables, are replaced with copies of the body,
+    up to a limit of statements.
 
     \pre Computed CFG and SSA form (ir_ssa_build()). Without SSA
          nothing is done. */
 void ir_opt_unroll(struct ir_unit *ir);
+
+/** One loop of `decl` transformed by the passes above, if possible.
+    CFG, dominator tree and SSA form are stale after a change.
+
+    \return 1 if a loop was transformed. */
+bool ir_opt_closed_form_fn_decl(struct ir_fn_decl *decl);
+bool ir_opt_unroll_fn_decl(struct ir_fn_decl *decl);
+
+/** Loop transformations together. Closed form is preferred to
+    unrolling, which grows with the number of iterations. Innermost
+    loops go first, then their enclosing loops. */
+void ir_opt_loops(struct ir_unit *ir);
 
 /** Whole optimization pipeline.
 

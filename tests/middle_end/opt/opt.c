@@ -193,7 +193,14 @@ int main()
 #endif
 
 #if 1
-    opt_fn = ir_opt_unroll;
+    opt_fn = ir_opt_closed_form;
+    if (run_ssa("closed_form") < 0)
+        return -1;
+#endif
+
+#if 1
+    /* Closed form and unrolling together, as in the pipeline. */
+    opt_fn = ir_opt_loops;
     if (run_ssa("unroll") < 0)
         return -1;
 #endif

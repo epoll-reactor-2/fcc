@@ -56,4 +56,12 @@ struct meta {
     uint64_t global_loop_idx;
 };
 
+/** Depth of the block around a block of depth `depth`. This is where
+    code goes when it leaves a loop or a branch, or when the loop or
+    the branch around it is removed. */
+static inline uint64_t meta_block_depth_outer(uint64_t depth)
+{
+    return depth == META_VALUE_UNKNOWN || depth == 0 ? 0 : depth - 1;
+}
+
 #endif // WEAK_COMPILER_MIDDLE_END_META_H

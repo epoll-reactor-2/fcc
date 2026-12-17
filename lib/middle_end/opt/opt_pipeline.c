@@ -17,7 +17,7 @@
      - motion moves invariant code out of loops, after which fold
        sees definitions which dominate the whole loop, and data flow
        sees temporaries next to their uses;
-     - unrolling replaces scalar loops with closed form sums or with
+     - loop passes replace scalar loops with closed form sums or with
        copies of their body, which fold turns into constants when
        the inputs are known, and which may turn an enclosing loop
        into a scalar one.
@@ -49,6 +49,7 @@
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ssa.h"
+#include "middle_end/opt/scev.h"
 #include "util/crc32.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +74,31 @@ static uint32_t fingerprint(struct ir_unit *ir)
     return crc;
 }
 
+void ir_opt_loops(struct ir_unit *ir)
+{
+    /* Each step transforms one loop per function, CFG and SSA form
+       are rebuilt after it. Closed form goes first: it does not grow
+       with the number of iterations. */
+    for (int round = 0; round < 64; ++round) {
+        bool changed = 0;
+
+        for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
+            struct ir_fn_decl *decl = it->ir;
+
+            changed |= ir_opt_closed_form_fn_decl(decl) ||
+                       ir_opt_unroll_fn_decl(decl);
+        }
+
+        if (!changed) {
+            break;
+        }
+
+        ir_ssa_rebuild(ir);
+    }
+
+    scev_cleanup();
+}
+
 void ir_opt(struct ir_unit *ir)
 {
     uint32_t prev = 0;
@@ -90,7 +116,7 @@ void ir_opt(struct ir_unit *ir)
         ir_opt_arith(ir);
         ir_opt_data_flow(ir);
         ir_opt_motion(ir);
-        ir_opt_unroll(ir);
+        ir_opt_loops(ir);
 
         curr = fingerprint(ir);
         if (round > 0 && curr == prev) {

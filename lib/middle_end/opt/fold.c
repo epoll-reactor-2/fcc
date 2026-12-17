@@ -839,6 +839,38 @@ static bool value_of(struct ir_node *ir, int32_t *value)
            (const_get(ir->ir, value) || element_load(ir->ir, value));
 }
 
+/* An always taken condition guards nothing, so the code after it
+   belongs to the block the condition was in:
+
+       C: if c goto B
+       J: jmp X
+       B: then
+       X: ...
+
+   Loops and branches with `else` have a jump in front of X, they
+   are left as is. */
+static void cond_unnest(struct ir_node *ir)
+{
+    struct ir_node *j     = ir->next;
+    struct ir_node *x     = j && j->type == IR_JUMP ? ((struct ir_jump *) j->ir)->target : NULL;
+    uint64_t        depth = ir->meta.block_depth;
+
+    /* Phi nodes of the join point. */
+    while (x && x->prev && x->prev->type == IR_PHI)
+        x = x->prev;
+
+    if (!x || !x->prev || x->prev->type == IR_JUMP)
+        return;
+
+    for (struct ir_node *it = ir; it != x; it = it->next) {
+        if (!it || it->meta.block_depth < depth)
+            return;
+    }
+
+    for (struct ir_node *it = ir; it != x; it = it->next)
+        it->meta.block_depth = meta_block_depth_outer(it->meta.block_depth);
+}
+
 /* A condition with known outcome is either always taken, and becomes
    a jump, or never taken, and disappears. The code which became
    unreachable is removed by data flow optimization.
@@ -860,6 +892,8 @@ static struct ir_node *fold_cond(struct ir_fn_decl *decl, struct ir_node *ir)
         return ir;
 
     if (v) {
+        cond_unnest(ir);
+
         struct ir_node *jump = ir_jump_init(cond->goto_label);
 
         ((struct ir_jump *) jump->ir)->target = cond->target;

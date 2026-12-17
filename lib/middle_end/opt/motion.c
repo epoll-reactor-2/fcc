@@ -858,10 +858,9 @@ static void stmt_attach_preheader(
     vector_push_back(ir->idom_back, header);
 
     /* The statement is not part of the loop body any more, neither
-       for the dump indentation nor for the analysis. */
-    ir->meta.block_depth = h_idom && h_idom != header
-        ? h_idom->meta.block_depth
-        : 0;
+       for the dump indentation nor for the analysis: it belongs to
+       the block the loop is in. */
+    ir->meta.block_depth = meta_block_depth_outer(header->meta.block_depth);
 
     in_loop[ir->instr_idx] = 0;
 }
