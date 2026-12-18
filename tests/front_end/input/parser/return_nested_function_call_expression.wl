@@ -14,14 +14,14 @@
 //                  FunctionCall <line:27, col:16> `c`
 //                    FunctionCallArgs <line:27, col:16>
 //                      CompoundStmt <line:27, col:16>
-//                        BinaryOperator <line:27, col:20> +
-//                          Number <line:27, col:18> 1
-//                          BinaryOperator <line:27, col:27> +
+//                        BinaryOperator <line:27, col:27> +
+//                          BinaryOperator <line:27, col:20> +
+//                            Number <line:27, col:18> 1
 //                            FunctionCall <line:27, col:22> `d`
 //                              FunctionCallArgs <line:27, col:22>
 //                                CompoundStmt <line:27, col:22>
 //                                  Symbol <line:27, col:24> `e`
-//                            Number <line:27, col:29> 1
+//                          Number <line:27, col:29> 1
 //                  Symbol <line:27, col:33> `f`
 int f() {
   return a + b(c(1 + d(e) + 1), f);

@@ -6,10 +6,10 @@
 //       2:   int t2
 //       3:   t2.0 = call f()
 //       4:   t0.0 = t2.0
-//       5:   int t4
-//       6:   t4.0 = call f()
-//       7:   int t6
-//       8:   t6.0 = call f()
+//       5:   int t6
+//       6:   t6.0 = call f()
+//       7:   int t7
+//       8:   t7.0 = call f()
 //       9:   int t8
 //      10:   t8.0 = call f()
 //      11:   int t9

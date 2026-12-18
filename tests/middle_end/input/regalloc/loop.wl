@@ -21,9 +21,9 @@
 //      10:   | #reg4 = #reg2 >= #reg3
 //      11:   | if #reg4 != 0 goto L3
 //      12:   | jmp L7
-//      13:   | #reg0 = 32 << 2
-//      14:   | #reg1 = 23 & #reg0
-//      15:   | #reg4 = #reg3 & #reg1
+//      13:   | #reg1 = #reg3 & 23
+//      14:   | #reg0 = 32 << 2
+//      15:   | #reg4 = #reg1 & #reg0
 //      16:   | #reg5 = #reg4 | 5
 //      17:   | #reg2 = #reg5
 //      18:   | #reg3 = #reg3 - 1

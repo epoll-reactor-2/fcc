@@ -845,7 +845,7 @@ static struct ast_node *parse_logical_or()
         struct token *t = peek_next();
         switch (t->type) {
         case TOK_OR:
-            expr = ast_binary_init(t->type, expr, parse_logical_or(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_logical_and(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -864,7 +864,7 @@ static struct ast_node *parse_logical_and()
         struct token *t = peek_next();
         switch (t->type) {
         case TOK_AND:
-            expr = ast_binary_init(t->type, expr, parse_logical_and(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_inclusive_or(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -883,7 +883,7 @@ static struct ast_node *parse_inclusive_or()
         struct token *t = peek_next();
         switch (t->type) {
         case TOK_BIT_OR:
-            expr = ast_binary_init(t->type, expr, parse_inclusive_or(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_exclusive_or(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -902,7 +902,7 @@ static struct ast_node *parse_exclusive_or()
         struct token *t = peek_next();
         switch (t->type) {
         case TOK_XOR:
-            expr = ast_binary_init(t->type, expr, parse_exclusive_or(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_and(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -921,7 +921,7 @@ static struct ast_node *parse_and()
         struct token *t = peek_next();
         switch (t->type) {
         case TOK_BIT_AND:
-            expr = ast_binary_init(t->type, expr, parse_and(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_equality(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -941,7 +941,7 @@ static struct ast_node *parse_equality()
         switch (t->type) {
         case TOK_EQ:
         case TOK_NEQ: /* Fall through. */
-            expr = ast_binary_init(t->type, expr, parse_equality(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_relational(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -963,7 +963,7 @@ static struct ast_node *parse_relational()
         case TOK_LT:
         case TOK_GE:
         case TOK_LE: /* Fall through. */
-            expr = ast_binary_init(t->type, expr, parse_relational(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_shift(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -983,7 +983,7 @@ static struct ast_node *parse_shift()
         switch (t->type) {
         case TOK_SHL:
         case TOK_SHR: /* Fall through. */
-            expr = ast_binary_init(t->type, expr, parse_shift(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_additive(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -1003,7 +1003,7 @@ static struct ast_node *parse_additive()
         switch (t->type) {
         case TOK_PLUS:
         case TOK_MINUS: /* Fall through. */
-            expr = ast_binary_init(t->type, expr, parse_additive(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_multiplicative(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;
@@ -1024,7 +1024,7 @@ static struct ast_node *parse_multiplicative()
         case TOK_STAR:
         case TOK_SLASH:
         case TOK_MOD: /* Fall through. */
-            expr = ast_binary_init(t->type, expr, parse_multiplicative(), t->line_no, t->col_no);
+            expr = ast_binary_init(t->type, expr, parse_prefix_unary(), t->line_no, t->col_no);
             continue;
         default:
             --tok_begin;

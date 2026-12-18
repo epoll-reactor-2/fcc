@@ -6,17 +6,17 @@
 //    FunctionDeclBody
 //      CompoundStmt
 //        ReturnStmt
-//          ImplicitCastExpr -> float
+//          BinaryOperator +
 //            BinaryOperator +
-//              Number 1
-//              BinaryOperator +
-//                FloatLiteral 1.200000
-//                ImplicitCastExpr -> float
-//                  BinaryOperator +
-//                    Number 3
+//              ImplicitCastExpr -> float
+//                BinaryOperator +
+//                  ImplicitCastExpr -> float
 //                    BinaryOperator +
-//                      FloatLiteral 4.500000
-//                      FloatLiteral 6.700000
+//                      Number 1
+//                      FloatLiteral 1.200000
+//                  Number 3
+//              FloatLiteral 4.500000
+//            FloatLiteral 6.700000
 float f() {
     return 1 + 1.2 + 3 + 4.5 + 6.7;
 }

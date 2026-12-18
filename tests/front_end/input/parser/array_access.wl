@@ -34,13 +34,13 @@
 //          ArrayAccess <line:50, col:12> `array`
 //            Number <line:50, col:18> 0
 //            Number <line:50, col:21> 1
-//            BinaryOperator <line:50, col:26> +
-//              Number <line:50, col:24> 2
-//              BinaryOperator <line:50, col:34> +
+//            BinaryOperator <line:50, col:34> +
+//              BinaryOperator <line:50, col:26> +
+//                Number <line:50, col:24> 2
 //                BinaryOperator <line:50, col:30> *
 //                  Number <line:50, col:28> 3
 //                  Number <line:50, col:32> 4
-//                Number <line:50, col:36> 5
+//              Number <line:50, col:36> 5
 int main() {
     int array[2];
     array[  0] = 0;

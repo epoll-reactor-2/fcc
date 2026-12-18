@@ -6,11 +6,11 @@
 //    FunctionDeclBody <line:14, col:1>
 //      CompoundStmt <line:14, col:9>
 //        ReturnStmt <line:15, col:5>
-//          BinaryOperator <line:15, col:14> -
-//            Symbol <line:15, col:12> `n`
-//            BinaryOperator <line:15, col:18> -
+//          BinaryOperator <line:15, col:18> -
+//            BinaryOperator <line:15, col:14> -
+//              Symbol <line:15, col:12> `n`
 //              Symbol <line:15, col:16> `i`
-//              Number <line:15, col:20> 1
+//            Number <line:15, col:20> 1
 int f() {
     return n - i - 1;
 }

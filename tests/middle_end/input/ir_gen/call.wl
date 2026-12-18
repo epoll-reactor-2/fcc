@@ -1,8 +1,8 @@
 //fun f(int t0, int t1, int t2):
 //       0:   int t3
 //       1:   int t4
-//       2:   t4 = t1 + t2
-//       3:   t3 = t0 + t4
+//       2:   t4 = t0 + t1
+//       3:   t3 = t4 + t2
 //       4:   ret t3
 //fun main():
 //       0:   call f(1, 2, 3)
