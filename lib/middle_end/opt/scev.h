@@ -19,12 +19,15 @@
 struct ir_fn_decl;
 struct ir_node;
 
+#define SCEV_MAX_POW 6
+
 /** Either a variable not changed by the loop (invariant), or the value
     a variable changed by the loop had at the beginning of the current
     iteration (start = 1). */
 struct scev_atom {
     uint64_t sym;
     bool     start;
+    uint8_t  pw;
 };
 
 /** c0 + c[0] * atom[0] + c[1] * atom[1] + ...
@@ -94,6 +97,7 @@ struct scev_loop {
     /* The evolution holds only while the counter is not negative
        (C remainder of a negative number is negative). */
     bool                nonneg;
+    bool                poly;
 
     /* Variables written by the body. */
     uint64_t            vars_count;
@@ -116,6 +120,8 @@ void scev_cleanup();
     function given to scev_fn_begin(), whose value is changed only by
     stores to it (its address is never taken). */
 bool scev_scalar_type(uint64_t sym, enum data_type *dt);
+
+bool scev_loop_analyze_ex(struct ir_fn_decl *, struct ir_node *, struct scev_loop *, bool allow_poly);
 
 /** Analyze the loop closed by `latch`, which is a jump.
 

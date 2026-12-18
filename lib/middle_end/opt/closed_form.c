@@ -60,7 +60,9 @@
 #include "middle_end/opt/loop_eval.h"
 #include "middle_end/opt/scev.h"
 #include "middle_end/verify/smt.h"
+#include "util/unreachable.h"
 #include <stdio.h>
+#include <string.h>
 
 static bool pow2(uint32_t p)
 {
@@ -94,7 +96,6 @@ static bool counter_nonneg(struct scev_loop *l)
    a constant. D and c may depend on the residue of the counter. */
 static bool closed_form_possible(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
 {
-    struct scev_atom i_start = { .sym = l->i, .start = 1 };
     bool             nonneg  = l->nonneg;
     uint64_t         cmp     = 0;
 
@@ -139,7 +140,10 @@ static bool closed_form_possible(struct ir_fn_decl *decl, struct scev_loop *l, b
                     continue;
                 }
 
-                if (!scev_atom_eq(v->atom[t], self) && !scev_atom_eq(v->atom[t], i_start)) {
+                /* Any power of the counter, see scev_loop_analyze_ex(). */
+                bool counter = v->atom[t].sym == l->i;
+
+                if (!scev_atom_eq(v->atom[t], self) && !counter) {
                     return 0;
                 }
             }
@@ -171,8 +175,14 @@ struct closed_form_class {
     bool                done;
     /* Number of such iterations. */
     struct loop_operand cnt;
-    /* Sum of the counter over them. */
-    struct loop_operand sum;
+    /* The first counter value of the class. */
+    struct loop_operand first;
+    /* M * (M - 1) / 2 for `cnt`. */
+    bool                tri_done;
+    struct loop_operand tri;
+    /* Sums of the m-th power of the counter over them. */
+    uint32_t            psum_done;
+    struct loop_operand psum[SCEV_MAX_POW + 1];
 };
 
 struct closed_form {
@@ -183,6 +193,9 @@ struct closed_form {
     /* M * (M - 1) / 2. */
     bool                     tri_done;
     struct loop_operand      tri;
+    /* Sums of the m-th power of the counter over all iterations. */
+    uint32_t                 usum_done;
+    struct loop_operand      usum[SCEV_MAX_POW + 1];
     /* M = q * period + t. */
     bool                     qt_done;
     struct loop_operand      q;
@@ -261,32 +274,152 @@ static struct closed_form_class *closed_form_class(struct closed_form *c, uint32
         one = loop_emit_bin(&c->e, TOK_LT, off, c->t);
     }
 
-    struct loop_operand cnt   = loop_emit_add(&c->e, c->q, one);
-    struct loop_operand first = loop_emit_add(&c->e, i, off);
-    struct loop_operand base  = loop_emit_mul(&c->e, cnt, first);
-    struct loop_operand rest  = loop_emit_mul(&c->e, loop_imm(p * (uint32_t) l->step), loop_emit_triangle(&c->e, cnt));
-
-    cls->cnt  = cnt;
-    cls->sum  = loop_emit_add(&c->e, base, rest);
-    cls->done = 1;
+    cls->cnt   = loop_emit_add(&c->e, c->q, one);
+    cls->first = loop_emit_add(&c->e, i, off);
+    cls->done  = 1;
 
     return cls;
 }
 
-/* v = v + D + ci * i  ->  D and ci. */
-static struct scev_linear closed_form_split(struct scev_loop *l, struct scev_linear v, uint32_t *ci)
-{
-    struct scev_atom i_start = { .sym = l->i, .start = 1 };
+/* Sums of k^j over k in [0, m), j <= SCEV_MAX_POW, modulo 2^32. With
+   t = m * (m - 1) / 2 (exact, see loop_emit_triangle()):
 
-    *ci = scev_linear_coef(&v, i_start);
+       j = 0:  m
+       j = 1:  t
+       j = 2:  t * (2m - 1) / 3
+       j = 3:  t^2
+       j = 4:  t * (2m - 1) * (6t - 1) / 15
+       j = 5:  t^2 * (4t - 1) / 3
+       j = 6:  t * (2m - 1) * (12t^2 - 6t + 1) / 21
+
+   Each of these is an integer, so a division by an odd number is the
+   multiplication by its inverse modulo 2^32. Powers of two are
+   already gone with `t`. */
+#define INV3  0xAAAAAAABu
+#define INV15 0xEEEEEEEFu
+#define INV21 0x3CF3CF3Du
+
+static struct loop_operand closed_form_faulhaber(struct loop_emitter *e, uint32_t j, struct loop_operand m, struct loop_operand t)
+{
+    struct loop_operand m2 = {0};
+    struct loop_operand x  = {0};
+    struct loop_operand t2 = {0};
+
+    if (j >= 2 && j != 3 && j != 5) {
+        m2 = loop_emit_add(e, loop_emit_mul(e, m, loop_imm(2)), loop_imm((uint32_t) -1));
+    }
+
+    switch (j) {
+    case 0: return m;
+    case 1: return t;
+    case 2: return loop_emit_mul(e, loop_emit_mul(e, t, m2), loop_imm(INV3));
+    case 3: return loop_emit_mul(e, t, t);
+    case 4:
+        x    = loop_emit_add(e, loop_emit_mul(e, t, loop_imm(6)), loop_imm((uint32_t) -1));
+        return loop_emit_mul(e, loop_emit_mul(e, loop_emit_mul(e, t, m2), x), loop_imm(INV15));
+    case 5:
+        x    = loop_emit_add(e, loop_emit_mul(e, t, loop_imm(4)), loop_imm((uint32_t) -1));
+        return loop_emit_mul(e, loop_emit_mul(e, loop_emit_mul(e, t, t), x), loop_imm(INV3));
+    case 6:
+        t2   = loop_emit_mul(e, t, t);
+        x    = loop_emit_add(e, loop_emit_mul(e, t2, loop_imm(12)), loop_emit_mul(e, t, loop_imm((uint32_t) -6)));
+        x    = loop_emit_add(e, x, loop_imm(1));
+        return loop_emit_mul(e, loop_emit_mul(e, loop_emit_mul(e, t, m2), x), loop_imm(INV21));
+    default:
+        weak_fatal_error("Should not reach there.");
+    }
+
+    return loop_imm(0);
+}
+
+static uint32_t closed_form_binom(uint32_t n, uint32_t k)
+{
+    uint32_t r = 1;
+
+    for (uint32_t j = 1; j <= k; ++j) {
+        r = r * (n - k + j) / j;
+    }
+    return r;
+}
+
+/* Sum of (first + stride * k)^m over k in [0, cnt), by the binomial
+   theorem:  sum_j C(m, j) * first^(m - j) * stride^j * sum(k^j). */
+static struct loop_operand closed_form_power_sum(struct loop_emitter *e, uint32_t m, struct loop_operand first, uint32_t stride, struct loop_operand cnt, struct loop_operand tri)
+{
+    struct loop_operand fp[SCEV_MAX_POW + 1];
+    struct loop_operand sum = loop_imm(0);
+    uint32_t            sp  = 1;
+
+    fp[0] = loop_imm(1);
+
+    for (uint32_t k = 1; k <= m; ++k) {
+        fp[k] = loop_emit_mul(e, fp[k - 1], first);
+    }
+
+    for (uint32_t j = 0; j <= m; ++j) {
+        struct loop_operand f    = closed_form_faulhaber(e, j, cnt, tri);
+        struct loop_operand coef = loop_imm(closed_form_binom(m, j) * sp);
+
+        sum = loop_emit_add(e, sum, loop_emit_mul(e, loop_emit_mul(e, coef, fp[m - j]), f));
+        sp *= stride;
+    }
+
+    return sum;
+}
+
+/* Sum of the m-th power of the counter over all iterations. */
+static struct loop_operand closed_form_usum(struct closed_form *c, uint32_t m)
+{
+    if (!(c->usum_done & (1U << m))) {
+        c->usum[m]     = closed_form_power_sum(&c->e, m, loop_sym(c->l->i), (uint32_t) c->l->step, c->m, closed_form_tri(c));
+        c->usum_done  |= 1U << m;
+    }
+    return c->usum[m];
+}
+
+/* ... and over the iterations of a residue class. */
+static struct loop_operand closed_form_csum(struct closed_form *c, struct closed_form_class *cls, uint32_t m)
+{
+    if (!cls->tri_done) {
+        cls->tri      = loop_emit_triangle(&c->e, cls->cnt);
+        cls->tri_done = 1;
+    }
+    if (!(cls->psum_done & (1U << m))) {
+        uint32_t stride = c->l->period * (uint32_t) c->l->step;
+
+        cls->psum[m]    = closed_form_power_sum(&c->e, m, cls->first, stride, cls->cnt, cls->tri);
+        cls->psum_done |= 1U << m;
+    }
+    return cls->psum[m];
+}
+
+/* v = v + D + sum(ci[m] * i^m)  ->  D and ci. */
+static struct scev_linear closed_form_split(struct scev_loop *l, struct scev_linear v, uint32_t ci[SCEV_MAX_POW + 1])
+{
+    memset(ci, 0, (SCEV_MAX_POW + 1) * sizeof (*ci));
 
     for (int t = 0; t < v.n; ++t) {
-        if (v.atom[t].start) {
-            v.c[t] = 0;
+        if (!v.atom[t].start) {
+            continue;
         }
+
+        if (v.atom[t].sym == l->i) {
+            ci[v.atom[t].pw + 1] += v.c[t];
+        }
+        v.c[t] = 0;
     }
 
     return v;
+}
+
+static bool closed_form_has_ci(const uint32_t ci[SCEV_MAX_POW + 1])
+{
+    for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
+        if (ci[m] != 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Total change of vars[k] over all iterations. */
@@ -296,7 +429,7 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
     struct loop_emitter *e      = &c->e;
     bool                uniform = 1;
     struct loop_operand inc     = loop_imm(0);
-    uint32_t            ci      = 0;
+    uint32_t            ci[SCEV_MAX_POW + 1];
 
     for (uint32_t rho = 1; rho < l->period; ++rho) {
         if (!scev_linear_eq(&l->vals[rho][k], &l->vals[0][k])) {
@@ -304,29 +437,27 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
         }
     }
 
-    /* D * M + ci * (i * M + step * M * (M - 1) / 2) */
+    /* D * M + sum(ci[m] * sum(i^m)) */
     if (uniform) {
-        struct scev_linear d = closed_form_split(l, l->vals[0][k], &ci);
+        struct scev_linear d = closed_form_split(l, l->vals[0][k], ci);
 
         inc = loop_emit_mul(e, loop_emit_lin(e, &d), c->m);
 
-        if (ci != 0) {
-            struct loop_operand first = loop_emit_mul(e, loop_sym(l->i), c->m);
-            struct loop_operand rest  = loop_emit_mul(e, loop_imm((uint32_t) l->step), closed_form_tri(c));
-            struct loop_operand sum_i = loop_emit_add(e, first, rest);
-
-            inc = loop_emit_add(e, inc, loop_emit_mul(e, loop_imm(ci), sum_i));
+        for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
+            if (ci[m] != 0) {
+                inc = loop_emit_add(e, inc, loop_emit_mul(e, loop_imm(ci[m]), closed_form_usum(c, m)));
+            }
         }
 
         return inc;
     }
 
-    /* Sum of D_rho * count_rho + ci_rho * sum_rho. */
+    /* Sum of D_rho * count_rho + ci_rho[m] * sum_rho(i^m). */
     for (uint32_t rho = 0; rho < l->period; ++rho) {
-        struct scev_linear d = closed_form_split(l, l->vals[rho][k], &ci);
+        struct scev_linear d  = closed_form_split(l, l->vals[rho][k], ci);
         struct loop_operand dv = loop_emit_lin(e, &d);
 
-        if ((dv.imm && dv.value == 0) && ci == 0) {
+        if ((dv.imm && dv.value == 0) && !closed_form_has_ci(ci)) {
             continue;
         }
 
@@ -334,8 +465,10 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
 
         inc = loop_emit_add(e, inc, loop_emit_mul(e, dv, cls->cnt));
 
-        if (ci != 0) {
-            inc = loop_emit_add(e, inc, loop_emit_mul(e, loop_imm(ci), cls->sum));
+        for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
+            if (ci[m] != 0) {
+                inc = loop_emit_add(e, inc, loop_emit_mul(e, loop_imm(ci[m]), closed_form_csum(c, cls, m)));
+            }
         }
     }
 
@@ -343,7 +476,7 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
 }
 
 /* Stores of the values after M iterations, M being c->m. */
-static void closed_form_emit(struct closed_form *c, bool *live)
+static void closed_form_emit(struct closed_form *c, const bool *live)
 {
     struct scev_loop *l = c->l;
 
@@ -484,7 +617,7 @@ static bool closed_form_try(struct ir_fn_decl *decl, struct ir_node *latch)
     bool             live[SCEV_MAX_VARS] = {0};
     bool             ok                  = 0;
 
-    if (!scev_loop_analyze(decl, latch, &l)) {
+    if (!scev_loop_analyze_ex(decl, latch, &l, 1)) {
         return 0;
     }
 

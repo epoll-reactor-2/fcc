@@ -56,10 +56,15 @@ void __opt_test(const char *path, const char *filename, FILE *out_stream)
     ir_cfg_build(&ir);
     ir_ddg_build(&ir);
 
-    if (opt_needs_ssa)
+    if (opt_needs_ssa) {
         ir_ssa_build(&ir);
+    }
 
     opt_fn(&ir);
+
+    if (opt_needs_ssa) {
+        ir_ssa_destroy(&ir);
+    }
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;
@@ -92,13 +97,18 @@ void __opt_combined_test(const char *path, const char *filename, FILE *out_strea
     ir_cfg_build(&ir);
     ir_ddg_build(&ir);
 
-    if (opt_needs_ssa)
+    if (opt_needs_ssa) {
         ir_ssa_build(&ir);
+    }
 
     /* Optimizations order does not affect correctness of the program,
        but it defines the quality of the result. The pipeline repeats
        optimizations until they stop improving the IR. */
     ir_opt(&ir);
+
+    if (opt_needs_ssa) {
+        ir_ssa_destroy(&ir);
+    }
 
     while (it) {
         struct ir_fn_decl *decl = it->ir;

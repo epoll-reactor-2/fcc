@@ -4,17 +4,17 @@
 //       0:   int t0
 //       1:   call f()
 //       2:   int t2
-//       3:   t2.0 = call f()
-//       4:   t0.0 = t2.0
+//       3:   t2 = call f()
+//       4:   t0 = t2
 //       5:   int t6
-//       6:   t6.0 = call f()
+//       6:   t6 = call f()
 //       7:   int t7
-//       8:   t7.0 = call f()
+//       8:   t7 = call f()
 //       9:   int t8
-//      10:   t8.0 = call f()
+//      10:   t8 = call f()
 //      11:   int t9
-//      12:   t9.0 = call f()
-//      13:   ret t0.0
+//      12:   t9 = call f()
+//      13:   ret t0
 int f() { return 0; }
 
 int main() {

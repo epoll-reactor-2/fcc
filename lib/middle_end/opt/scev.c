@@ -74,7 +74,7 @@ static struct scev_linear lin_opaque()
 
 bool scev_atom_eq(struct scev_atom a, struct scev_atom b)
 {
-    return a.sym == b.sym && a.start == b.start;
+    return a.sym == b.sym && a.start == b.start && a.pw == b.pw;
 }
 
 static void lin_add_term(struct scev_linear *l, struct scev_atom a, uint32_t c)
@@ -124,6 +124,62 @@ static struct scev_linear lin_add(struct scev_linear l, struct scev_linear r, ui
 static struct scev_linear lin_scale(struct scev_linear l, uint32_t k)
 {
     return lin_add(lin_const(0), l, k);
+}
+
+/* a * b, where both are polynomials in the counter at the beginning
+   of the iteration (atoms `counter`^(pw + 1)) and constants. Anything
+   else multiplied by a non-constant is opaque. */
+static struct scev_linear lin_mul_poly(uint64_t counter, struct scev_linear a, struct scev_linear b)
+{
+    struct scev_linear r = lin_const(a.c0 * b.c0);
+
+    if (!a.ok || !b.ok) {
+        return lin_opaque();
+    }
+
+    for (int t = 0; t < a.n; ++t) {
+        lin_add_term(&r, a.atom[t], a.c[t] * b.c0);
+    }
+
+    for (int u = 0; u < b.n; ++u) {
+        lin_add_term(&r, b.atom[u], b.c[u] * a.c0);
+    }
+
+    for (int t = 0; t < a.n; ++t) {
+        for (int u = 0; u < b.n; ++u) {
+            struct scev_atom x = a.atom[t];
+            struct scev_atom y = b.atom[u];
+
+            if (a.c[t] == 0 || b.c[u] == 0) {
+                continue;
+            }
+
+            if (!x.start || !y.start || x.sym != counter || y.sym != counter) {
+                return lin_opaque();
+            }
+
+            /* i^(x.pw + 1) * i^(y.pw + 1) = i^(x.pw + y.pw + 2) */
+            if (x.pw + y.pw + 2 > SCEV_MAX_POW) {
+                return lin_opaque();
+            }
+
+            struct scev_atom p = { .sym = counter, .start = 1, .pw = (uint8_t) (x.pw + y.pw + 1) };
+
+            lin_add_term(&r, p, a.c[t] * b.c[u]);
+        }
+    }
+
+    return r.ok ? r : lin_opaque();
+}
+
+static bool lin_is_poly(const struct scev_linear *l)
+{
+    for (int i = 0; i < l->n; ++i) {
+        if (l->c[i] != 0 && l->atom[i].pw != 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static bool lin_is_const(const struct scev_linear *l)
@@ -813,7 +869,10 @@ static int walk_eval(struct scev_walk *w, struct ir_node *ir, struct scev_val *o
         } else if (kb) {
             *out = val_of(lin_scale(a.lin, (uint32_t) cb));
         } else {
-            *out = val_of(lin_opaque());
+            *out = val_of(lin_mul_poly(w->l->i, a.lin, b.lin));
+            if (out->lin.ok && lin_is_poly(&out->lin)) {
+                w->l->poly = 1;
+            }
         }
         return EVAL_OK;
     case TOK_SHL:
@@ -907,6 +966,7 @@ static bool loop_evolve(struct scev_loop *l)
         weak_free(l->vals);
         l->vals   = weak_calloc(l->period, sizeof (*l->vals));
         l->nonneg = 0;
+        l->poly   = 0;
         memset(l->vars_nonneg, 0, sizeof (l->vars_nonneg));
 
         for (uint32_t rho = 0; rho < l->period && !restart; ++rho) {
@@ -1197,7 +1257,7 @@ bool scev_used_outside(struct ir_fn_decl *decl, struct scev_loop *l, uint64_t sy
     return 0;
 }
 
-bool scev_loop_analyze(struct ir_fn_decl *decl, struct ir_node *latch, struct scev_loop *l)
+bool scev_loop_analyze_ex(struct ir_fn_decl *decl, struct ir_node *latch, struct scev_loop *l, bool allow_poly)
 {
     memset(l, 0, sizeof (*l));
 
@@ -1217,10 +1277,21 @@ bool scev_loop_analyze(struct ir_fn_decl *decl, struct ir_node *latch, struct sc
         return 0;
     }
 
+    /* Powers of the counter are understood only by users who ask. */
+    if (l->poly && !allow_poly) {
+        scev_loop_free(l);
+        return 0;
+    }
+
     l->init_known  = value_before(l, l->i, &l->init);
     l->count_known = loop_trip_count(l);
 
     return 1;
+}
+
+bool scev_loop_analyze(struct ir_fn_decl *decl, struct ir_node *latch, struct scev_loop *l)
+{
+    return scev_loop_analyze_ex(decl, latch, l, 0);
 }
 
 void scev_loop_free(struct scev_loop *l)

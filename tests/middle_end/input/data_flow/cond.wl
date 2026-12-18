@@ -2,17 +2,16 @@
 //       0:   int t1
 //       1:   | if t0 != 0 goto L3
 //       2:   | jmp L5
-//       3:   | t1.1 = 1
+//       3:   | t1 = 1
 //       4:   | jmp L6
-//       5:   | t1.0 = 2
-//            t1.2 = φ(t1.1, t1.0)
-//       6:   ret t1.2
+//       5:   | t1 = 2
+//       6:   ret t1
 //fun __do(int t0):
 //       0:   int t2
-//       1:   t2.0 = 0
+//       1:   t2 = 0
 //       2:   | if t0 != 0 goto L4
 //       3:   | jmp L4
-//       4:   ret t2.0
+//       4:   ret t2
 //fun main():
 //       0:   ret 0
 int __dont(int arg) {
