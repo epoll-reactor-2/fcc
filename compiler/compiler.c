@@ -1,3 +1,5 @@
+#include "back_end/back_end.h"
+#include "back_end/emit.h"
 #include "back_end/eval.h"
 #include "back_end/view.h"
 #include "front_end/anal/anal.h"
@@ -123,8 +125,16 @@ void run_backend(const char *filename)
 #endif /* CONFIG_USE_BACKEND_EVAL */
 
 #if defined CONFIG_USE_BACKEND_RISC_V || defined CONFIG_USE_BACKEND_X86_64
-void run_backend(unused const char *filename)
-{}
+void run_backend(const char *filename, const char *elf)
+{
+    struct codegen_output output = {0};
+    back_end_init(&output);
+    struct ir_unit ir = gen_ir(filename);
+    opt(&ir);
+    back_end_gen(&ir);
+    ir_unit_cleanup(&ir);
+    back_end_emit(&output, elf);
+}
 #endif /* CONFIG_USE_BACKEND_RISC_V || CONFIG_USE_BACKEND_X86_64 */
 
 
@@ -148,8 +158,10 @@ void parse_cmdline(int argc, char *argv[])
     bool  ir          = 0;
     bool  read_bin_ir = 0;
     bool  godbolt     = 0;
-    int   file_i      = -1;
-    char *file        = NULL;
+    int   output_i    = 0;
+    int   input_i     = -1;
+    char *input       = NULL;
+    char *output      = NULL;
 
     /* This simple algorithm allows us to have
        command line args of type:
@@ -163,17 +175,19 @@ void parse_cmdline(int argc, char *argv[])
         else if (!strcmp(argv[i], "--dump-ir"))         ir          = 1;
         else if (!strcmp(argv[i], "--read-ir"))         read_bin_ir = 1;
         else if (!strcmp(argv[i], "--godbolt"))         godbolt     = 1;
-        else file_i                                                 = i;
+        else if (!strcmp(argv[i], "--output"))          output_i    = i + 1;
+        else if (!strcmp(argv[i], "--input"))           input_i     = i + 1;
 
-    if (file_i == -1) {
+    if (input_i == -1) {
         puts("No input file was given.");
         return;
     }
 
-    file = argv[file_i];
+    input = argv[input_i];
+    output = argv[output_i];
 
     if (tokens) {
-        tok_array_t *t = gen_tokens(file);
+        tok_array_t *t = gen_tokens(input);
         dump_tokens(t);
         tokens_cleanup(t);
         exit(0);
@@ -184,14 +198,14 @@ void parse_cmdline(int argc, char *argv[])
 
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
-        struct ast_node *ast = front_end_pipeline(file);
+        struct ast_node *ast = front_end_pipeline(input);
         dump_ast(ast);
         ast_node_cleanup(ast);
         exit(0);
     }
 
     if (ir) {
-        struct ir_unit unit = gen_ir(file);
+        struct ir_unit unit = gen_ir(input);
         printf("%sRaw IR:%s\n", color_light_yellow, color_end);
         dump_ir(&unit);
         opt(&unit);
@@ -203,9 +217,9 @@ void parse_cmdline(int argc, char *argv[])
 
 #if defined CONFIG_USE_BACKEND_RISC_V || defined CONFIG_USE_BACKEND_X86_64
     if (godbolt) {
-        struct ir_unit unit = gen_ir(file);
+        struct ir_unit unit = gen_ir(input);
         opt(&unit);
-        back_end_view(&unit, file);
+        back_end_view(&unit, input);
         ir_unit_cleanup(&unit);
         exit(0);
     }
@@ -214,13 +228,13 @@ void parse_cmdline(int argc, char *argv[])
 #endif /* CONFIG_USE_BACKEND_X86_64 || CONFIG_USE_BACKEND_RISC_V */
 
     if (read_bin_ir) {
-        struct ir_unit unit = ir_read_binary(file);
+        struct ir_unit unit = ir_read_binary(input);
         dump_ir(&unit);
         ir_unit_cleanup(&unit);
         exit(0);
     }
 
-    run_backend(file);
+    run_backend(input, output);
 }
 
 void help();

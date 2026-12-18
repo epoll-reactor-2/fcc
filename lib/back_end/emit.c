@@ -2315,7 +2315,7 @@ void back_end_gen(struct ir_unit *unit)
     vector_clear(back_end_map_entries);
 
     ir_reg_alloc(unit, back_end_var_regs, back_end_fvar_regs);
-    ir_dump_unit(stdout, unit);
+    // ir_dump_unit(stdout, unit);
 
     back_end_seek_set(0);
     back_end_emit_sym("_start", 0);
