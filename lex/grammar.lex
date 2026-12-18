@@ -97,6 +97,7 @@ extern void lex_consume_token(struct token *tok);
 
 "="                    LEX_CONSUME_OPERATOR(TOK_ASSIGN)
 "/="                   LEX_CONSUME_OPERATOR(TOK_DIV_ASSIGN)
+"*="                   LEX_CONSUME_OPERATOR(TOK_MUL_ASSIGN)
 "%="                   LEX_CONSUME_OPERATOR(TOK_MOD_ASSIGN)
 "+="                   LEX_CONSUME_OPERATOR(TOK_PLUS_ASSIGN)
 "-="                   LEX_CONSUME_OPERATOR(TOK_MINUS_ASSIGN)
