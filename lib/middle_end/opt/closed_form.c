@@ -59,6 +59,8 @@
 #include "middle_end/opt/loop_emit.h"
 #include "middle_end/opt/loop_eval.h"
 #include "middle_end/opt/scev.h"
+#include "middle_end/verify/smt.h"
+#include <stdio.h>
 
 static bool pow2(uint32_t p)
 {
@@ -340,6 +342,88 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
     return inc;
 }
 
+/* Stores of the values after M iterations, M being c->m. */
+static void closed_form_emit(struct closed_form *c, bool *live)
+{
+    struct scev_loop *l = c->l;
+
+    for (uint64_t k = 0; k < l->vars_count; ++k) {
+        if (l->vars[k] == l->i || !live[k]) {
+            continue;
+        }
+
+        struct loop_operand inc = closed_form_increment(c, k);
+
+        if (!inc.imm || inc.value != 0) {
+            loop_emit_store(&c->e, l->vars[k], ir_bin_init(TOK_PLUS, loop_int_sym(l->vars[k]), loop_operand_node(inc)));
+        }
+    }
+
+    /* The counter last, the sums above use its initial value. */
+    struct loop_operand advance = loop_emit_mul(&c->e, c->m, loop_imm((uint32_t) l->step));
+    loop_emit_store(&c->e, l->i, ir_bin_init(TOK_PLUS, loop_int_sym(l->i), loop_operand_node(advance)));
+}
+
+/* The emitted code, put in front of the body, is compared with the
+   loop, see smt_verify_loop(). The invariant is the same formula for
+   j iterations instead of M, emitted aside, in a scratch function. */
+static void closed_form_verify(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c)
+{
+    uint64_t          mark     = loop_emit_mark();
+    struct ir_node   *end      = ir_jump_init(0);
+    struct ir_fn_decl scratch  = { .name = decl->name, .body = end };
+    uint64_t          observed[SCEV_MAX_VARS] = {0};
+    uint64_t          observed_count          = 0;
+    char              name[128]               = {0};
+    struct closed_form s = {
+        .l = l,
+        .e = { .decl = &scratch, .pos = end, .depth = c->e.depth },
+        .m = loop_sym(loop_emit_fresh())
+    };
+
+    closed_form_emit(&s, live);
+
+    for (uint64_t k = 0; k < l->vars_count; ++k) {
+        if (l->vars[k] == l->i || live[k]) {
+            observed[observed_count++] = l->vars[k];
+        }
+    }
+
+    /* What the analysis knows about the counter on entry. */
+    struct smt_fact pre = { .sym = l->i, .value = (uint32_t) l->init };
+
+    snprintf(name, sizeof (name), "closed_form %s line %d", decl->name, l->cond->line_no);
+
+    struct smt_loop_spec spec = {
+        .name           = name,
+        .header         = l->header,
+        .body           = l->body,
+        .latch          = l->latch,
+        .exit           = l->after,
+        .summary        = { scratch.body, end },
+        .summary_count  = s.m.sym,
+        .repl           = { c->e.first, l->body },
+        .trip_imm       = c->m.imm,
+        .trip           = c->m.value,
+        .trip_sym       = c->m.sym,
+        .observed       = observed,
+        .observed_count = observed_count,
+        .pre            = &pre,
+        .pre_count      = l->init_known,
+        .split          = l->period
+    };
+
+    smt_verify_loop(&spec);
+
+    for (struct ir_node *it = scratch.body; it;) {
+        struct ir_node *next = it->next;
+        ir_node_cleanup(it);
+        it = next;
+    }
+
+    loop_emit_rewind(mark);
+}
+
 static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
 {
     /* What is left is a block guarded by the loop condition, as deep
@@ -363,21 +447,11 @@ static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live
         c.m = loop_emit_bin(&c.e, TOK_MINUS, n, loop_sym(l->i));
     }
 
-    for (uint64_t k = 0; k < l->vars_count; ++k) {
-        if (l->vars[k] == l->i || !live[k]) {
-            continue;
-        }
+    closed_form_emit(&c, live);
 
-        struct loop_operand inc = closed_form_increment(&c, k);
-
-        if (!inc.imm || inc.value != 0) {
-            loop_emit_store(&c.e, l->vars[k], ir_bin_init(TOK_PLUS, loop_int_sym(l->vars[k]), loop_operand_node(inc)));
-        }
+    if (smt_verify_enabled()) {
+        closed_form_verify(decl, l, live, &c);
     }
-
-    /* The counter last, the sums above use its initial value. */
-    struct loop_operand advance = loop_emit_mul(&c.e, c.m, loop_imm((uint32_t) l->step));
-    loop_emit_store(&c.e, l->i, ir_bin_init(TOK_PLUS, loop_int_sym(l->i), loop_operand_node(advance)));
 
     /* The body runs once now and falls through to the exit. */
     struct ir_node *it = l->body;

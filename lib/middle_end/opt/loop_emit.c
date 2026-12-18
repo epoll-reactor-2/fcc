@@ -42,6 +42,21 @@ void loop_emit_begin(struct ir_fn_decl *decl)
     }
 }
 
+uint64_t loop_emit_fresh(void)
+{
+    return ++sym_max;
+}
+
+uint64_t loop_emit_mark(void)
+{
+    return sym_max;
+}
+
+void loop_emit_rewind(uint64_t mark)
+{
+    sym_max = mark;
+}
+
 void loop_insert_before(struct ir_fn_decl *decl, struct ir_node *pos, struct ir_node *ir)
 {
     ir->next = pos;

@@ -48,6 +48,13 @@ struct ir_node *loop_int_sym(uint64_t idx);
 struct ir_node *loop_int_imm(uint32_t value);
 struct ir_node *loop_operand_node(struct loop_operand o);
 
+/** New variable, not declared anywhere. */
+uint64_t loop_emit_fresh(void);
+/** Variables created after loop_emit_mark() are forgotten by
+    loop_emit_rewind(), their numbers are given out again. */
+uint64_t loop_emit_mark(void);
+void loop_emit_rewind(uint64_t mark);
+
 /** Put `ir` before `pos`. */
 void loop_insert_before(struct ir_fn_decl *decl, struct ir_node *pos, struct ir_node *ir);
 
