@@ -104,7 +104,7 @@ static bool closed_form_possible(struct ir_fn_decl *decl, struct scev_loop *l, b
     }
 
     /* Unknown bound: n - i iterations only for `i < n` by one. */
-    if (!l->count_known && (l->step != 1 || l->inclusive)) {
+    if (!l->count_known && l->step != 1) {
         return 0;
     }
 
@@ -441,10 +441,13 @@ static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live
         c.m = loop_imm((uint32_t) l->count);
     } else {
         struct loop_operand n = l->n->type == IR_IMM
-            ? loop_imm((uint32_t) ((struct ir_imm *) l->n->ir)->imm.__int)
+            ? loop_imm(((struct ir_imm *) l->n->ir)->imm.__int)
             : loop_sym(((struct ir_sym *) l->n->ir)->idx);
 
         c.m = loop_emit_bin(&c.e, TOK_MINUS, n, loop_sym(l->i));
+        if (l->inclusive) {
+            c.m = loop_emit_add(&c.e, c.m, loop_imm(1));
+        }
     }
 
     closed_form_emit(&c, live);
