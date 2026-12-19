@@ -5,14 +5,14 @@
  */
 
 #include "middle_end/ir/ir.h"
+#include "front_end/lex/data_type.h"
+#include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
-#include "middle_end/opt/opt.h"
 #include "middle_end/opt/local_array.h"
 #include "middle_end/opt/loop_eval.h"
-#include "front_end/lex/data_type.h"
-#include "front_end/lex/tok_type.h"
+#include "middle_end/opt/opt.h"
 #include "util/hashmap.h"
 #include <assert.h>
 #include <limits.h>
@@ -420,58 +420,18 @@ static void arrays_dead_stores_remove(struct ir_fn_decl *decl)
 /**********************************************
  **                Folding                   **
  **********************************************/
-/* Compute `l op r` as the target does. Operations which can trap or
-   whose result depends on the target are left alone. */
-static bool compute_int(enum token_type op, int32_t l, int32_t r, int32_t *out)
-{
-    uint32_t ul = (uint32_t) l;
-    uint32_t ur = (uint32_t) r;
-
-    switch (op) {
-    case TOK_AND:     *out = l && r; return 1;
-    case TOK_OR:      *out = l || r; return 1;
-    case TOK_XOR:     *out = (int32_t) (ul ^ ur); return 1;
-    case TOK_BIT_AND: *out = (int32_t) (ul & ur); return 1;
-    case TOK_BIT_OR:  *out = (int32_t) (ul | ur); return 1;
-    case TOK_EQ:      *out = l == r; return 1;
-    case TOK_NEQ:     *out = l != r; return 1;
-    case TOK_GT:      *out = l  > r; return 1;
-    case TOK_LT:      *out = l  < r; return 1;
-    case TOK_GE:      *out = l >= r; return 1;
-    case TOK_LE:      *out = l <= r; return 1;
-    /* Two's complement wrap around, as the target does. */
-    case TOK_PLUS:    *out = (int32_t) (ul + ur); return 1;
-    case TOK_MINUS:   *out = (int32_t) (ul - ur); return 1;
-    case TOK_STAR:    *out = (int32_t) (ul * ur); return 1;
-    case TOK_SHL:
-    case TOK_SHR:
-        if (r < 0 || r > 31)
-            return 0;
-        *out = op == TOK_SHL
-            ? (int32_t) (ul << r)
-            : l >> r;
-        return 1;
-    case TOK_SLASH:
-    case TOK_MOD:
-        /* Division by zero must still happen at run time. */
-        if (r == 0 || (l == INT32_MIN && r == -1))
-            return 0;
-        *out = op == TOK_SLASH ? l / r : l % r;
-        return 1;
-    default:
-        return 0;
-    }
-}
 
 static bool imm_int(struct ir_node *ir, int32_t *value)
 {
-    if (ir->type != IR_IMM)
+    if (ir->type != IR_IMM) {
         return 0;
+    }
 
     struct ir_imm *imm = ir->ir;
 
-    if (imm->type != IMM_INT)
+    if (imm->type != IMM_INT) {
         return 0;
+    }
 
     *value = imm->imm.__int;
     return 1;
@@ -479,13 +439,15 @@ static bool imm_int(struct ir_node *ir, int32_t *value)
 
 static bool imm_float(struct ir_node *ir, float *value)
 {
-    if (ir->type != IR_IMM)
+    if (ir->type != IR_IMM) {
         return 0;
+    }
 
     struct ir_imm *imm = ir->ir;
 
-    if (imm->type != IMM_FLOAT)
+    if (imm->type != IMM_FLOAT) {
         return 0;
+    }
 
     *value = imm->imm.__float;
     return 1;
@@ -534,10 +496,11 @@ static void fold_expr(struct ir_node **slot)
 
     switch (ir->type) {
     case IR_SYM:
-        if (const_get(ir->ir, &v) || element_load(ir->ir, &v))
+        if (const_get(ir->ir, &v) || element_load(ir->ir, &v)) {
             replace_with_imm(slot, v);
-        else if (const_get_float(ir->ir, &fv))
+        } else if (const_get_float(ir->ir, &fv)) {
             replace_with_float(slot, fv);
+        }
         break;
     case IR_BIN: {
         struct ir_bin *bin = ir->ir;
@@ -547,13 +510,14 @@ static void fold_expr(struct ir_node **slot)
 
         if (imm_int(bin->lhs, &l) &&
             imm_int(bin->rhs, &r) &&
-            compute_int(bin->op, l, r, &v))
+            ir_eval_bin_imm(bin->op, l, r, &v)) {
             replace_with_imm(slot, v);
-        else if (imm_float(bin->lhs, &fl) && imm_float(bin->rhs, &fr)) {
-            if (loop_eval_float_arith(bin->op, fl, fr, &fv))
+        } else if (imm_float(bin->lhs, &fl) && imm_float(bin->rhs, &fr)) {
+            if (loop_eval_float_arith(bin->op, fl, fr, &fv)) {
                 replace_with_float(slot, fv);
-            else if (loop_eval_float_cmp(bin->op, fl, fr, &v))
+            } else if (loop_eval_float_cmp(bin->op, fl, fr, &v)) {
                 replace_with_imm(slot, v);
+            }
         }
         break;
     }
@@ -579,35 +543,39 @@ static void fold_store(struct ir_store *store)
 
     address_record(store);
 
-    if (sym_tracked_as(dst, D_T_INT) && imm_int(store->body, &v))
+    if (sym_tracked_as(dst, D_T_INT) && imm_int(store->body, &v)) {
         const_put(dst, v);
-    else if (sym_tracked_as(dst, D_T_FLOAT) && imm_float(store->body, &fv))
+    } else if (sym_tracked_as(dst, D_T_FLOAT) && imm_float(store->body, &fv)) {
         const_put_float(dst, fv);
-    else
+    } else {
         /* Only relevant without SSA: next uses of the symbol
            see a value different from the one known before. */
         const_forget(dst);
+    }
 }
 
 static void fold_ret(struct ir_ret *ret)
 {
-    if (ret->body)
+    if (ret->body) {
         fold_expr(&ret->body);
+    }
 }
 
 static bool value_of(struct ir_node *ir, int32_t *value)
 {
-    if (imm_int(ir, value))
+    if (imm_int(ir, value)) {
         return 1;
-
+    }
+ 
     return ir->type == IR_SYM &&
            (const_get(ir->ir, value) || element_load(ir->ir, value));
 }
 
 static bool float_value_of(struct ir_node *ir, float *value)
 {
-    if (imm_float(ir, value))
+    if (imm_float(ir, value)) {
         return 1;
+    }
 
     return ir->type == IR_SYM && const_get_float(ir->ir, value);
 }
@@ -620,11 +588,13 @@ static bool cond_value(struct ir_bin *bin, int32_t *value)
     float   fl = 0;
     float   fr = 0;
 
-    if (value_of(bin->lhs, &l) && value_of(bin->rhs, &r))
-        return compute_int(bin->op, l, r, value);
+    if (value_of(bin->lhs, &l) && value_of(bin->rhs, &r)) {
+        return ir_eval_bin_imm(bin->op, l, r, value);
+    }
 
-    if (float_value_of(bin->lhs, &fl) && float_value_of(bin->rhs, &fr))
+    if (float_value_of(bin->lhs, &fl) && float_value_of(bin->rhs, &fr)) {
         return loop_eval_float_cmp(bin->op, fl, fr, value);
+    }
 
     return 0;
 }
@@ -646,19 +616,23 @@ static void cond_unnest(struct ir_node *ir)
     uint64_t        depth = ir->meta.block_depth;
 
     /* Phi nodes of the join point. */
-    while (x && x->prev && x->prev->type == IR_PHI)
+    while (x && x->prev && x->prev->type == IR_PHI) {
         x = x->prev;
-
-    if (!x || !x->prev || x->prev->type == IR_JUMP)
-        return;
-
-    for (struct ir_node *it = ir; it != x; it = it->next) {
-        if (!it || it->meta.block_depth < depth)
-            return;
     }
 
-    for (struct ir_node *it = ir; it != x; it = it->next)
+    if (!x || !x->prev || x->prev->type == IR_JUMP) {
+        return;
+    }
+
+    for (struct ir_node *it = ir; it != x; it = it->next) {
+        if (!it || it->meta.block_depth < depth) {
+            return;
+        }
+    }
+
+    for (struct ir_node *it = ir; it != x; it = it->next) {
         it->meta.block_depth = meta_block_depth_outer(it->meta.block_depth);
+    }
 }
 
 /* A condition with known outcome is either always taken, and becomes
@@ -673,8 +647,9 @@ static struct ir_node *fold_cond(struct ir_fn_decl *decl, struct ir_node *ir)
 
     /* Conditions require a binary operator, so operands are not
        replaced one by one, only the outcome is used. */
-    if (!cond_value(cond->cond->ir, &v))
+    if (!cond_value(cond->cond->ir, &v)) {
         return ir;
+    }
 
     if (v) {
         cond_unnest(ir);
@@ -824,6 +799,7 @@ void ir_opt_fold(struct ir_unit *ir)
     hashmap_destroy(&elems);
     local_arrays_cleanup();
 
-    if (cfg_changed)
+    if (cfg_changed) {
         ir_ssa_restore(ir);
+    }
 }

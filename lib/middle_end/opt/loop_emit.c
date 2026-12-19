@@ -8,6 +8,7 @@
 #include "front_end/lex/data_type.h"
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/scev.h"
 #include <string.h>
@@ -118,7 +119,7 @@ struct loop_operand loop_emit_bin(struct loop_emitter *e, int op, struct loop_op
 {
     int32_t v = 0;
 
-    if (l.imm && r.imm && scev_compute_int(op, (int32_t) l.value, (int32_t) r.value, &v)) {
+    if (l.imm && r.imm && ir_eval_bin_imm(op, (int32_t) l.value, (int32_t) r.value, &v)) {
         return loop_imm((uint32_t) v);
     }
 

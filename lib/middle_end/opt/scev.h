@@ -148,10 +148,6 @@ bool     scev_atom_eq(struct scev_atom a, struct scev_atom b);
 uint32_t scev_linear_coef(const struct scev_linear *l, struct scev_atom a);
 bool     scev_linear_eq(const struct scev_linear *a, const struct scev_linear *b);
 
-/** Compute `l op r` on `int` as the target does. Operations which
-    can trap or which are not defined are not computed. */
-bool scev_compute_int(int op, int32_t l, int32_t r, int32_t *out);
-
 /** Is SSA form computed for `decl`? Loop analysis relies on the
     dominator tree it comes with. */
 bool scev_ssa_computed(struct ir_fn_decl *decl);

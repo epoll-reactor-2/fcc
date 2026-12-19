@@ -1171,7 +1171,7 @@ static bool eval_run(struct eval *e)
         }
         case EVAL_INT:
             if (!l->defined || !r->defined ||
-                !scev_compute_int(op->op, l->value.i, r->value.i, &dst->value.i)) {
+                !ir_eval_bin_imm(op->op, l->value.i, r->value.i, &dst->value.i)) {
                 return 0;
             }
             break;

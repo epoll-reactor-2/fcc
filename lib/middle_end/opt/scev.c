@@ -49,6 +49,7 @@
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/dom.h"
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_ops.h"
 #include "util/alloc.h"
 #include "util/hashmap.h"
 #include "util/vector.h"
@@ -57,7 +58,7 @@
 /**********************************************
  **            Linear expressions            **
  **********************************************/
-static struct scev_linear lin_const(uint32_t c)
+static struct scev_linear scev_linear_const(uint32_t c)
 {
     struct scev_linear l = {
         .ok = 1,
@@ -66,7 +67,7 @@ static struct scev_linear lin_const(uint32_t c)
     return l;
 }
 
-static struct scev_linear lin_opaque()
+static struct scev_linear scev_linear_opaque()
 {
     struct scev_linear l = { .ok = 0 };
     return l;
@@ -77,7 +78,7 @@ bool scev_atom_eq(struct scev_atom a, struct scev_atom b)
     return a.sym == b.sym && a.start == b.start && a.pw == b.pw;
 }
 
-static void lin_add_term(struct scev_linear *l, struct scev_atom a, uint32_t c)
+static void scev_linear_add_term(struct scev_linear *l, struct scev_atom a, uint32_t c)
 {
     for (int i = 0; i < l->n; ++i) {
         if (scev_atom_eq(l->atom[i], a)) {
@@ -96,53 +97,53 @@ static void lin_add_term(struct scev_linear *l, struct scev_atom a, uint32_t c)
     ++l->n;
 }
 
-static struct scev_linear lin_atom(uint64_t sym, bool start)
+static struct scev_linear scev_linear_atom(uint64_t sym, bool start)
 {
-    struct scev_linear l = lin_const(0);
+    struct scev_linear l = scev_linear_const(0);
     struct scev_atom   a = { .sym = sym, .start = start };
 
-    lin_add_term(&l, a, 1);
+    scev_linear_add_term(&l, a, 1);
     return l;
 }
 
 /* l + k * r */
-static struct scev_linear lin_add(struct scev_linear l, struct scev_linear r, uint32_t k)
+static struct scev_linear scev_linear_add(struct scev_linear l, struct scev_linear r, uint32_t k)
 {
     if (!l.ok || !r.ok) {
-        return lin_opaque();
+        return scev_linear_opaque();
     }
 
     l.c0 += k * r.c0;
 
     for (int i = 0; i < r.n; ++i) {
-        lin_add_term(&l, r.atom[i], k * r.c[i]);
+        scev_linear_add_term(&l, r.atom[i], k * r.c[i]);
     }
 
     return l;
 }
 
-static struct scev_linear lin_scale(struct scev_linear l, uint32_t k)
+static struct scev_linear scev_linear_scale(struct scev_linear l, uint32_t k)
 {
-    return lin_add(lin_const(0), l, k);
+    return scev_linear_add(scev_linear_const(0), l, k);
 }
 
 /* a * b, where both are polynomials in the counter at the beginning
    of the iteration (atoms `counter`^(pw + 1)) and constants. Anything
    else multiplied by a non-constant is opaque. */
-static struct scev_linear lin_mul_poly(uint64_t counter, struct scev_linear a, struct scev_linear b)
+static struct scev_linear scev_linear_mul_poly(uint64_t counter, struct scev_linear a, struct scev_linear b)
 {
-    struct scev_linear r = lin_const(a.c0 * b.c0);
+    struct scev_linear r = scev_linear_const(a.c0 * b.c0);
 
     if (!a.ok || !b.ok) {
-        return lin_opaque();
+        return scev_linear_opaque();
     }
 
     for (int t = 0; t < a.n; ++t) {
-        lin_add_term(&r, a.atom[t], a.c[t] * b.c0);
+        scev_linear_add_term(&r, a.atom[t], a.c[t] * b.c0);
     }
 
     for (int u = 0; u < b.n; ++u) {
-        lin_add_term(&r, b.atom[u], b.c[u] * a.c0);
+        scev_linear_add_term(&r, b.atom[u], b.c[u] * a.c0);
     }
 
     for (int t = 0; t < a.n; ++t) {
@@ -155,24 +156,24 @@ static struct scev_linear lin_mul_poly(uint64_t counter, struct scev_linear a, s
             }
 
             if (!x.start || !y.start || x.sym != counter || y.sym != counter) {
-                return lin_opaque();
+                return scev_linear_opaque();
             }
 
             /* i^(x.pw + 1) * i^(y.pw + 1) = i^(x.pw + y.pw + 2) */
             if (x.pw + y.pw + 2 > SCEV_MAX_POW) {
-                return lin_opaque();
+                return scev_linear_opaque();
             }
 
             struct scev_atom p = { .sym = counter, .start = 1, .pw = (uint8_t) (x.pw + y.pw + 1) };
 
-            lin_add_term(&r, p, a.c[t] * b.c[u]);
+            scev_linear_add_term(&r, p, a.c[t] * b.c[u]);
         }
     }
 
-    return r.ok ? r : lin_opaque();
+    return r.ok ? r : scev_linear_opaque();
 }
 
-static bool lin_is_poly(const struct scev_linear *l)
+static bool scev_linear_is_poly(const struct scev_linear *l)
 {
     for (int i = 0; i < l->n; ++i) {
         if (l->c[i] != 0 && l->atom[i].pw != 0) {
@@ -182,7 +183,7 @@ static bool lin_is_poly(const struct scev_linear *l)
     return 0;
 }
 
-static bool lin_is_const(const struct scev_linear *l)
+static bool scev_linear_is_const(const struct scev_linear *l)
 {
     if (!l->ok) {
         return 0;
@@ -229,46 +230,6 @@ bool scev_linear_eq(const struct scev_linear *a, const struct scev_linear *b)
     return 1;
 }
 
-bool scev_compute_int(int op, int32_t l, int32_t r, int32_t *out)
-{
-    uint32_t ul = (uint32_t) l;
-    uint32_t ur = (uint32_t) r;
-
-    switch (op) {
-    case TOK_AND:     *out = l && r; return 1;
-    case TOK_OR:      *out = l || r; return 1;
-    case TOK_XOR:     *out = (int32_t) (ul ^ ur); return 1;
-    case TOK_BIT_AND: *out = (int32_t) (ul & ur); return 1;
-    case TOK_BIT_OR:  *out = (int32_t) (ul | ur); return 1;
-    case TOK_EQ:      *out = l == r; return 1;
-    case TOK_NEQ:     *out = l != r; return 1;
-    case TOK_GT:      *out = l  > r; return 1;
-    case TOK_LT:      *out = l  < r; return 1;
-    case TOK_GE:      *out = l >= r; return 1;
-    case TOK_LE:      *out = l <= r; return 1;
-    case TOK_PLUS:    *out = (int32_t) (ul + ur); return 1;
-    case TOK_MINUS:   *out = (int32_t) (ul - ur); return 1;
-    case TOK_STAR:    *out = (int32_t) (ul * ur); return 1;
-    case TOK_SHL:
-    case TOK_SHR:
-        if (r < 0 || r > 31) {
-            return 0;
-        }
-        /* Arithmetic shift, as the target does. */
-        *out = op == TOK_SHL ? (int32_t) (ul << r) : l >> r;
-        return 1;
-    case TOK_SLASH:
-    case TOK_MOD:
-        if (r == 0 || (l == INT32_MIN && r == -1)) {
-            return 0;
-        }
-        *out = op == TOK_SLASH ? l / r : l % r;
-        return 1;
-    default:
-        return 0;
-    }
-}
-
 /**********************************************
  **             Scalar variables             **
  **********************************************/
@@ -277,7 +238,7 @@ bool scev_compute_int(int op, int32_t l, int32_t r, int32_t *out)
    Value: its type. Scalar evolution is about `int` ones only. */
 static hashmap_t scalars;
 
-static void scalars_add(struct ir_node *ir)
+static void scev_scalars_add(struct ir_node *ir)
 {
     if (ir->type != IR_ALLOCA) {
         return;
@@ -291,7 +252,7 @@ static void scalars_add(struct ir_node *ir)
 }
 
 /* Drop from scalars if '*sym' or '&sym'. */
-static void scalars_drop_expr(struct ir_node *ir)
+static void scev_scalars_drop_expr(struct ir_node *ir)
 {
     if (!ir) {
         return;
@@ -306,12 +267,12 @@ static void scalars_drop_expr(struct ir_node *ir)
         break;
     }
     case IR_BIN:
-        scalars_drop_expr(((struct ir_bin *) ir->ir)->lhs);
-        scalars_drop_expr(((struct ir_bin *) ir->ir)->rhs);
+        scev_scalars_drop_expr(((struct ir_bin *) ir->ir)->lhs);
+        scev_scalars_drop_expr(((struct ir_bin *) ir->ir)->rhs);
         break;
     case IR_FN_CALL:
         for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next) {
-            scalars_drop_expr(a);
+            scev_scalars_drop_expr(a);
         }
         break;
     default:
@@ -324,28 +285,28 @@ void scev_fn_begin(struct ir_fn_decl *decl)
     hashmap_reset(&scalars, 128);
 
     for (struct ir_node *it = decl->args; it; it = it->next) {
-        scalars_add(it);
+        scev_scalars_add(it);
     }
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
-        scalars_add(it);
+        scev_scalars_add(it);
     }
 
     /* Address taken or dereferenced: may change behind our back. */
     for (struct ir_node *it = decl->body; it; it = it->next) {
         switch (it->type) {
         case IR_STORE:
-            scalars_drop_expr(((struct ir_store *) it->ir)->idx);
-            scalars_drop_expr(((struct ir_store *) it->ir)->body);
+            scev_scalars_drop_expr(((struct ir_store *) it->ir)->idx);
+            scev_scalars_drop_expr(((struct ir_store *) it->ir)->body);
             break;
         case IR_COND:
-            scalars_drop_expr(((struct ir_cond *) it->ir)->cond);
+            scev_scalars_drop_expr(((struct ir_cond *) it->ir)->cond);
             break;
         case IR_RET:
-            scalars_drop_expr(((struct ir_ret *) it->ir)->body);
+            scev_scalars_drop_expr(((struct ir_ret *) it->ir)->body);
             break;
         case IR_FN_CALL:
-            scalars_drop_expr(it);
+            scev_scalars_drop_expr(it);
             break;
         default:
             break;
@@ -370,7 +331,7 @@ bool scev_scalar_type(uint64_t sym, enum data_type *dt)
     return ok;
 }
 
-static bool scalar_sym(struct ir_node *ir)
+static bool scev_scalar_sym(struct ir_node *ir)
 {
     enum data_type dt = D_T_UNKNOWN;
 
@@ -381,7 +342,7 @@ static bool scalar_sym(struct ir_node *ir)
     return !sym->deref && !sym->addr_of && scev_scalar_type(sym->idx, &dt) && dt == D_T_INT;
 }
 
-static bool int_imm(struct ir_node *ir, int32_t *value)
+static bool scev_int_imm(struct ir_node *ir, int32_t *value)
 {
     if (!ir || ir->type != IR_IMM) {
         return 0;
@@ -394,25 +355,25 @@ static bool int_imm(struct ir_node *ir, int32_t *value)
     return 1;
 }
 
-static bool leaf(struct ir_node *ir)
+static bool scev_leaf(struct ir_node *ir)
 {
     int32_t v = 0;
-    return int_imm(ir, &v) || scalar_sym(ir);
+    return scev_int_imm(ir, &v) || scev_scalar_sym(ir);
 }
 
 /* Leaf, or binary operation of leaves. */
-static bool expr_simple(struct ir_node *ir)
+static bool scev_expr_simple(struct ir_node *ir)
 {
     if (ir->type == IR_BIN) {
         struct ir_bin *bin = ir->ir;
-        return leaf(bin->lhs) && leaf(bin->rhs);
+        return scev_leaf(bin->lhs) && scev_leaf(bin->rhs);
     }
 
-    return leaf(ir);
+    return scev_leaf(ir);
 }
 
 /* Division by zero must still happen at run time. */
-static bool expr_traps(struct ir_node *ir)
+static bool scev_expr_traps(struct ir_node *ir)
 {
     if (ir->type != IR_BIN) {
         return 0;
@@ -425,13 +386,13 @@ static bool expr_traps(struct ir_node *ir)
         return 0;
     }
 
-    return !int_imm(bin->rhs, &r) || r == 0 || r == -1;
+    return !scev_int_imm(bin->rhs, &r) || r == 0 || r == -1;
 }
 
 /**********************************************
  **               Loop shape                 **
  **********************************************/
-static struct ir_node *real_next(struct ir_node *ir)
+static struct ir_node *scev_real_next(struct ir_node *ir)
 {
     struct ir_node *it = ir->next;
 
@@ -461,11 +422,13 @@ bool scev_loop_cmp_sym(struct scev_loop *l, uint64_t *sym)
         return 0;
     }
 
-    *sym = ((struct ir_sym *) ((struct ir_store *) l->cmp->ir)->idx->ir)->idx;
+    struct ir_store *store  = l->cmp->ir;
+    struct ir_sym   *symbol = store->idx->ir;
+    *sym = symbol->idx;
     return 1;
 }
 
-static struct ir_bin *loop_cmp(struct scev_loop *l)
+static struct ir_bin *scev_loop_cmp(struct scev_loop *l)
 {
     return l->cmp
         ? ((struct ir_store *) l->cmp->ir)->body->ir
@@ -473,7 +436,7 @@ static struct ir_bin *loop_cmp(struct scev_loop *l)
 }
 
 /* Header: [t = X op Y], if t != 0 / if X op Y, jmp E. */
-static bool loop_header(struct scev_loop *l)
+static bool scev_loop_header(struct scev_loop *l)
 {
     struct ir_node *it  = l->header;
     struct ir_bin  *cmp = NULL;
@@ -493,12 +456,12 @@ static bool loop_header(struct scev_loop *l)
         struct ir_bin   *test  = cond->cond->ir;
         int32_t          zero  = 1;
 
-        if (!scalar_sym(store->idx) || store->body->type != IR_BIN) {
+        if (!scev_scalar_sym(store->idx) || store->body->type != IR_BIN) {
             return 0;
         }
 
         if (test->op != TOK_NEQ ||
-            !int_imm(test->rhs, &zero) || zero != 0 ||
+            !scev_int_imm(test->rhs, &zero) || zero != 0 ||
             test->lhs->type != IR_SYM ||
             ((struct ir_sym *) test->lhs->ir)->idx != ((struct ir_sym *) store->idx->ir)->idx) {
             return 0;
@@ -521,7 +484,7 @@ static bool loop_header(struct scev_loop *l)
     }
 
     l->body  = l->exit->next;
-    l->after = real_next(l->latch);
+    l->after = scev_real_next(l->latch);
 
     if (((struct ir_cond *) l->cond->ir)->target != l->body ||
         ((struct ir_jump *) l->exit->ir)->target != l->after ||
@@ -541,13 +504,13 @@ static bool loop_header(struct scev_loop *l)
         return 0;
     }
 
-    return leaf(cmp->lhs) && leaf(cmp->rhs);
+    return scev_leaf(cmp->lhs) && scev_leaf(cmp->rhs);
 }
 
 /* Control enters the loop only through the condition and comes back
    only through the back edge. Branches inside of the body are checked
    by loop_body_scan(). */
-static bool loop_entries(struct ir_fn_decl *decl, struct scev_loop *l)
+static bool scev_loop_entries(struct ir_fn_decl *decl, struct scev_loop *l)
 {
     hashmap_t inside = {0};
     bool      ok     = 1;
@@ -584,7 +547,7 @@ static bool loop_entries(struct ir_fn_decl *decl, struct scev_loop *l)
 }
 
 /* Is `target` after `from`, but not after the latch? */
-static bool loop_forward(struct scev_loop *l, hashmap_t *pos, struct ir_node *from, struct ir_node *target)
+static bool scev_loop_forward(struct scev_loop *l, hashmap_t *pos, struct ir_node *from, struct ir_node *target)
 {
     bool     ok_from   = 0;
     bool     ok_target = 0;
@@ -599,7 +562,7 @@ static bool loop_forward(struct scev_loop *l, hashmap_t *pos, struct ir_node *fr
 
 /* The body consists of stores to scalar variables of simple
    expressions, and forward branches inside of the body. */
-static bool loop_body_scan(struct scev_loop *l)
+static bool scev_loop_body_scan(struct scev_loop *l)
 {
     hashmap_t pos = {0};
     uint64_t  k   = 0;
@@ -621,12 +584,12 @@ static bool loop_body_scan(struct scev_loop *l)
         case IR_STORE: {
             struct ir_store *store = it->ir;
 
-            if (!scalar_sym(store->idx) || !expr_simple(store->body)) {
+            if (!scev_scalar_sym(store->idx) || !scev_expr_simple(store->body)) {
                 ok = 0;
                 break;
             }
 
-            if (expr_traps(store->body)) {
+            if (scev_expr_traps(store->body)) {
                 l->traps = 1;
             }
 
@@ -648,14 +611,14 @@ static bool loop_body_scan(struct scev_loop *l)
 
             l->straight = 0;
             ok = cond->cond->type == IR_BIN &&
-                 expr_simple(cond->cond) &&
-                 !expr_traps(cond->cond) &&
-                 loop_forward(l, &pos, it, cond->target);
+                 scev_expr_simple(cond->cond) &&
+                 !scev_expr_traps(cond->cond) &&
+                 scev_loop_forward(l, &pos, it, cond->target);
             break;
         }
         case IR_JUMP:
             l->straight = 0;
-            ok = loop_forward(l, &pos, it, ((struct ir_jump *) it->ir)->target);
+            ok = scev_loop_forward(l, &pos, it, ((struct ir_jump *) it->ir)->target);
             break;
         default:
             ok = 0;
@@ -707,38 +670,37 @@ struct scev_walk {
     uint32_t           need;
 };
 
-static struct scev_val val_of(struct scev_linear lin)
+static struct scev_val scev_val_of(struct scev_linear lin)
 {
-    struct scev_val v = { .lin = lin };
-    return v;
+    return (struct scev_val) { .lin = lin };
 }
 
-static struct scev_val walk_leaf(struct scev_walk *w, struct ir_node *ir)
+static struct scev_val scev_walk_leaf(struct scev_walk *w, struct ir_node *ir)
 {
     int32_t  v   = 0;
     uint64_t pos = 0;
 
-    if (int_imm(ir, &v)) {
-        return val_of(lin_const((uint32_t) v));
+    if (scev_int_imm(ir, &v)) {
+        return scev_val_of(scev_linear_const((uint32_t) v));
     }
 
     uint64_t sym = ((struct ir_sym *) ir->ir)->idx;
 
     if (scev_loop_writes(w->l, sym, &pos)) {
         if (w->set[pos]) {
-            struct scev_val val = val_of(w->env[pos]);
+            struct scev_val val = scev_val_of(w->env[pos]);
             val.signdep = w->signdep[pos];
             return val;
         }
-        return val_of(lin_atom(sym, 1));
+        return scev_val_of(scev_linear_atom(sym, 1));
     }
 
-    return val_of(lin_atom(sym, 0));
+    return scev_val_of(scev_linear_atom(sym, 0));
 }
 
-static bool val_const(struct scev_val *v, int32_t *c)
+static bool scev_val_const(struct scev_val *v, int32_t *c)
 {
-    if (!lin_is_const(&v->lin)) {
+    if (!scev_linear_is_const(&v->lin)) {
         return 0;
     }
 
@@ -747,7 +709,7 @@ static bool val_const(struct scev_val *v, int32_t *c)
 }
 
 /* Is `v` the counter at the beginning of the iteration plus `*c`? */
-static bool val_counter(struct scev_walk *w, struct scev_val *v, int32_t *c)
+static bool scev_val_counter(struct scev_walk *w, struct scev_val *v, int32_t *c)
 {
     struct scev_atom i = { .sym = w->l->i, .start = 1 };
 
@@ -766,7 +728,7 @@ static bool val_counter(struct scev_walk *w, struct scev_val *v, int32_t *c)
 }
 
 /* Value used in a way which depends on its sign. */
-static void val_use(struct scev_walk *w, struct scev_val *v)
+static void scev_val_use(struct scev_walk *w, struct scev_val *v)
 {
     if (v->signdep) {
         w->l->nonneg = 1;
@@ -774,18 +736,18 @@ static void val_use(struct scev_walk *w, struct scev_val *v)
 }
 
 /* Periodic value of the counter: i % p, i & m. */
-static int walk_periodic(struct scev_walk *w, struct ir_bin *bin, struct scev_val *a, struct scev_val *b, struct scev_val *out)
+static int scev_walk_periodic(struct scev_walk *w, struct ir_bin *bin, struct scev_val *a, struct scev_val *b, struct scev_val *out)
 {
     int32_t  c = 0;
     int32_t  k = 0;
     uint32_t p = 0;
 
-    *out = val_of(lin_opaque());
+    *out = scev_val_of(scev_linear_opaque());
 
     if (bin->op == TOK_MOD) {
         /* Wrap around of i + c breaks the period, unless it is
            a power of two. Plain counter only. */
-        if (!val_counter(w, a, &c) || c != 0 || !val_const(b, &k) || k <= 0 || k > SCEV_MAX_PERIOD) {
+        if (!scev_val_counter(w, a, &c) || c != 0 || !scev_val_const(b, &k) || k <= 0 || k > SCEV_MAX_PERIOD) {
             return EVAL_OK;
         }
         p = (uint32_t) k;
@@ -793,9 +755,8 @@ static int walk_periodic(struct scev_walk *w, struct ir_bin *bin, struct scev_va
         /* i & m depends on the bits of i below the highest bit of m,
            which are the same for i and i mod 2^bits. Wrap around
            keeps them. */
-        if (val_counter(w, a, &c) && val_const(b, &k)) {
-        } else if (val_counter(w, b, &c) && val_const(a, &k)) {
-        } else {
+        if (!(scev_val_counter(w, a, &c) && scev_val_const(b, &k)) &&
+            !(scev_val_counter(w, b, &c) && scev_val_const(a, &k))) {
             return EVAL_OK;
         }
         if (k < 0 || k >= SCEV_MAX_PERIOD) {
@@ -815,85 +776,85 @@ static int walk_periodic(struct scev_walk *w, struct ir_bin *bin, struct scev_va
     if (bin->op == TOK_MOD) {
         uint32_t r = w->rho % p;
 
-        *out = val_of(lin_const(r));
+        *out = scev_val_of(scev_linear_const(r));
         out->signdep = r != 0;
     } else {
-        *out = val_of(lin_const((w->rho + (uint32_t) c) & (uint32_t) k));
+        *out = scev_val_of(scev_linear_const((w->rho + (uint32_t) c) & (uint32_t) k));
     }
 
     return EVAL_OK;
 }
 
-static int walk_eval(struct scev_walk *w, struct ir_node *ir, struct scev_val *out)
+static int scev_walk_eval(struct scev_walk *w, struct ir_node *ir, struct scev_val *out)
 {
     if (ir->type != IR_BIN) {
-        *out = walk_leaf(w, ir);
+        *out = scev_walk_leaf(w, ir);
         return EVAL_OK;
     }
 
     struct ir_bin  *bin = ir->ir;
-    struct scev_val a   = walk_leaf(w, bin->lhs);
-    struct scev_val b   = walk_leaf(w, bin->rhs);
+    struct scev_val a   = scev_walk_leaf(w, bin->lhs);
+    struct scev_val b   = scev_walk_leaf(w, bin->rhs);
     int32_t         ca  = 0;
     int32_t         cb  = 0;
-    bool            ka  = val_const(&a, &ca);
-    bool            kb  = val_const(&b, &cb);
+    bool            ka  = scev_val_const(&a, &ca);
+    bool            kb  = scev_val_const(&b, &cb);
     int32_t         r   = 0;
 
     /* `i % p` is not zero for both signs of `i`, if it is not zero
        for one of them. */
     if ((bin->op == TOK_EQ || bin->op == TOK_NEQ) && ka && kb &&
         ((a.signdep && cb == 0) || (b.signdep && ca == 0))) {
-        *out = val_of(lin_const(bin->op == TOK_NEQ));
+        *out = scev_val_of(scev_linear_const(bin->op == TOK_NEQ));
         return EVAL_OK;
     }
 
-    val_use(w, &a);
-    val_use(w, &b);
+    scev_val_use(w, &a);
+    scev_val_use(w, &b);
 
     if (ka && kb) {
-        *out = val_of(scev_compute_int(bin->op, ca, cb, &r) ? lin_const((uint32_t) r) : lin_opaque());
+        *out = scev_val_of(ir_eval_bin_imm(bin->op, ca, cb, &r) ? scev_linear_const((uint32_t) r) : scev_linear_opaque());
         return EVAL_OK;
     }
 
     switch (bin->op) {
     case TOK_PLUS:
-        *out = val_of(lin_add(a.lin, b.lin, 1));
+        *out = scev_val_of(scev_linear_add(a.lin, b.lin, 1));
         return EVAL_OK;
     case TOK_MINUS:
-        *out = val_of(lin_add(a.lin, b.lin, (uint32_t) -1));
+        *out = scev_val_of(scev_linear_add(a.lin, b.lin, (uint32_t) -1));
         return EVAL_OK;
     case TOK_STAR:
         if (ka) {
-            *out = val_of(lin_scale(b.lin, (uint32_t) ca));
+            *out = scev_val_of(scev_linear_scale(b.lin, (uint32_t) ca));
         } else if (kb) {
-            *out = val_of(lin_scale(a.lin, (uint32_t) cb));
+            *out = scev_val_of(scev_linear_scale(a.lin, (uint32_t) cb));
         } else {
-            *out = val_of(lin_mul_poly(w->l->i, a.lin, b.lin));
-            if (out->lin.ok && lin_is_poly(&out->lin)) {
+            *out = scev_val_of(scev_linear_mul_poly(w->l->i, a.lin, b.lin));
+            if (out->lin.ok && scev_linear_is_poly(&out->lin)) {
                 w->l->poly = 1;
             }
         }
         return EVAL_OK;
     case TOK_SHL:
         if (kb && cb >= 0 && cb <= 31) {
-            *out = val_of(lin_scale(a.lin, (uint32_t) 1 << cb));
+            *out = scev_val_of(scev_linear_scale(a.lin, (uint32_t) 1 << cb));
         } else {
-            *out = val_of(lin_opaque());
+            *out = scev_val_of(scev_linear_opaque());
         }
         return EVAL_OK;
     case TOK_MOD:
     case TOK_BIT_AND:
-        return walk_periodic(w, bin, &a, &b, out);
+        return scev_walk_periodic(w, bin, &a, &b, out);
     default:
-        *out = val_of(lin_opaque());
+        *out = scev_val_of(scev_linear_opaque());
         return EVAL_OK;
     }
 }
 
 /* Follow the body from its beginning to the latch. Every condition
    must be known on the way. Branches only go forward, so this ends. */
-static int walk(struct scev_walk *w)
+static int scev_walk(struct scev_walk *w)
 {
     struct scev_loop *l  = w->l;
     struct ir_node   *it = l->body;
@@ -907,7 +868,8 @@ static int walk(struct scev_walk *w)
             struct ir_store *store = it->ir;
             uint64_t         pos   = 0;
 
-            if ((rc = walk_eval(w, store->body, &v)) != EVAL_OK) {
+            rc = scev_walk_eval(w, store->body, &v);
+            if (rc != EVAL_OK) {
                 return rc;
             }
 
@@ -921,10 +883,11 @@ static int walk(struct scev_walk *w)
         case IR_COND: {
             struct ir_cond *cond = it->ir;
 
-            if ((rc = walk_eval(w, cond->cond, &v)) != EVAL_OK) {
+            rc = scev_walk_eval(w, cond->cond, &v);
+            if (rc != EVAL_OK) {
                 return rc;
             }
-            if (!val_const(&v, &c)) {
+            if (!scev_val_const(&v, &c)) {
                 return EVAL_FAIL;
             }
 
@@ -943,7 +906,7 @@ static int walk(struct scev_walk *w)
     return EVAL_OK;
 }
 
-static uint32_t gcd(uint32_t a, uint32_t b)
+static uint32_t scev_gcd(uint32_t a, uint32_t b)
 {
     while (b) {
         uint32_t t = a % b;
@@ -954,7 +917,7 @@ static uint32_t gcd(uint32_t a, uint32_t b)
 }
 
 /* Fill l->vals, finding the period on the way. */
-static bool loop_evolve(struct scev_loop *l)
+static bool scev_loop_evolve(struct scev_loop *l)
 {
     struct scev_walk *w = weak_malloc(sizeof (*w));
 
@@ -974,12 +937,12 @@ static bool loop_evolve(struct scev_loop *l)
             w->l   = l;
             w->rho = rho;
 
-            switch (walk(w)) {
+            switch (scev_walk(w)) {
             case EVAL_FAIL:
                 weak_free(w);
                 return 0;
             case EVAL_PERIOD: {
-                uint32_t p = l->period / gcd(l->period, w->need) * w->need;
+                uint32_t p = l->period / scev_gcd(l->period, w->need) * w->need;
 
                 if (p > SCEV_MAX_PERIOD) {
                     weak_free(w);
@@ -998,7 +961,7 @@ static bool loop_evolve(struct scev_loop *l)
             }
 
             for (uint64_t k = 0; k < l->vars_count; ++k) {
-                l->vals[rho][k] = w->set[k] ? w->env[k] : lin_atom(l->vars[k], 1);
+                l->vals[rho][k] = w->set[k] ? w->env[k] : scev_linear_atom(l->vars[k], 1);
 
                 if (w->set[k] && w->signdep[k]) {
                     l->vars_nonneg[k] = 1;
@@ -1051,9 +1014,9 @@ void scev_loop_live(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
  **********************************************/
 /* The counter is the variable of the condition changed by the loop.
    The bound is not changed by it. */
-static bool loop_counter_find(struct scev_loop *l)
+static bool scev_loop_counter_find(struct scev_loop *l)
 {
-    struct ir_bin  *cmp = loop_cmp(l);
+    struct ir_bin  *cmp = scev_loop_cmp(l);
     struct ir_node *i   = NULL;
 
     switch (cmp->op) {
@@ -1078,7 +1041,7 @@ static bool loop_counter_find(struct scev_loop *l)
 }
 
 /* The counter grows by the same positive constant on each path. */
-static bool loop_counter_step(struct scev_loop *l)
+static bool scev_loop_counter_step(struct scev_loop *l)
 {
     struct scev_atom start = { .sym = l->i, .start = 1 };
     uint64_t         pos   = 0;
@@ -1116,7 +1079,7 @@ static bool loop_counter_step(struct scev_loop *l)
 
 /* Constant value `sym` has when control reaches the loop, if the
    straight line code in front of the loop sets it. */
-static bool value_before(struct scev_loop *l, uint64_t sym, int32_t *value)
+static bool scev_value_before(struct scev_loop *l, uint64_t sym, int32_t *value)
 {
     struct ir_node *it = l->header->prev;
 
@@ -1135,7 +1098,7 @@ static bool value_before(struct scev_loop *l, uint64_t sym, int32_t *value)
             struct ir_sym   *dst   = store->idx->ir;
 
             if (!dst->deref && dst->idx == sym) {
-                return int_imm(store->body, value);
+                return scev_int_imm(store->body, value);
             }
             break;
         }
@@ -1154,21 +1117,22 @@ static bool value_before(struct scev_loop *l, uint64_t sym, int32_t *value)
     return 0;
 }
 
-static bool leaf_value(struct scev_loop *l, struct ir_node *ir, int32_t *value)
+static bool scev_leaf_value(struct scev_loop *l, struct ir_node *ir, int32_t *value)
 {
-    if (int_imm(ir, value)) {
+    if (scev_int_imm(ir, value)) {
         return 1;
     }
 
-    return value_before(l, ((struct ir_sym *) ir->ir)->idx, value);
+    struct ir_sym *sym = ir->ir;
+    return scev_value_before(l, sym->idx, value);
 }
 
 /* Number of iterations, when constant. */
-static bool loop_trip_count(struct scev_loop *l)
+static bool scev_loop_trip_count(struct scev_loop *l)
 {
     int32_t bound = 0;
 
-    if (!l->init_known || !leaf_value(l, l->n, &bound)) {
+    if (!l->init_known || !scev_leaf_value(l, l->n, &bound)) {
         return 0;
     }
     /* The counter must not wrap around before the end. */
@@ -1185,7 +1149,7 @@ static bool loop_trip_count(struct scev_loop *l)
 /**********************************************
  **                 Driver                   **
  **********************************************/
-static bool expr_reads(struct ir_node *ir, uint64_t sym)
+static bool scev_expr_reads(struct ir_node *ir, uint64_t sym)
 {
     if (!ir) {
         return 0;
@@ -1195,11 +1159,11 @@ static bool expr_reads(struct ir_node *ir, uint64_t sym)
     case IR_SYM:
         return ((struct ir_sym *) ir->ir)->idx == sym;
     case IR_BIN:
-        return expr_reads(((struct ir_bin *) ir->ir)->lhs, sym) ||
-               expr_reads(((struct ir_bin *) ir->ir)->rhs, sym);
+        return scev_expr_reads(((struct ir_bin *) ir->ir)->lhs, sym) ||
+               scev_expr_reads(((struct ir_bin *) ir->ir)->rhs, sym);
     case IR_FN_CALL:
         for (struct ir_node *a = ((struct ir_fn_call *) ir->ir)->args; a; a = a->next) {
-            if (expr_reads(a, sym)) {
+            if (scev_expr_reads(a, sym)) {
                 return 1;
             }
         }
@@ -1224,23 +1188,23 @@ bool scev_used_outside(struct ir_fn_decl *decl, struct scev_loop *l, uint64_t sy
                 struct ir_store *store = it->ir;
                 struct ir_sym   *dst   = store->idx->ir;
 
-                if (expr_reads(store->body, sym) || (dst->deref && dst->idx == sym)) {
+                if (scev_expr_reads(store->body, sym) || (dst->deref && dst->idx == sym)) {
                     return 1;
                 }
                 break;
             }
             case IR_COND:
-                if (expr_reads(((struct ir_cond *) it->ir)->cond, sym)) {
+                if (scev_expr_reads(((struct ir_cond *) it->ir)->cond, sym)) {
                     return 1;
                 }
                 break;
             case IR_RET:
-                if (expr_reads(((struct ir_ret *) it->ir)->body, sym)) {
+                if (scev_expr_reads(((struct ir_ret *) it->ir)->body, sym)) {
                     return 1;
                 }
                 break;
             case IR_FN_CALL:
-                if (expr_reads(it, sym)) {
+                if (scev_expr_reads(it, sym)) {
                     return 1;
                 }
                 break;
@@ -1268,11 +1232,11 @@ bool scev_loop_analyze_ex(struct ir_fn_decl *decl, struct ir_node *latch, struct
         return 0;
     }
 
-    if (!loop_header(l) || !loop_entries(decl, l) || !loop_body_scan(l) || !loop_counter_find(l)) {
+    if (!scev_loop_header(l) || !scev_loop_entries(decl, l) || !scev_loop_body_scan(l) || !scev_loop_counter_find(l)) {
         return 0;
     }
 
-    if (!loop_evolve(l) || !loop_counter_step(l)) {
+    if (!scev_loop_evolve(l) || !scev_loop_counter_step(l)) {
         scev_loop_free(l);
         return 0;
     }
@@ -1283,8 +1247,8 @@ bool scev_loop_analyze_ex(struct ir_fn_decl *decl, struct ir_node *latch, struct
         return 0;
     }
 
-    l->init_known  = value_before(l, l->i, &l->init);
-    l->count_known = loop_trip_count(l);
+    l->init_known  = scev_value_before(l, l->i, &l->init);
+    l->count_known = scev_loop_trip_count(l);
 
     return 1;
 }
