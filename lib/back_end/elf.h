@@ -159,11 +159,6 @@ void elf_init_symtab(
     uint64_t               syms_cnt
 );
 
-instr_vector_t *elf_lookup_section(
-    struct codegen_output *output,
-    const char            *section
-);
-
 void elf_init(struct elf_entry *e);
 void elf_exit(struct elf_entry *e);
 

@@ -1076,9 +1076,8 @@ static inline void back_end_native_bnez_far(int reg, int off)
     x86_64_branch_far(x86_64_cc_ne, reg, off);
 }
 
-static inline bool back_end_native_imm_fits(int imm)
+static inline bool back_end_native_imm_fits(unused int imm)
 {
-    (void) imm;
     return 1;
 }
 
@@ -1147,17 +1146,15 @@ static inline int back_end_native_frame_size(int usage, bool has_call)
     return back_end_align_to_16_bytes(usage + 8) - 8;
 }
 
-static inline void back_end_native_prologue(int frame, bool has_call)
+static inline void back_end_native_prologue(int frame, unused bool has_call)
 {
-    (void) has_call;
     if (frame) {
         back_end_native_addi(x86_64_reg_rsp, x86_64_reg_rsp, -frame);
     }
 }
 
-static inline void back_end_native_epilogue(int frame, bool has_call)
+static inline void back_end_native_epilogue(int frame, unused bool has_call)
 {
-    (void) has_call;
     if (frame) {
         back_end_native_addi(x86_64_reg_rsp, x86_64_reg_rsp, frame);
     }

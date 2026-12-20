@@ -12,17 +12,17 @@
 #include <stdint.h>
 
 /** This IR storage mapping variable name to its IR index.
-   
+
     Preconditions
       1: Types are checked during analysis.
     Operations
       1: Push variable index (number) assicoated with its textual name (string).
       2: Get variable index (number) by string.
-   
+
     \note
       1: There is no scope separation as in front-end
-         AST storage, so it does not makes sence to do that
-         since each variable in IR is unique (incremental). */
+         AST storage, so it does not make sense to go this way
+         since each IR variable is uniquely indexed. */
 void ir_storage_init();
 void ir_storage_reset();
 
@@ -42,7 +42,6 @@ void ir_storage_push(
     struct ir_node *ir
 );
 
-wur struct ir_storage_record *
-ir_storage_get (const char *name);
+wur struct ir_storage_record *ir_storage_get(const char *name);
 
 #endif // WEAK_COMPILER_MIDDLE_END_IR_STORAGE_H

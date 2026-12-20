@@ -455,22 +455,6 @@ void elf_init_symtab(
     elf_init_section(output, ".symtab", syms_cnt * ELF_SYMTAB_ENTSIZE);
 }
 
-instr_vector_t *elf_lookup_section(
-    struct codegen_output *output,
-    const char            *section
-) {
-    section_vector_t *v = &output->sections;
-
-    vector_foreach(*v, i) {
-        struct elf_section *s = &vector_at(*v, i);
-
-        if (!strcmp(s->name, section))
-            return &s->instrs;
-    }
-
-    weak_unreachable("Cannot find `%s` section", section);
-}
-
 /*
 Огненный гром
 Уничтожил твой дом,

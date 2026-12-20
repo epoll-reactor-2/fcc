@@ -7,7 +7,6 @@
 #include "middle_end/ir/type.h"
 #include "front_end/lex/data_type.h"
 #include "middle_end/ir/ir.h"
-#include "middle_end/ir/meta.h"
 #include "util/crc32.h"
 #include "util/hashmap.h"
 #include <string.h>
@@ -63,8 +62,9 @@ struct type *fn_type_lookup(const char *name)
     uint64_t hash = crc32_string(name);
     uint64_t addr = hashmap_get(&fn_map, hash, &ok);
 
-    if (!ok)
+    if (!ok) {
         weak_unreachable("Function `%s` not found", name);
+    }
 
     return (struct type *) addr;
 }
@@ -104,8 +104,9 @@ static uint64_t alloca_array_size(struct ir_alloca_array *alloca)
 {
     uint64_t siz = 1;
 
-    for (uint64_t i = 0; i < alloca->arity_size; ++i)
+    for (uint64_t i = 0; i < alloca->arity_size; ++i) {
         siz *= alloca->arity[i];
+    }
     siz *= ir_type_size(alloca->dt);
 
     return siz;
@@ -194,8 +195,9 @@ static void type_pass_cond(struct ir_cond *c)
 
 static void type_pass_ret(struct ir_ret *r)
 {
-    if (r->body)
+    if (r->body) {
         type_pass(r->body);
+    }
 }
 
 static void type_pass(struct ir_node *ir)

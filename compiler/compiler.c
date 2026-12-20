@@ -34,8 +34,9 @@ void tokens_cleanup(tok_array_t *toks)
 {
     for (uint64_t i = 0; i < toks->count; ++i) {
         struct token *t = &toks->data[i];
-        if (t->data)
+        if (t->data) {
             free(t->data);
+        }
     }
     vector_free(*toks);
 }
@@ -49,8 +50,11 @@ tok_array_t *gen_tokens(const char *filename)
     lex_reset_state();
     lex_init_state();
 
-    if (!yyin) yyin = fopen(filename, "r");
-    else yyin = freopen(filename, "r", yyin);
+    if (!yyin) {
+        yyin = fopen(filename, "r");
+    } else {
+        yyin = freopen(filename, "r", yyin);
+    }
     if (yyin == NULL) {
         printf("Could not open filename %s: %s\n", filename, strerror(errno));
         exit(1);
@@ -114,7 +118,7 @@ void opt(struct ir_unit *ir)
 }
 
 #ifdef CONFIG_USE_BACKEND_EVAL
-void run_backend(const char *filename)
+void run_backend(const char *filename, unused const char *output)
 {
     struct ir_unit unit = gen_ir(filename);
     opt(&unit);
@@ -193,8 +197,9 @@ void parse_cmdline(int argc, char *argv[])
         exit(0);
     }
 
-    if (ast_simple)
+    if (ast_simple) {
         ast = 1;
+    }
 
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
@@ -224,7 +229,6 @@ void parse_cmdline(int argc, char *argv[])
         exit(0);
     }
 #else
-    (void) compilation;
 #endif /* CONFIG_USE_BACKEND_X86_64 || CONFIG_USE_BACKEND_RISC_V */
 
     if (read_bin_ir) {
@@ -250,8 +254,9 @@ void configure_diag()
 
 int main(int argc, char *argv[])
 {
-    if (argc < 2)
+    if (argc < 2) {
         help();
+    }
 
     configure_diag();
 
