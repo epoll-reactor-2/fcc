@@ -1136,7 +1136,7 @@ static bool scev_loop_trip_count(struct scev_loop *l)
         return 0;
     }
     /* The counter must not wrap around before the end. */
-    if ((int64_t) bound + l->step > INT32_MAX) {
+    if (bound + l->step > INT32_MAX) {
         return 0;
     }
 

@@ -19,7 +19,7 @@
    Each proof obligation is a separate query, asserting the negation
    of what is proved. */
 
-#include "middle_end/verify/smt.h"
+#include "middle_end/smt/smt.h"
 #include "front_end/lex/data_type.h"
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"

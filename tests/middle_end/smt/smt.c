@@ -7,7 +7,7 @@
 #include "middle_end/ir/ddg.h"
 #include "middle_end/ir/ssa.h"
 #include "middle_end/opt/opt.h"
-#include "middle_end/verify/smt.h"
+#include "middle_end/smt/smt.h"
 #include "utils/test_utils.h"
 #include <stdarg.h>
 
@@ -29,8 +29,9 @@ static struct ir_node *keep(struct ir_node *n)
 
 static void release(void)
 {
-    for (int i = 0; i < nodes_n; ++i)
+    for (int i = 0; i < nodes_n; ++i) {
         ir_node_cleanup(nodes[i]);
+    }
     nodes_n = 0;
 }
 
@@ -103,7 +104,8 @@ static enum smt_result region(const char *name, struct ir_node *a, struct ir_nod
 
 void test_region_mul_shl(void)
 {
-    struct ir_node *ae = end(), *be = end();
+    struct ir_node *ae = end();
+    struct ir_node *be = end();
     struct ir_node *a  = chain(store(1, bin(TOK_STAR, sym(0), imm(2))), ae, NULL);
     struct ir_node *b  = chain(store(1, bin(TOK_SHL, sym(0), imm(1))), be, NULL);
 
@@ -113,7 +115,8 @@ void test_region_mul_shl(void)
 /* -3 / 2 = -1, -3 >> 1 = -2. */
 void test_region_div_shr(void)
 {
-    struct ir_node *ae = end(), *be = end();
+    struct ir_node *ae = end();
+    struct ir_node *be = end();
     struct ir_node *a  = chain(store(1, bin(TOK_SLASH, sym(0), imm(2))), ae, NULL);
     struct ir_node *b  = chain(store(1, bin(TOK_SHR, sym(0), imm(1))), be, NULL);
 
@@ -123,7 +126,8 @@ void test_region_div_shr(void)
 /* A trapping division may be removed, but not introduced. */
 void test_region_trap(void)
 {
-    struct ir_node *ae = end(), *be = end();
+    struct ir_node *ae = end();
+    struct ir_node *be = end();
     struct ir_node *a  = chain(store(1, bin(TOK_SLASH, sym(0), sym(2))), store(1, imm(5)), ae, NULL);
     struct ir_node *b  = chain(store(1, imm(5)), be, NULL);
 
@@ -143,7 +147,8 @@ void test_region_trap(void)
        s = x >> 31; y = (x ^ s) - s; */
 void test_region_abs(void)
 {
-    struct ir_node *ae  = end(), *be = end();
+    struct ir_node *ae = end();
+    struct ir_node *be = end();
     struct ir_node *neg = store(1, bin(TOK_MINUS, imm(0), sym(0)));
     struct ir_node *a   = chain(cond(bin(TOK_LT, sym(0), imm(0)), neg),
                                store(1, sym(0)), jump(ae), neg, ae, NULL);
@@ -215,8 +220,9 @@ static enum smt_result sum_loop(const char *name, enum sum kind, int32_t advance
         }
 
         struct ir_node *tail = triangle;
-        while (tail->next)
+        while (tail->next) {
             tail = tail->next;
+        }
 
         last = store(0, bin(TOK_PLUS, sym(0), sym(6)));
         chain(repl, triangle, NULL);
@@ -311,8 +317,9 @@ static void dump_to(const char *pass_name, const char *filename)
     char stem[256] = {0};
 
     snprintf(stem, sizeof (stem), "%s", filename);
-    if (strrchr(stem, '.'))
+    if (strrchr(stem, '.')) {
         *strrchr(stem, '.') = '\0';
+    }
 
     snprintf(dir, sizeof (dir), "%s/%s", smt_root, pass_name);
     mkdir(dir, 0755);
@@ -351,7 +358,7 @@ int closed_form_file(const char *path, const char *filename)
 
     struct smt_stats s = smt_verify_stats();
 
-    printf("(%lu proved, %lu unknown, %lu unsupported) ", s.proved, s.unknown, s.unsupported);
+    printf("z3: (%lu proved, %lu unknown, %lu unsupported) ", s.proved, s.unknown, s.unsupported);
     ASSERT_EQ(s.refuted, 0);
     ASSERT_EQ(s.no_solver, 0);
     return 0;
@@ -373,8 +380,9 @@ int pass_file(const char *path, const char *filename)
     ir_cfg_build(&after);
     ir_ddg_build(&after);
 
-    if (pass_needs_ssa)
+    if (pass_needs_ssa) {
         ir_ssa_build(&after);
+    }
 
     pass(&after);
 
@@ -432,8 +440,9 @@ int main()
 
     smt_verify_stats_reset();
 
-    if (do_on_each_file("closed_form", closed_form_file) < 0)
+    if (do_on_each_file("closed_form", closed_form_file) < 0) {
         return -1;
+    }
 
     struct smt_stats loops = total;
 
@@ -441,19 +450,22 @@ int main()
 
     pass = ir_opt_fold;
     pass_name = "fold";
-    if (do_on_each_file("fold", pass_file) < 0)
+    if (do_on_each_file("fold", pass_file) < 0) {
         return -1;
+    }
 
     pass = ir_opt_arith;
     pass_name = "arith";
-    if (do_on_each_file("arith", pass_file) < 0)
+    if (do_on_each_file("arith", pass_file) < 0) {
         return -1;
+    }
 
     pass = ir_opt_data_flow;
     pass_name = "data_flow";
     pass_needs_ssa = 1;
-    if (do_on_each_file("data_flow", pass_file) < 0)
+    if (do_on_each_file("data_flow", pass_file) < 0) {
         return -1;
+    }
 
     printf("loops: %lu proved, %lu unknown, %lu unsupported\n",
         loops.proved, loops.unknown, loops.unsupported);
@@ -463,8 +475,9 @@ int main()
     /* Inputs without anything to verify. */
     char cmd[640] = {0};
     snprintf(cmd, sizeof (cmd), "find '%s' -type d -empty -delete", smt_root);
-    if (system(cmd) != 0)
+    if (system(cmd) != 0) {
         puts("cannot remove empty directories");
+    }
 
     ASSERT_EQ(total.refuted, 0);
     return 0;

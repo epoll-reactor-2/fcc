@@ -5,7 +5,6 @@
  */
 
 #include "middle_end/ir/ir.h"
-#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ir_bin.h"
 #include "utils/test_utils.h"
 #include <stdio.h>
@@ -15,7 +14,7 @@ void *diag_warn_memstream = NULL;
 
 char current_output_dir[128];
 
-int dump(const char *path, unused const char *filename)
+int dump(const char *path, const char *filename)
 {
     char out_path[256] = {0};
     snprintf(out_path, 255, "%s/%sir", current_output_dir, filename);
@@ -25,8 +24,6 @@ int dump(const char *path, unused const char *filename)
     ir_unit_cleanup(&ir);
 
     struct ir_unit new_ir = ir_read_binary(out_path);
-    puts("New unit:");
-    ir_dump_unit(stdout, &new_ir);
     ir_unit_cleanup(&new_ir);
 
     return 0;

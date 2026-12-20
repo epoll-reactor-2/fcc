@@ -59,7 +59,7 @@
 #include "middle_end/opt/loop_emit.h"
 #include "middle_end/opt/loop_eval.h"
 #include "middle_end/opt/scev.h"
-#include "middle_end/verify/smt.h"
+#include "middle_end/smt/smt.h"
 #include "util/unreachable.h"
 #include <stdio.h>
 #include <string.h>
@@ -96,8 +96,8 @@ static bool counter_nonneg(struct scev_loop *l)
    a constant. D and c may depend on the residue of the counter. */
 static bool closed_form_possible(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
 {
-    bool             nonneg  = l->nonneg;
-    uint64_t         cmp     = 0;
+    bool     nonneg  = l->nonneg;
+    uint64_t cmp     = 0;
 
     /* The body is dropped. */
     if (l->traps) {
@@ -454,7 +454,7 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
 
     /* Sum of D_rho * count_rho + ci_rho[m] * sum_rho(i^m). */
     for (uint32_t rho = 0; rho < l->period; ++rho) {
-        struct scev_linear d  = closed_form_split(l, l->vals[rho][k], ci);
+        struct scev_linear  d  = closed_form_split(l, l->vals[rho][k], ci);
         struct loop_operand dv = loop_emit_lin(e, &d);
 
         if ((dv.imm && dv.value == 0) && !closed_form_has_ci(ci)) {
@@ -506,7 +506,7 @@ static void closed_form_verify(struct ir_fn_decl *decl, struct scev_loop *l, boo
     struct ir_node   *end      = ir_jump_init(0);
     struct ir_fn_decl scratch  = { .name = decl->name, .body = end };
     uint64_t          observed[SCEV_MAX_VARS] = {0};
-    uint64_t          observed_count          = 0;
+    uint64_t          observed_count          =  0;
     char              name[128]               = {0};
     struct closed_form s = {
         .l = l,

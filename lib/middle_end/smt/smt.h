@@ -4,8 +4,8 @@
  * This file is distributed under the MIT license.
  */
 
-#ifndef WEAK_COMPILER_MIDDLE_END_VERIFY_SMT_H
-#define WEAK_COMPILER_MIDDLE_END_VERIFY_SMT_H
+#ifndef WEAK_COMPILER_MIDDLE_END_SMT_SMT_H
+#define WEAK_COMPILER_MIDDLE_END_SMT_SMT_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -169,4 +169,4 @@ struct smt_loop_spec {
 
 enum smt_result smt_verify_loop(const struct smt_loop_spec *spec);
 
-#endif // WEAK_COMPILER_MIDDLE_END_VERIFY_SMT_H
+#endif // WEAK_COMPILER_MIDDLE_END_SMT_SMT_H
