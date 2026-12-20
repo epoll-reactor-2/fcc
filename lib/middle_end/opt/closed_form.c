@@ -633,7 +633,7 @@ static bool closed_form_try(struct ir_fn_decl *decl, struct ir_node *latch)
 
 bool ir_opt_closed_form_fn_decl(struct ir_fn_decl *decl)
 {
-    if (!scev_ssa_computed(decl)) {
+    if (!ir_ssa_computed(decl)) {
         return 0;
     }
 

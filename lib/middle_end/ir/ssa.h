@@ -7,35 +7,25 @@
 #ifndef WEAK_COMPILER_MIDDLE_END_SSA_H
 #define WEAK_COMPILER_MIDDLE_END_SSA_H
 
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 struct ir_unit;
+struct ir_fn_decl;
 
 /** Compute dominator tree, dominance frontier and SSA form.
 
     \pre Computed CFG (ir_cfg_build()). */
 void ir_ssa_build(struct ir_unit *unit);
 
-/** Recompute CFG, dominator tree and SSA form from scratch.
-
-    Transformations are free to move, insert and remove statements
-    (keeping jump targets right) and to leave every derived analysis
-    stale. This brings all of them back in sync with the IR list.
-    Statement indices and versions are renumbered. */
+/** Recompute CFG, dominator tree and SSA form from scratch. */
 void ir_ssa_rebuild(struct ir_unit *unit);
 
-/** Leave SSA form: drop phi nodes and versions, recompute CFG.
-
-    Back ends keep one storage slot per symbol and give phi nodes no
-    meaning, so this changes nothing in the program. */
+/** Drop phi nodes and versions, recompute CFG. */
 void ir_ssa_destroy(struct ir_unit *unit);
 
-/** Recompute CFG after a transformation, and also dominator tree and
-    SSA form if they were computed before (see ir_ssa_rebuild()).
-
-    Optimizations which change control flow call this before they
-    return, so optimizations can be combined in any order. */
 void ir_ssa_restore(struct ir_unit *unit);
+
+bool ir_ssa_computed(struct ir_fn_decl *decl);
 
 #endif // WEAK_COMPILER_MIDDLE_END_SSA_H

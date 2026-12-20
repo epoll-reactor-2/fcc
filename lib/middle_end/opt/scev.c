@@ -1263,14 +1263,3 @@ void scev_loop_free(struct scev_loop *l)
     weak_free(l->vals);
     l->vals = NULL;
 }
-
-bool scev_ssa_computed(struct ir_fn_decl *decl)
-{
-    for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (it->type == IR_PHI) {
-            return 1;
-        }
-    }
-
-    return 0;
-}

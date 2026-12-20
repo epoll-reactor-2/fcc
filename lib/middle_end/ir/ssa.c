@@ -608,6 +608,17 @@ void ir_ssa_rebuild(struct ir_unit *unit)
     ir_ssa_build(unit);
 }
 
+bool ir_ssa_computed(struct ir_fn_decl *decl)
+{
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_PHI) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 /*
 Вновь кружатся осадки
 Я в метели ищу силуэт
