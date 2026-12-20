@@ -60,16 +60,17 @@ void loop_emit_rewind(uint64_t mark)
 
 void loop_insert_before(struct ir_fn_decl *decl, struct ir_node *pos, struct ir_node *ir)
 {
-    ir->next = pos;
-    ir->prev = pos->prev;
+    struct ir_node *prev = pos->prev;
 
-    if (pos->prev) {
-        pos->prev->next = ir;
+    ir->prev = prev;
+    ir->next = pos;
+    pos->prev = ir;
+
+    if (prev) {
+        prev->next = ir;
     } else {
         decl->body = ir;
     }
-
-    pos->prev = ir;
 }
 
 struct ir_node *loop_int_sym(uint64_t idx)

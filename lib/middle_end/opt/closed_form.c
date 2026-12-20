@@ -82,9 +82,29 @@ static uint32_t log2_of(uint32_t p)
 /* Is the counter known to start at a non-negative value? Then it is
    never negative inside of the loop, and the number of iterations
    fits in a signed int. */
-static bool counter_nonneg(struct scev_loop *l)
+static bool closed_form_counter_nonneg(struct scev_loop *l)
 {
     return l->init_known && l->init >= 0;
+}
+
+/* v changes on each iteration to v + D + c * i, where D does not
+   depend on variables changed by the loop and c is a constant (any
+   power of the counter, see scev_loop_analyze_ex()). D and c may
+   depend on the residue of the counter. */
+static bool closed_form_is_sum(struct scev_loop *l, struct scev_linear *v, struct scev_atom self)
+{
+    if (!v->ok || scev_linear_coef(v, self) != 1) {
+        return 0;
+    }
+
+    for (int t = 0; t < v->n; ++t) {
+        if (v->c[t] != 0 && v->atom[t].start
+            && !scev_atom_eq(v->atom[t], self) && v->atom[t].sym != l->i) {
+            return 0;
+        }
+    }
+
+    return 1;
 }
 
 /* Each live variable v, other than the counter, must change on each
@@ -129,28 +149,13 @@ static bool closed_form_possible(struct ir_fn_decl *decl, struct scev_loop *l, b
         }
 
         for (uint32_t rho = 0; rho < l->period; ++rho) {
-            struct scev_linear *v = &l->vals[rho][k];
-
-            if (!v->ok || scev_linear_coef(v, self) != 1) {
+            if (!closed_form_is_sum(l, &l->vals[rho][k], self)) {
                 return 0;
-            }
-
-            for (int t = 0; t < v->n; ++t) {
-                if (v->c[t] == 0 || !v->atom[t].start) {
-                    continue;
-                }
-
-                /* Any power of the counter, see scev_loop_analyze_ex(). */
-                bool counter = v->atom[t].sym == l->i;
-
-                if (!scev_atom_eq(v->atom[t], self) && !counter) {
-                    return 0;
-                }
             }
         }
     }
 
-    if (nonneg && !counter_nonneg(l)) {
+    if (nonneg && !closed_form_counter_nonneg(l)) {
         return 0;
     }
 
@@ -245,12 +250,12 @@ static void closed_form_qt(struct closed_form *c)
    off < t. */
 static struct closed_form_class *closed_form_class(struct closed_form *c, uint32_t rho)
 {
-    struct closed_form_class *cls = &c->cls[rho];
-    struct scev_loop         *l   = c->l;
-    uint32_t                  p   = l->period;
-    struct loop_operand       i   = loop_sym(l->i);
-    struct loop_operand       off = {0};
-    struct loop_operand       one = {0};
+    struct closed_form_class *cls  = &c->cls[rho];
+    struct scev_loop         *loop = c->l;
+    uint32_t                  p    = loop->period;
+    struct loop_operand       i    = loop_sym(loop->i);
+    struct loop_operand       off  = {0};
+    struct loop_operand       one  = {0};
 
     if (cls->done) {
         return cls;
@@ -258,13 +263,12 @@ static struct closed_form_class *closed_form_class(struct closed_form *c, uint32
 
     closed_form_qt(c);
 
-    if (l->init_known) {
-        int64_t r = ((int64_t) rho - l->init) % p;
-        off = loop_imm((uint32_t) (r < 0 ? r + p : r));
+    if (loop->init_known) {
+        off = loop_imm((uint32_t) ((((int64_t) rho - loop->init) % p + p) % p));
     } else {
         /* Power of two period, see closed_form_possible(). */
-        struct loop_operand d = loop_emit_bin(&c->e, TOK_MINUS, loop_imm(rho), i);
-        off = loop_emit_bin(&c->e, TOK_BIT_AND, d, loop_imm(p - 1));
+        off = loop_emit_bin(&c->e, TOK_MINUS, loop_imm(rho), i);
+        off = loop_emit_bin(&c->e, TOK_BIT_AND, off, loop_imm(p - 1));
     }
 
     /* t < p always. */
@@ -295,9 +299,9 @@ static struct closed_form_class *closed_form_class(struct closed_form *c, uint32
    Each of these is an integer, so a division by an odd number is the
    multiplication by its inverse modulo 2^32. Powers of two are
    already gone with `t`. */
-#define INV3  0xAAAAAAABu
-#define INV15 0xEEEEEEEFu
-#define INV21 0x3CF3CF3Du
+#define INV3  0xAAAAAAABU
+#define INV15 0xEEEEEEEFU
+#define INV21 0x3CF3CF3DU
 
 static struct loop_operand closed_form_faulhaber(struct loop_emitter *e, uint32_t j, struct loop_operand m, struct loop_operand t)
 {
@@ -497,10 +501,141 @@ static void closed_form_emit(struct closed_form *c, const bool *live)
     loop_emit_store(&c->e, l->i, ir_bin_init(TOK_PLUS, loop_int_sym(l->i), loop_operand_node(advance)));
 }
 
+static void closed_form_smt(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c);
+
+static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
+{
+    /* What is left is a block guarded by the loop condition, as deep
+       as the loop was. Branches of the body are gone. */
+    uint64_t           depth = l->cond->meta.block_depth;
+    struct closed_form c     = {
+        .l = l,
+        .e = { .decl = decl, .pos = l->body, .depth = depth }
+    };
+
+    /* Executed only if the first check of the condition holds, then
+       the number of iterations is n - i (step is 1 here, unless the
+       count is constant). */
+    if (l->count_known) {
+        c.m = loop_imm((uint32_t) l->count);
+    } else {
+        struct loop_operand n = l->n->type == IR_IMM
+            ? loop_imm(((struct ir_imm *) l->n->ir)->imm.__int)
+            : loop_sym(((struct ir_sym *) l->n->ir)->idx);
+
+        c.m = loop_emit_bin(&c.e, TOK_MINUS, n, loop_sym(l->i));
+        if (l->inclusive) {
+            c.m = loop_emit_add(&c.e, c.m, loop_imm(1));
+        }
+    }
+
+    closed_form_emit(&c, live);
+
+    if (smt_verify_enabled()) {
+        closed_form_smt(decl, l, live, &c);
+    }
+
+    /* The body runs once now and falls through to the exit. */
+    struct ir_node *it = l->body;
+
+    while (it != l->latch) {
+        struct ir_node *next = it->next;
+
+        if (it->type != IR_ALLOCA) {
+            ir_stmt_remove(decl, it);
+        } else if (it->meta.block_depth > depth) {
+            it->meta.block_depth = depth;
+        }
+
+        it = next;
+    }
+
+    ir_stmt_remove(decl, l->latch);
+
+    struct ir_cond *cond = l->cond->ir;
+    cond->target     = c.e.first;
+    cond->goto_label = c.e.first->instr_idx;
+}
+
+static bool closed_form_try(struct ir_fn_decl *decl, struct ir_node *latch)
+{
+    struct scev_loop l                   = {0};
+    bool             live[SCEV_MAX_VARS] = {0};
+    bool             ok                  = 0;
+
+    if (!scev_loop_analyze_ex(decl, latch, &l, 1)) {
+        return 0;
+    }
+
+    ok = closed_form_possible(decl, &l, live);
+
+    if (ok) {
+        closed_form(decl, &l, live);
+    }
+
+    scev_loop_free(&l);
+    return ok;
+}
+
+/**********************************************
+ **               Driver code                **
+ **********************************************/
+
+bool ir_opt_closed_form_fn_decl(struct ir_fn_decl *decl)
+{
+    if (!ir_ssa_computed(decl)) {
+        return 0;
+    }
+
+    scev_fn_begin(decl);
+    local_arrays_collect(decl);
+    loop_emit_begin(decl);
+
+    /* One loop at a time: CFG and dominators are stale afterwards.
+       A formula costs nothing to find, so it goes first. */
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_JUMP && closed_form_try(decl, it)) {
+            return 1;
+        }
+
+        if (loop_eval(decl, it)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+void ir_opt_closed_form(struct ir_unit *ir)
+{
+    /* Innermost loops first: an outer loop is not analyzed while it
+       contains another one. */
+    for (int round = 0; round < 64; ++round) {
+        bool changed = 0;
+
+        for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
+            changed |= ir_opt_closed_form_fn_decl(it->ir);
+        }
+
+        if (!changed) {
+            break;
+        }
+
+        ir_ssa_rebuild(ir);
+    }
+
+    scev_cleanup();
+    local_arrays_cleanup();
+}
+
+/**********************************************
+ **               SMT routine                **
+ **********************************************/
+
 /* The emitted code, put in front of the body, is compared with the
    loop, see smt_verify_loop(). The invariant is the same formula for
    j iterations instead of M, emitted aside, in a scratch function. */
-static void closed_form_verify(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c)
+static void closed_form_smt(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c)
 {
     uint64_t          mark     = loop_emit_mark();
     struct ir_node   *end      = ir_jump_init(0);
@@ -555,125 +690,4 @@ static void closed_form_verify(struct ir_fn_decl *decl, struct scev_loop *l, boo
     }
 
     loop_emit_rewind(mark);
-}
-
-static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
-{
-    /* What is left is a block guarded by the loop condition, as deep
-       as the loop was. Branches of the body are gone. */
-    uint64_t           depth = l->cond->meta.block_depth;
-    struct closed_form c     = {
-        .l = l,
-        .e = { .decl = decl, .pos = l->body, .depth = depth }
-    };
-
-    /* Executed only if the first check of the condition holds, then
-       the number of iterations is n - i (step is 1 here, unless the
-       count is constant). */
-    if (l->count_known) {
-        c.m = loop_imm((uint32_t) l->count);
-    } else {
-        struct loop_operand n = l->n->type == IR_IMM
-            ? loop_imm(((struct ir_imm *) l->n->ir)->imm.__int)
-            : loop_sym(((struct ir_sym *) l->n->ir)->idx);
-
-        c.m = loop_emit_bin(&c.e, TOK_MINUS, n, loop_sym(l->i));
-        if (l->inclusive) {
-            c.m = loop_emit_add(&c.e, c.m, loop_imm(1));
-        }
-    }
-
-    closed_form_emit(&c, live);
-
-    if (smt_verify_enabled()) {
-        closed_form_verify(decl, l, live, &c);
-    }
-
-    /* The body runs once now and falls through to the exit. */
-    struct ir_node *it = l->body;
-
-    while (it != l->latch) {
-        struct ir_node *next = it->next;
-
-        if (it->type != IR_ALLOCA) {
-            ir_stmt_remove(decl, it);
-        } else if (it->meta.block_depth > depth) {
-            it->meta.block_depth = depth;
-        }
-
-        it = next;
-    }
-
-    ir_stmt_remove(decl, l->latch);
-
-    struct ir_cond *cond = l->cond->ir;
-    cond->target     = c.e.first;
-    cond->goto_label = c.e.first->instr_idx;
-}
-
-static bool closed_form_try(struct ir_fn_decl *decl, struct ir_node *latch)
-{
-    struct scev_loop l                   = {0};
-    bool             live[SCEV_MAX_VARS] = {0};
-    bool             ok                  = 0;
-
-    if (!scev_loop_analyze_ex(decl, latch, &l, 1)) {
-        return 0;
-    }
-
-    ok = closed_form_possible(decl, &l, live);
-
-    if (ok) {
-        closed_form(decl, &l, live);
-    }
-
-    scev_loop_free(&l);
-    return ok;
-}
-
-bool ir_opt_closed_form_fn_decl(struct ir_fn_decl *decl)
-{
-    if (!ir_ssa_computed(decl)) {
-        return 0;
-    }
-
-    scev_fn_begin(decl);
-    local_arrays_collect(decl);
-    loop_emit_begin(decl);
-
-    /* One loop at a time: CFG and dominators are stale afterwards.
-       A formula costs nothing to find, so it goes first. */
-    for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (it->type == IR_JUMP && closed_form_try(decl, it)) {
-            return 1;
-        }
-
-        if (loop_eval(decl, it)) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-void ir_opt_closed_form(struct ir_unit *ir)
-{
-    /* Innermost loops first: an outer loop is not analyzed while it
-       contains another one. */
-    for (int round = 0; round < 64; ++round) {
-        bool changed = 0;
-
-        for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
-            changed |= ir_opt_closed_form_fn_decl(it->ir);
-        }
-
-        if (!changed) {
-            break;
-        }
-
-        ir_ssa_rebuild(ir);
-    }
-
-    scev_cleanup();
-    local_arrays_cleanup();
 }
