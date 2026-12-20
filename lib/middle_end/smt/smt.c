@@ -150,6 +150,8 @@ struct smt_ctx {
     char            *defs_buf;
     size_t           defs_len;
     uint64_t         fresh;
+    /* Prefix identifying the program side currently being symbolically executed. */
+    const char      *side;
     /* All strings, released at once. */
     char           **pool;
     uint64_t         pool_n;
@@ -165,6 +167,12 @@ static void smt_ctx_init(struct smt_ctx *ctx)
 {
     memset(ctx, 0, sizeof (*ctx));
     ctx->defs = open_memstream(&ctx->defs_buf, &ctx->defs_len);
+}
+
+static void smt_side(struct smt_ctx *ctx, const char *side)
+{
+    ctx->side = side;
+    fprintf(ctx->defs, "\n; ===== %s PROGRAM =====\n", side ? side : "SHARED");
 }
 
 static void smt_ctx_free(struct smt_ctx *ctx)
@@ -1036,7 +1044,12 @@ enum smt_result smt_verify_region_equiv(const struct smt_region_spec *spec)
 
     struct smt_state s0 = smt_state_init(&in);
 
-    if (smt_exec_region(&ctx, &a, &s0, spec->a) && smt_exec_region(&ctx, &b, &s0, spec->b)) {
+    smt_side(&ctx, "ORIGINAL");
+    bool a_ok = smt_exec_region(&ctx, &a, &s0, spec->a);
+    smt_side(&ctx, "OPTIMIZED");
+    bool b_ok = smt_exec_region(&ctx, &b, &s0, spec->b);
+
+    if (a_ok && b_ok) {
         smt_term same = smt_same(&ctx, &a.exits[0].st, &b.exits[0].st, spec->observed, spec->observed_count);
         smt_term goal = smt_fmt(&ctx, "(and (not %s) (or %s (not %s)))", a.trap, b.trap, same);
 
@@ -1062,8 +1075,11 @@ enum smt_result smt_verify_fn_equiv(const char *name, struct ir_fn_decl *before,
 
     struct smt_state s0 = smt_state_init(&in);
 
+    smt_side(&ctx, "ORIGINAL");
     smt_exec(&ctx, &a, &s0, before->body, NULL, 0);
-    smt_exec(&ctx, &b, &s0, after->body,  NULL, 0);
+
+    smt_side(&ctx, "OPTIMIZED");
+    smt_exec(&ctx, &b, &s0, after->body, NULL, 0);
 
     if (!ctx.unsupported && (!a.exits[0].reached || !b.exits[0].reached)) {
         smt_unsupported(&ctx, "no return");
