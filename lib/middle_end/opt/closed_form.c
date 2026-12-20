@@ -61,7 +61,9 @@
 #include "middle_end/opt/scev.h"
 #include "middle_end/smt/smt.h"
 #include "util/unreachable.h"
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static bool pow2(uint32_t p)
@@ -77,6 +79,67 @@ static uint32_t log2_of(uint32_t p)
         ++k;
     }
     return k;
+}
+
+/**********************************************
+ **             Debug output                 **
+ **********************************************/
+
+/* Set WEAK_DEBUG_CLOSED_FORM=1 to see how each loop is transformed.
+   Everything goes to stderr. Operands known at compile time are
+   printed as numbers, others as `tN` (a temporary), `i` (the counter)
+   or `vN` (a variable). */
+static bool closed_form_debug_enabled(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *env = getenv("WEAK_DEBUG_CLOSED_FORM");
+        on = env && *env && strcmp(env, "0") != 0;
+    }
+    return on;
+}
+
+struct closed_form_string {
+    char s[32];
+};
+
+static struct closed_form_string closed_form_op(struct loop_operand o, uint64_t counter)
+{
+    struct closed_form_string r;
+
+    if (o.imm) {
+        snprintf(r.s, sizeof (r.s), "%u", (unsigned) o.value);
+    } else if (o.sym == counter) {
+        snprintf(r.s, sizeof (r.s), "i");
+    } else {
+        snprintf(r.s, sizeof (r.s), "t%llu", (unsigned long long) o.sym);
+    }
+    return r;
+}
+
+static struct closed_form_string closed_form_var(uint64_t sym)
+{
+    struct closed_form_string r = {0};
+    snprintf(r.s, sizeof (r.s), "v%llu", (unsigned long long) sym);
+    return r;
+}
+
+/* The total increment, written three ways: symbolic, with numbers
+   put in, and evaluated. Collected while the increment is built,
+   because the power sums are printed in between. */
+struct closed_form_print_expr {
+    char sym[256];
+    char num[256];
+};
+
+static void closed_form_expr_add(struct closed_form_print_expr *x, const char *sym, const char *num)
+{
+    size_t a = strlen(x->sym);
+    size_t b = strlen(x->num);
+
+    snprintf(x->sym + a, sizeof (x->sym) - a, "%s%s", a ? " + " : "", sym);
+    snprintf(x->num + b, sizeof (x->num) - b, "%s%s", b ? " + " : "", num);
 }
 
 /* Is the counter known to start at a non-negative value? Then it is
@@ -193,6 +256,8 @@ struct closed_form_class {
 struct closed_form {
     struct scev_loop        *l;
     struct loop_emitter      e;
+    /* Print the steps, see closed_form_debug_enabled(). */
+    bool                     debug;
     /* Number of iterations. */
     struct loop_operand      m;
     /* M * (M - 1) / 2. */
@@ -346,13 +411,62 @@ static uint32_t closed_form_binom(uint32_t n, uint32_t k)
     return r;
 }
 
+static void closed_form_dbg_power_sum(struct closed_form *c, const char *label, uint32_t m,
+                                      struct loop_operand first, uint32_t stride, struct loop_operand cnt,
+                                      const struct loop_operand *fp, const struct loop_operand *f,
+                                      const struct loop_operand *term, const uint32_t *spw,
+                                      struct loop_operand sum)
+{
+    uint64_t      i  = c->l->i;
+    struct closed_form_string fs = closed_form_op(first, i);
+    struct closed_form_string cs = closed_form_op(cnt, i);
+    char          eq[256] = {0};
+    size_t        n  = 0;
+
+    fprintf(stderr, "    Power sum %s_%u:\n", label, m);
+    fprintf(stderr, "      %s_%u = Σ (%s + %u*k)^%u,   k = 0..%s-1\n",
+            label, m, fs.s, stride, m, cs.s);
+    fprintf(stderr, "      (a = %s is the first counter value, s = %u the distance between them)\n\n",
+            fs.s, stride);
+
+    fprintf(stderr, "      a) Binomial expansion:  (a + s*k)^m = Σ_j C(m,j) * a^(m-j) * s^j * k^j\n");
+    for (uint32_t j = 0; j <= m; ++j) {
+        fprintf(stderr, "           j=%u:  C(%u,%u) * %s^%u * %u^%u * k^%u\n",
+                j, m, j, fs.s, m - j, stride, j, j);
+    }
+    fprintf(stderr, "\n");
+
+    fprintf(stderr, "      b) Faulhaber:  F_j(n) = Σ k^j,  k = 0..n-1,  here n = %s\n", cs.s);
+    for (uint32_t j = 0; j <= m; ++j) {
+        fprintf(stderr, "           F_%u(%s) = %s\n", j, cs.s, closed_form_op(f[j], i).s);
+    }
+    fprintf(stderr, "\n");
+
+    fprintf(stderr, "      c) Contributions:  term_j = C(m,j) * a^(m-j) * s^j * F_j(n)\n");
+    fprintf(stderr, "           %-4s%-9s%-10s%-8s%-10s%s\n", "j", "C(m,j)", "a^(m-j)", "s^j", "F_j(n)", "term_j");
+    for (uint32_t j = 0; j <= m; ++j) {
+        fprintf(stderr, "           %-4u%-9u%-10s%-8u%-10s%s\n",
+                j, closed_form_binom(m, j), closed_form_op(fp[m - j], i).s, spw[j],
+                closed_form_op(f[j], i).s, closed_form_op(term[j], i).s);
+
+        if (n < sizeof (eq)) {
+            n += snprintf(eq + n, sizeof (eq) - n, "%s%s", j ? " + " : "", closed_form_op(term[j], i).s);
+        }
+    }
+    fprintf(stderr, "\n      d) %s_%u = %s = %s\n\n", label, m, eq, closed_form_op(sum, i).s);
+}
+
 /* Sum of (first + stride * k)^m over k in [0, cnt), by the binomial
    theorem:  sum_j C(m, j) * first^(m - j) * stride^j * sum(k^j). */
-static struct loop_operand closed_form_power_sum(struct loop_emitter *e, uint32_t m, struct loop_operand first, uint32_t stride, struct loop_operand cnt, struct loop_operand tri)
+static struct loop_operand closed_form_power_sum(struct closed_form *c, const char *label, uint32_t m, struct loop_operand first, uint32_t stride, struct loop_operand cnt, struct loop_operand tri)
 {
-    struct loop_operand fp[SCEV_MAX_POW + 1];
-    struct loop_operand sum = loop_imm(0);
-    uint32_t            sp  = 1;
+    struct loop_emitter *e = &c->e;
+    struct loop_operand  fp[SCEV_MAX_POW + 1];
+    struct loop_operand  f[SCEV_MAX_POW + 1];
+    struct loop_operand  term[SCEV_MAX_POW + 1];
+    uint32_t             spw[SCEV_MAX_POW + 1];
+    struct loop_operand  sum = loop_imm(0);
+    uint32_t             sp  = 1;
 
     fp[0] = loop_imm(1);
 
@@ -361,11 +475,18 @@ static struct loop_operand closed_form_power_sum(struct loop_emitter *e, uint32_
     }
 
     for (uint32_t j = 0; j <= m; ++j) {
-        struct loop_operand f    = closed_form_faulhaber(e, j, cnt, tri);
-        struct loop_operand coef = loop_imm(closed_form_binom(m, j) * sp);
+        struct loop_operand coef = {0};
 
-        sum = loop_emit_add(e, sum, loop_emit_mul(e, loop_emit_mul(e, coef, fp[m - j]), f));
+        f[j]    = closed_form_faulhaber(e, j, cnt, tri);
+        coef    = loop_imm(closed_form_binom(m, j) * sp);
+        term[j] = loop_emit_mul(e, loop_emit_mul(e, coef, fp[m - j]), f[j]);
+        spw[j]  = sp;
+        sum     = loop_emit_add(e, sum, term[j]);
         sp *= stride;
+    }
+
+    if (c->debug) {
+        closed_form_dbg_power_sum(c, label, m, first, stride, cnt, fp, f, term, spw, sum);
     }
 
     return sum;
@@ -375,8 +496,11 @@ static struct loop_operand closed_form_power_sum(struct loop_emitter *e, uint32_
 static struct loop_operand closed_form_usum(struct closed_form *c, uint32_t m)
 {
     if (!(c->usum_done & (1U << m))) {
-        c->usum[m]     = closed_form_power_sum(&c->e, m, loop_sym(c->l->i), (uint32_t) c->l->step, c->m, closed_form_tri(c));
+        c->usum[m]     = closed_form_power_sum(c, "U", m, loop_sym(c->l->i), (uint32_t) c->l->step, c->m, closed_form_tri(c));
         c->usum_done  |= 1U << m;
+    } else if (c->debug) {
+        fprintf(stderr, "    Power sum U_%u: already computed above, U_%u = %s\n\n",
+                m, m, closed_form_op(c->usum[m], c->l->i).s);
     }
     return c->usum[m];
 }
@@ -384,6 +508,10 @@ static struct loop_operand closed_form_usum(struct closed_form *c, uint32_t m)
 /* ... and over the iterations of a residue class. */
 static struct loop_operand closed_form_csum(struct closed_form *c, struct closed_form_class *cls, uint32_t m)
 {
+    char label[32];
+
+    snprintf(label, sizeof (label), "U[%u]", (unsigned) (cls - c->cls));
+
     if (!cls->tri_done) {
         cls->tri      = loop_emit_triangle(&c->e, cls->cnt);
         cls->tri_done = 1;
@@ -391,8 +519,11 @@ static struct loop_operand closed_form_csum(struct closed_form *c, struct closed
     if (!(cls->psum_done & (1U << m))) {
         uint32_t stride = c->l->period * (uint32_t) c->l->step;
 
-        cls->psum[m]    = closed_form_power_sum(&c->e, m, cls->first, stride, cls->cnt, cls->tri);
+        cls->psum[m]    = closed_form_power_sum(c, label, m, cls->first, stride, cls->cnt, cls->tri);
         cls->psum_done |= 1U << m;
+    } else if (c->debug) {
+        fprintf(stderr, "    Power sum %s_%u: already computed above, %s_%u = %s\n\n",
+                label, m, label, m, closed_form_op(cls->psum[m], c->l->i).s);
     }
     return cls->psum[m];
 }
@@ -426,6 +557,102 @@ static bool closed_form_has_ci(const uint32_t ci[SCEV_MAX_POW + 1])
     return 0;
 }
 
+/* "sum += D + c1 * i + c2 * i^2", from D and ci. */
+static void closed_form_dbg_poly(struct closed_form *c, uint64_t k, const char *note,
+                                 struct loop_operand dv, const uint32_t ci[SCEV_MAX_POW + 1])
+{
+    char     rec[160] = {0};
+    size_t   n        = 0;
+    bool     first    = 1;
+
+    if (!(dv.imm && dv.value == 0)) {
+        n += snprintf(rec + n, sizeof (rec) - n, "%s", closed_form_op(dv, c->l->i).s);
+        first = 0;
+    }
+
+    for (uint32_t m = 1; m <= SCEV_MAX_POW && n < sizeof (rec); ++m) {
+        if (ci[m] == 0) {
+            continue;
+        }
+
+        n += snprintf(rec + n, sizeof (rec) - n, "%s", first ? "" : " + ");
+        if (ci[m] != 1) {
+            n += snprintf(rec + n, sizeof (rec) - n, "%u*", ci[m]);
+        }
+        if (m == 1) {
+            n += snprintf(rec + n, sizeof (rec) - n, "i");
+        } else {
+            n += snprintf(rec + n, sizeof (rec) - n, "i^%u", m);
+        }
+        first = 0;
+    }
+
+    if (first) {
+        snprintf(rec, sizeof (rec), "0");
+    }
+
+    fprintf(stderr, "    Recurrence%s, one iteration:\n      %s += %s\n\n",
+            note, closed_form_var(c->l->vars[k]).s, rec);
+
+    fprintf(stderr, "    Polynomial form%s:   v += D + c[1]*i + c[2]*i^2 + ...\n", note);
+    fprintf(stderr, "      D    = %s\n", closed_form_op(dv, c->l->i).s);
+    for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
+        if (ci[m] != 0) {
+            fprintf(stderr, "      c[%u] = %u\n", m, ci[m]);
+        }
+    }
+    fprintf(stderr, "\n");
+
+    if (note[0]) {
+        fprintf(stderr, "    Goal%s:   D * count + Σ c[m] * U[r]_m   (sums over this class only)\n\n", note);
+    } else {
+        fprintf(stderr, "    Goal:   total increment = D * M + Σ c[m] * U_m\n");
+        fprintf(stderr, "            U_m = Σ i_k^m over all M iterations\n\n");
+    }
+}
+
+static void closed_form_dbg_total(struct closed_form *c, const struct closed_form_print_expr *x, struct loop_operand inc)
+{
+    fprintf(stderr, "    Total increment:\n");
+    fprintf(stderr, "      inc = %s\n", x->sym[0] ? x->sym : "0");
+    fprintf(stderr, "          = %s\n", x->num[0] ? x->num : "0");
+    fprintf(stderr, "          = %s\n\n", closed_form_op(inc, c->l->i).s);
+}
+
+/* Evaluate the recurrence iteration by iteration, if it is short. */
+static void closed_form_dbg_check(struct closed_form *c, struct loop_operand dv,
+                                  const uint32_t ci[SCEV_MAX_POW + 1], struct loop_operand inc)
+{
+    struct scev_loop *l     = c->l;
+    uint32_t          total = 0;
+
+    if (!(c->m.imm && dv.imm && l->init_known && c->m.value >= 1 && c->m.value <= 8)) {
+        return;
+    }
+
+    fprintf(stderr, "    Check, loop run by hand:\n");
+
+    for (uint32_t k = 0; k < c->m.value; ++k) {
+        uint32_t i = (uint32_t) l->init + (uint32_t) l->step * k;
+        uint32_t d = dv.value;
+
+        for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
+            uint32_t pw = 1;
+
+            for (uint32_t x = 0; x < m; ++x) {
+                pw *= i;
+            }
+            d += ci[m] * pw;
+        }
+
+        total += d;
+        fprintf(stderr, "      k = %u   i = %-6u +%u\n", k, i, d);
+    }
+
+    fprintf(stderr, "      sum of increments = %u   (%s)\n\n", total,
+            !inc.imm ? "closed form is symbolic" : inc.value == total ? "matches" : "MISMATCH");
+}
+
 /* Total change of vars[k] over all iterations. */
 static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t k)
 {
@@ -434,6 +661,10 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
     bool                uniform = 1;
     struct loop_operand inc     = loop_imm(0);
     uint32_t            ci[SCEV_MAX_POW + 1];
+    struct closed_form_print_expr      x       = {0};
+    uint64_t            ctr     = l->i;
+    char                sa[64];
+    char                nb[96];
 
     for (uint32_t rho = 1; rho < l->period; ++rho) {
         if (!scev_linear_eq(&l->vals[rho][k], &l->vals[0][k])) {
@@ -441,16 +672,45 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
         }
     }
 
+    if (c->debug) {
+        fprintf(stderr, "  Variable: %s\n", closed_form_var(l->vars[k]).s);
+        fprintf(stderr, "  ---------------\n");
+    }
+
     /* D * M + sum(ci[m] * sum(i^m)) */
     if (uniform) {
-        struct scev_linear d = closed_form_split(l, l->vals[0][k], ci);
+        struct scev_linear  d  = closed_form_split(l, l->vals[0][k], ci);
+        struct loop_operand dv = loop_emit_lin(e, &d);
 
-        inc = loop_emit_mul(e, loop_emit_lin(e, &d), c->m);
+        inc = loop_emit_mul(e, dv, c->m);
+
+        if (c->debug) {
+            closed_form_dbg_poly(c, k, "", dv, ci);
+
+            if (!(dv.imm && dv.value == 0)) {
+                snprintf(nb, sizeof (nb), "%s*%s", closed_form_op(dv, ctr).s, closed_form_op(c->m, ctr).s);
+                closed_form_expr_add(&x, "D*M", nb);
+            }
+        }
 
         for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
             if (ci[m] != 0) {
-                inc = loop_emit_add(e, inc, loop_emit_mul(e, loop_imm(ci[m]), closed_form_usum(c, m)));
+                struct loop_operand u = closed_form_usum(c, m);
+                struct loop_operand t = loop_emit_mul(e, loop_imm(ci[m]), u);
+
+                inc = loop_emit_add(e, inc, t);
+
+                if (c->debug) {
+                    snprintf(sa, sizeof (sa), "c[%u]*U_%u", m, m);
+                    snprintf(nb, sizeof (nb), "%u*%s", ci[m], closed_form_op(u, ctr).s);
+                    closed_form_expr_add(&x, sa, nb);
+                }
             }
+        }
+
+        if (c->debug) {
+            closed_form_dbg_total(c, &x, inc);
+            closed_form_dbg_check(c, dv, ci, inc);
         }
 
         return inc;
@@ -466,14 +726,43 @@ static struct loop_operand closed_form_increment(struct closed_form *c, uint64_t
         }
 
         struct closed_form_class *cls = closed_form_class(c, rho);
+        struct loop_operand       dc  = loop_emit_mul(e, dv, cls->cnt);
+        char                      note[64];
 
-        inc = loop_emit_add(e, inc, loop_emit_mul(e, dv, cls->cnt));
+        inc = loop_emit_add(e, inc, dc);
+
+        if (c->debug) {
+            snprintf(note, sizeof (note), " [class r=%u: i = %u mod %u]", rho, rho, l->period);
+
+            fprintf(stderr, "    Residue class r=%u of %u (counter values i = %u mod %u):\n",
+                    rho, l->period, rho, l->period);
+            fprintf(stderr, "      count = %s iterations, first i = %s, distance = %u\n\n",
+                    closed_form_op(cls->cnt, ctr).s, closed_form_op(cls->first, ctr).s, l->period * (uint32_t) l->step);
+            closed_form_dbg_poly(c, k, note, dv, ci);
+
+            snprintf(sa, sizeof (sa), "D[%u]*count[%u]", rho, rho);
+            snprintf(nb, sizeof (nb), "%s*%s", closed_form_op(dv, ctr).s, closed_form_op(cls->cnt, ctr).s);
+            closed_form_expr_add(&x, sa, nb);
+        }
 
         for (uint32_t m = 1; m <= SCEV_MAX_POW; ++m) {
             if (ci[m] != 0) {
-                inc = loop_emit_add(e, inc, loop_emit_mul(e, loop_imm(ci[m]), closed_form_csum(c, cls, m)));
+                struct loop_operand u = closed_form_csum(c, cls, m);
+                struct loop_operand t = loop_emit_mul(e, loop_imm(ci[m]), u);
+
+                inc = loop_emit_add(e, inc, t);
+
+                if (c->debug) {
+                    snprintf(sa, sizeof (sa), "c[%u]*U[%u]_%u", m, rho, m);
+                    snprintf(nb, sizeof (nb), "%u*%s", ci[m], closed_form_op(u, ctr).s);
+                    closed_form_expr_add(&x, sa, nb);
+                }
             }
         }
+    }
+
+    if (c->debug) {
+        closed_form_dbg_total(c, &x, inc);
     }
 
     return inc;
@@ -499,6 +788,11 @@ static void closed_form_emit(struct closed_form *c, const bool *live)
     /* The counter last, the sums above use its initial value. */
     struct loop_operand advance = loop_emit_mul(&c->e, c->m, loop_imm((uint32_t) l->step));
     loop_emit_store(&c->e, l->i, ir_bin_init(TOK_PLUS, loop_int_sym(l->i), loop_operand_node(advance)));
+
+    if (c->debug) {
+        fprintf(stderr, "  Counter update\n  ---------------\n    i += M * step = %s * %u = %s\n\n",
+                closed_form_op(c->m, l->i).s, (unsigned) l->step, closed_form_op(advance, l->i).s);
+    }
 }
 
 static void closed_form_smt(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c);
@@ -509,8 +803,9 @@ static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live
        as the loop was. Branches of the body are gone. */
     uint64_t           depth = l->cond->meta.block_depth;
     struct closed_form c     = {
-        .l = l,
-        .e = { .decl = decl, .pos = l->body, .depth = depth }
+        .l     = l,
+        .e     = { .decl = decl, .pos = l->body, .depth = depth },
+        .debug = closed_form_debug_enabled()
     };
 
     /* Executed only if the first check of the condition holds, then
@@ -527,6 +822,29 @@ static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live
         if (l->inclusive) {
             c.m = loop_emit_add(&c.e, c.m, loop_imm(1));
         }
+    }
+
+    if (c.debug) {
+        char init[32];
+
+        if (l->init_known) {
+            snprintf(init, sizeof (init), "%lld", (long long) l->init);
+        } else {
+            snprintf(init, sizeof (init), "i");
+        }
+
+        fprintf(stderr, "[closed-form] %s\n", decl->name);
+        fprintf(stderr, "  Loop: i = %s, step = %lld, M = %s",
+                l->init_known ? init : "<unknown>", (long long) l->step, closed_form_op(c.m, l->i).s);
+
+        if (!c.m.imm) {
+            fprintf(stderr, " (n - i%s)", l->inclusive ? " + 1" : "");
+        }
+        if (l->period > 1) {
+            fprintf(stderr, ", period = %u", l->period);
+        }
+        fprintf(stderr, "\n        M = number of iterations;  i_k = %s + %lld*k  is the counter in iteration k = 0..M-1\n\n",
+                init, (long long) l->step);
     }
 
     closed_form_emit(&c, live);
