@@ -161,6 +161,31 @@ void             ast_break_cleanup(struct ast_break *ast);
 
 
 /**********************************************
+ **              Case label                  **
+ **********************************************/
+struct ast_case {
+    /** Value of `case` label.
+
+        \note May be NULL. If so, this statement represents
+              `default` label. Must be of type ast_int otherwise. */
+    struct ast_node *value;
+    /** Statements following the label up to the next label
+        or the end of `switch` statement.
+
+        \note Must be of type ast_compound. */
+    struct ast_node *body;
+};
+
+wur struct ast_node *ast_case_init(
+    struct ast_node *value,
+    struct ast_node *body,
+    uint16_t         line_no,
+    uint16_t         col_no
+);
+void ast_case_cleanup(struct ast_case *ast);
+
+
+/**********************************************
  **              Character                   **
  **********************************************/
 struct ast_char {
@@ -187,6 +212,25 @@ wur struct ast_node *ast_compound_init(
     uint16_t          col_no
 );
 void ast_compound_cleanup(struct ast_compound *ast);
+
+
+/**********************************************
+ **           Conditional operator           **
+ **********************************************/
+struct ast_conditional {
+    struct ast_node *condition;
+    struct ast_node *lhs; /** Evaluated if condition is true. */
+    struct ast_node *rhs; /** Evaluated otherwise. */
+};
+
+wur struct ast_node *ast_conditional_init(
+    struct ast_node *condition,
+    struct ast_node *lhs,
+    struct ast_node *rhs,
+    uint16_t         line_no,
+    uint16_t         col_no
+);
+void ast_conditional_cleanup(struct ast_conditional *ast);
 
 
 /**********************************************
@@ -410,6 +454,27 @@ wur struct ast_node *ast_struct_decl_init(
     uint16_t         col_no
 );
 void ast_struct_decl_cleanup(struct ast_struct_decl *ast);
+
+
+/**********************************************
+ **              Switch statement            **
+ **********************************************/
+struct ast_switch {
+    struct ast_node *condition;
+    /** Labels in order of appearance. Control falls
+        through from one label body to the next one.
+
+        \note Must be of type ast_compound of ast_case's. */
+    struct ast_node *cases;
+};
+
+wur struct ast_node *ast_switch_init(
+    struct ast_node *condition,
+    struct ast_node *cases,
+    uint16_t         line_no,
+    uint16_t         col_no
+);
+void ast_switch_cleanup(struct ast_switch *ast);
 
 
 /**********************************************

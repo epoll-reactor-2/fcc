@@ -33,9 +33,12 @@ enum ast_type {
     AST_POSTFIX_UNARY,
     AST_ARRAY_ACCESS,
     AST_MEMBER,
+    AST_CONDITIONAL,
 
     /** Selection statements. */
     AST_IF_STMT,
+    AST_SWITCH_STMT,
+    AST_CASE_STMT,
 
     /** Loops. */
     AST_FOR_STMT,

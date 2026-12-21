@@ -19,7 +19,7 @@ void *diag_warn_memstream = NULL;
 
 bool test(const char *program)
 {
-    const char *file = "/tmp/__const_test.wl";
+    const char *file = "/tmp/__const_test.c";
     FILE       *mem  = fopen(file, "wr");
 
     if (!mem)

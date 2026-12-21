@@ -259,9 +259,69 @@ static void visit_unary(struct ast_node *ast)
     case TOK_BIT_AND: /* Address. */
         ++last_ptr_depth;
         break;
+    case TOK_MINUS:
+    case TOK_TILDE: /* Fall through. */
+        /* Integral promotion of operand. */
+        if (last_ptr_depth == 0 && (last_type == D_T_CHAR || last_type == D_T_BOOL)) {
+            type_cast_to(&unary->operand, D_T_INT);
+            last_type = D_T_INT;
+        }
+        break;
+    case TOK_NOT:
+        last_type = D_T_INT;
+        last_ptr_depth = 0;
+        break;
     default:
         break;
     }
+}
+
+static void visit_conditional(struct ast_node *ast)
+{
+    struct ast_conditional *cond = ast->ast;
+
+    visit(&cond->condition);
+    type_promote_char(&cond->condition);
+
+    visit(&cond->lhs);
+    enum data_type l    = last_type;
+    uint16_t       lptr = last_ptr_depth;
+    visit(&cond->rhs);
+    enum data_type r    = last_type;
+    uint16_t       rptr = last_ptr_depth;
+
+    last_type = l;
+    last_ptr_depth = lptr;
+
+    /* Both operands are converted to common type. */
+    if (l == r || lptr || rptr || !type_is_arithmetic(l) || !type_is_arithmetic(r))
+        return;
+
+    last_type = type_select(l, r);
+
+    if (l != last_type)
+        type_cast_to(&cond->lhs, last_type);
+    if (r != last_type)
+        type_cast_to(&cond->rhs, last_type);
+}
+
+static void visit_switch(struct ast_node *ast)
+{
+    struct ast_switch *stmt = ast->ast;
+
+    visit(&stmt->condition);
+    /* Case values are int, condition is promoted as well. */
+    if (last_ptr_depth == 0 && (last_type == D_T_CHAR || last_type == D_T_BOOL))
+        type_cast_to(&stmt->condition, D_T_INT);
+
+    visit(&stmt->cases);
+}
+
+static void visit_case(struct ast_node *ast)
+{
+    struct ast_case *stmt = ast->ast;
+
+    visit(&stmt->body);
 }
 
 static void visit_implicit_cast(struct ast_node *ast)
@@ -580,6 +640,15 @@ static void visit(struct ast_node **ast)
         break;
     case AST_IF_STMT:
         visit_if(*ast);
+        break;
+    case AST_SWITCH_STMT:
+        visit_switch(*ast);
+        break;
+    case AST_CASE_STMT:
+        visit_case(*ast);
+        break;
+    case AST_CONDITIONAL:
+        visit_conditional(*ast);
         break;
     case AST_WHILE_STMT:
         visit_while(*ast);

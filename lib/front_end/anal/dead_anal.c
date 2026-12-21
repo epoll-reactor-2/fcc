@@ -43,7 +43,8 @@ static void visit_fn_decl(struct ast_fn_decl *decl)
     struct ast_compound *args = decl->args->ast;
     for (uint64_t i = 0; i < args->size; ++i)
         visit(args->stmts[i]);
-    visit(decl->body);
+    if (decl->body)
+        visit(decl->body);
 }
 
 static void visit_var_decl(struct ast_node *ast)
@@ -167,6 +168,9 @@ void visit(struct ast_node *ast)
         visit_compound(ast->ast);
         break;
     case AST_IF_STMT:
+    case AST_SWITCH_STMT:
+    case AST_CASE_STMT:
+    case AST_CONDITIONAL: /* Fall through. */
         break;
     case AST_FOR_STMT:
         break;

@@ -148,7 +148,9 @@ static void visit_fn_decl(struct ast_node *ast)
 
     storage_end_scope();
 
-    visit(&decl->body);
+    /* Prototype has no body. */
+    if (decl->body)
+        visit(&decl->body);
 }
 
 

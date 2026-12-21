@@ -71,16 +71,14 @@ export
 ##################################
 all: dir library test_suite driver
 
-dir:
-	@if ! [ -d build ]; then \
-		mkdir -p build/bin; \
-		mkdir -p build/obj; \
-		mkdir -p build/lib; \
-		mkdir -p build/src; \
-		flex --outfile=build/src/lex.yy.c lex/grammar.lex; \
-	fi
+dir: build/src/lex.yy.c
 
-library:
+# Lexer is regenerated each time grammar is changed.
+build/src/lex.yy.c: lex/grammar.lex
+	@mkdir -p build/bin build/obj build/lib build/src
+	flex --outfile=build/src/lex.yy.c lex/grammar.lex
+
+library: | dir
 	@make -C lib
 
 test_suite: | library

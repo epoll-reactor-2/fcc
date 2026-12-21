@@ -268,6 +268,19 @@ static void visit_unary(struct ast_node *ast)
 {
     struct ast_unary *stmt = ast->ast;
     struct ast_node *op = stmt->operand;
+
+    /* Arithmetic operators accept any expression. */
+    switch (stmt->op) {
+    case TOK_MINUS: /* -expr */
+    case TOK_NOT: /* !expr */
+    case TOK_TILDE: /* ~expr */
+        visit(op);
+        use_add_read(op);
+        return;
+    default:
+        break;
+    }
+
     bool is_var = false;
     is_var |= op->type == AST_SYMBOL; /* *var */
     is_var |= op->type == AST_ARRAY_ACCESS; /* *var[0] */
@@ -316,6 +329,33 @@ static void visit_if(struct ast_node *ast)
     visit(stmt->body);
     if (stmt->else_body)
         visit(stmt->else_body);
+}
+
+static void visit_conditional(struct ast_node *ast)
+{
+    struct ast_conditional *stmt = ast->ast;
+    visit(stmt->condition);
+    use_add_read(stmt->condition);
+    visit(stmt->lhs);
+    use_add_read(stmt->lhs);
+    visit(stmt->rhs);
+    use_add_read(stmt->rhs);
+}
+
+static void visit_switch(struct ast_node *ast)
+{
+    struct ast_switch *stmt = ast->ast;
+    use_start_scope();
+    visit(stmt->condition);
+    uses_mark_top_scope_as_read();
+    use_end_scope();
+    visit(stmt->cases);
+}
+
+static void visit_case(struct ast_node *ast)
+{
+    struct ast_case *stmt = ast->ast;
+    visit(stmt->body);
 }
 
 static void visit_for(struct ast_node *ast)
@@ -375,14 +415,39 @@ static void visit_compound(struct ast_node *ast)
     ast_storage_end_scope(&storage);
 }
 
+/* Function may be declared with prototype before definition. */
+static bool is_prototyped(const char *name)
+{
+    struct ast_storage_decl *decl = ast_storage_lookup(&storage, name);
+
+    if (!decl || decl->ast->type != AST_FUNCTION_DECL)
+        return false;
+
+    return ((struct ast_fn_decl *) decl->ast->ast)->body == NULL;
+}
+
 static void visit_fn_decl(struct ast_node *ast)
 {
     struct ast_fn_decl *decl = ast->ast;
-    assert_is_not_declared(decl->name, ast);
+    bool prototyped = is_prototyped(decl->name);
+
+    if (!decl->body) {
+        if (!prototyped)
+            assert_is_not_declared(decl->name, ast);
+        /* Uses of function are counted by the first declaration. */
+        if (!ast_storage_lookup(&storage, decl->name))
+            ast_storage_push(&storage, decl->name, ast);
+        return;
+    }
+
+    if (!prototyped)
+        assert_is_not_declared(decl->name, ast);
 
     ast_storage_start_scope(&storage);
-    /* This is to have function in recursive calls. */
-    ast_storage_push(&storage, decl->name, ast);
+    /* This is to have function in recursive calls. Prototype
+       is visible already, its uses must not be lost. */
+    if (!prototyped)
+        ast_storage_push(&storage, decl->name, ast);
     /* Don't just visit compound AST, which creates and terminates scope. */
     struct ast_compound *args = decl->args->ast;
     for (uint64_t i = 0; i < args->size; ++i)
@@ -391,7 +456,8 @@ static void visit_fn_decl(struct ast_node *ast)
     make_unused_var_analysis();
     ast_storage_end_scope(&storage);
     /* This is to have function outside. */
-    ast_storage_push(&storage, decl->name, ast);
+    if (!prototyped)
+        ast_storage_push(&storage, decl->name, ast);
 }
 
 static void visit_fn_call(struct ast_node *ast)
@@ -448,6 +514,15 @@ void visit(struct ast_node *ast)
         break;
     case AST_IF_STMT:
         visit_if(ast);
+        break;
+    case AST_CONDITIONAL:
+        visit_conditional(ast);
+        break;
+    case AST_SWITCH_STMT:
+        visit_switch(ast);
+        break;
+    case AST_CASE_STMT:
+        visit_case(ast);
         break;
     case AST_FOR_STMT:
         visit_for(ast);

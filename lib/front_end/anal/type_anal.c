@@ -181,6 +181,24 @@ static void visit_unary(struct ast_node *ast)
             );
         --last_indir_lvl;
         break;
+    case TOK_MINUS:
+    case TOK_TILDE: /* Fall through. */
+        if (last_indir_lvl > 0 || !(
+            dt == D_T_INT || dt == D_T_CHAR || dt == D_T_BOOL ||
+            (dt == D_T_FLOAT && stmt->op == TOK_MINUS)
+        ))
+            weak_compile_error(
+                ast->line_no,
+                ast->col_no,
+                "Cannot apply `%s` to %s",
+                tok_to_string(stmt->op),
+                last_indir_lvl > 0 ? "pointer" : data_type_to_string(dt)
+            );
+        break;
+    case TOK_NOT:
+        last_dt = D_T_INT;
+        last_indir_lvl = 0;
+        break;
     default:
         weak_unreachable("Invalid unary operand.");
     }
@@ -362,6 +380,50 @@ static void visit_for(struct ast_node *ast)
     visit(stmt->body);
 }
 
+static void visit_conditional(struct ast_node *ast)
+{
+    struct ast_conditional *stmt = ast->ast;
+    visit(stmt->condition);
+    require_last_dt_convertible_to_bool(ast);
+
+    visit(stmt->lhs);
+    enum data_type l_dt = last_dt;
+    uint16_t l_indir_lvl = last_indir_lvl;
+
+    visit(stmt->rhs);
+
+    if (l_dt != last_dt || l_indir_lvl != last_indir_lvl)
+        weak_compile_error(
+            ast->line_no,
+            ast->col_no,
+            "Operands of conditional operator have different types: %s%.*s and %s%.*s",
+            data_type_to_string(l_dt),
+            (int) l_indir_lvl, "****************",
+            data_type_to_string(last_dt),
+            (int) last_indir_lvl, "****************"
+        );
+}
+
+static void visit_switch(struct ast_node *ast)
+{
+    struct ast_switch *stmt = ast->ast;
+    visit(stmt->condition);
+    if (last_indir_lvl > 0 || last_dt != D_T_INT)
+        weak_compile_error(
+            ast->line_no,
+            ast->col_no,
+            "Switch condition must have integer type, got %s",
+            last_indir_lvl > 0 ? "pointer" : data_type_to_string(last_dt)
+        );
+    visit(stmt->cases);
+}
+
+static void visit_case(struct ast_node *ast)
+{
+    struct ast_case *stmt = ast->ast;
+    visit(stmt->body);
+}
+
 static void visit_while(struct ast_node *ast)
 {
     struct ast_while *stmt = ast->ast;
@@ -534,6 +596,15 @@ void visit(struct ast_node *ast)
         break;
     case AST_IF_STMT:
         visit_if(ast);
+        break;
+    case AST_CONDITIONAL:
+        visit_conditional(ast);
+        break;
+    case AST_SWITCH_STMT:
+        visit_switch(ast);
+        break;
+    case AST_CASE_STMT:
+        visit_case(ast);
         break;
     case AST_FOR_STMT:
         visit_for(ast);

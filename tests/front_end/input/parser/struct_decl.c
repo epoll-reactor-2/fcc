@@ -5,11 +5,11 @@
 //      VarDecl <line:11, col:5> int `b`
 //      VarDecl <line:12, col:5> int `c`
 //      ArrayDecl <line:13, col:5> char [1000] `mem`
-//      VarDecl <line:14, col:5> struct string `description`
+//      VarDecl <line:14, col:5> char * `description`
 struct custom {
     int a;
     int b;
     int c;
     char mem[1000];
-    string description;
-}
+    char *description;
+};

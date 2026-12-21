@@ -12,7 +12,7 @@
 //      10:   ret t3
 int main(int a, int b)
 {
-    int const = 10;
+    int k = 10;
 
-    return a * (const + 2) + b << const;
+    return a * (k + 2) + b << k;
 }

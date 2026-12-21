@@ -62,6 +62,9 @@ static ir_vector_t        ir_break_stack;
 static ir_vector_t        ir_continue_stack;
 /* Source line of the AST node being visited. */
 static uint16_t           ir_line_no;
+/* Set when value of the expression being visited is not
+   used, as in expression statement `i++;`. */
+static bool               ir_value_discarded;
 
 static void store_return_type(const char *name, enum data_type dt)
 {
@@ -157,6 +160,14 @@ static void reset_state()
 
 static void visit(struct ast_node *ast);
 
+/* Expression, whose value is not used. */
+static void visit_discarded(struct ast_node *ast)
+{
+    ir_value_discarded = 1;
+    visit(ast);
+    ir_value_discarded = 0;
+}
+
 /* Primitives. They are not pushed to ir_stmts, because
    they are immediate values. */
 #define __visit_primitive(lo, hi) \
@@ -182,6 +193,23 @@ static void visit_string(struct ast_string *ast)
 static void visit_cast(struct ast_implicit_cast *ast)
 {
     visit(ast->body);
+    /* Result of conversion, like `int + (int) char`,
+       has target type. */
+    ir_last_type = ast->to;
+}
+
+/* Variable once again, for example to use value
+   of assignment `a = (b = c)`. */
+static struct ir_node *sym_reload(struct ir_node *node)
+{
+    struct ir_sym  *sym  = node->ir;
+    struct ir_node *copy = ir_sym_init(sym->idx);
+    struct ir_sym  *new  = copy->ir;
+
+    new->deref     = sym->deref;
+    new->addr_of   = sym->addr_of;
+    new->type_info = sym->type_info;
+    return copy;
 }
 
 static void emit_assign(struct ast_binary *ast)
@@ -193,6 +221,8 @@ static void emit_assign(struct ast_binary *ast)
 
     ir_last = ir_store_init(lhs, rhs);
     insert_last();
+    /* Value of assignment is the assigned variable. */
+    ir_last = sym_reload(lhs);
 }
 
 static bool logical(enum token_type t)
@@ -268,11 +298,18 @@ static void emit_assign_arith(struct ast_binary *ast, enum token_type op)
     struct ir_node *rhs = ir_last;
 
     assert(lhs->type == IR_SYM);
-    struct ir_sym *sym = lhs->ir;
-    ir_last = ir_store_sym_init(
-        sym->idx,
-        ir_bin_init(parse_assign_to_arithmetic(op), lhs, rhs)
-    );
+    struct ir_sym  *sym = lhs->ir;
+    struct ir_node *bin = ir_bin_init(parse_assign_to_arithmetic(op), lhs, rhs);
+
+    if (sym->deref) {
+        /* *ptr += x, arr[i] += x store to the pointed memory. */
+        ir_last = ir_store_init(sym_reload(lhs), bin);
+        insert_last();
+        ir_last = sym_reload(lhs);
+        return;
+    }
+
+    ir_last = ir_store_sym_init(sym->idx, bin);
     insert_last();
     ir_last = ir_sym_init(sym->idx);
 }
@@ -377,7 +414,7 @@ static void visit_for(struct ast_for *ast)
        `break` jumps to L7. */
 
     ir_meta_is_loop = 1;
-    if (ast->init) visit(ast->init);
+    if (ast->init) visit_discarded(ast->init);
     ir_meta_is_loop = 0;
 
     /* Body starts with condition that is checked on each
@@ -424,7 +461,7 @@ static void visit_for(struct ast_for *ast)
 
     /* Increment is optional. */
     ir_meta_is_loop = 1;
-    if (ast->increment) visit(ast->increment);
+    if (ast->increment) visit_discarded(ast->increment);
     ir_meta_is_loop = 0;
 
     ir_last = ir_jump_init(next_iter_jump_idx);
@@ -612,6 +649,149 @@ static void visit_if(struct ast_if *ast)
     --ir_block_depth;
 }
 
+static void visit_conditional(struct ast_conditional *ast)
+{
+    /* Schema:
+
+       L0:  allocate temporary for result
+       L1:  if condition is true jump to L3
+       L2:  jump to L6
+       L3:  lhs instr 1
+       L4:  store lhs to temporary
+       L5:  jump to L8
+       L6:  rhs instr 1
+       L7:  store rhs to temporary
+       L8:  after conditional operator, result is temporary */
+
+    uint64_t          idx         = ir_var_idx++;
+    struct ir_node   *alloca_node = ir_alloca_init(D_T_UNKNOWN, /*ptr_depth=*/0, idx);
+    struct ir_alloca *alloca      = alloca_node->ir;
+
+    ir_last = alloca_node;
+    insert_last();
+
+    ++ir_block_depth;
+    visit(ast->condition);
+
+    struct ir_node *cond         = ir_cond_init(
+        ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate()),
+        /*Not used for now.*/-1
+    );
+    struct ir_cond *cond_ptr     = cond->ir;
+    struct ir_node *else_jmp     = ir_jump_init(/*Not used for now.*/-1);
+    struct ir_jump *else_jmp_ptr = else_jmp->ir;
+
+    cond_ptr->goto_label = else_jmp->instr_idx + 1;
+    insert(cond);
+    insert(else_jmp);
+
+    visit(ast->lhs);
+    alloca->dt = ir_last_type;
+    if (ir_last->type == IR_SYM)
+        alloca->ptr_depth = ir_type_map[((struct ir_sym *) ir_last->ir)->idx].ptr_depth;
+    ir_last = ir_store_sym_init(idx, ir_last);
+    insert_last();
+
+    struct ir_node *end_jmp     = ir_jump_init(/*Not used for now.*/-1);
+    struct ir_jump *end_jmp_ptr = end_jmp->ir;
+    insert(end_jmp);
+
+    else_jmp_ptr->idx = end_jmp->instr_idx + 1;
+
+    visit(ast->rhs);
+    ir_last = ir_store_sym_init(idx, ir_last);
+    insert_last();
+
+    end_jmp_ptr->idx = ir_last->instr_idx + 1;
+    --ir_block_depth;
+
+    ir_type_map[idx].dt = alloca->dt;
+    ir_type_map[idx].ptr_depth = alloca->ptr_depth;
+    ir_last = ir_sym_init(idx);
+    ir_last_type = alloca->dt;
+}
+
+static void visit_switch(struct ast_switch *ast)
+{
+    /* Schema:
+
+       L0:  allocate temporary for condition
+       L1:  store condition in temporary
+       L2:  if temporary == value 1 jump to L5
+       L3:  if temporary == value 2 jump to L6
+       L4:  jump to L7 (default label or exit)
+       L5:  case 1 body instr 1
+       L6:  case 2 body instr 1
+       L7:  default body instr 1
+       L8:  after switch instr
+
+       Bodies follow each other, so control falls through
+       from one label to the next one. `break` jumps to L8,
+       `continue` belongs to enclosing loop. */
+
+    struct ast_compound *cases       = ast->cases->ast;
+    uint64_t             breaks_mark = ir_break_stack.count;
+    uint64_t             idx         = ir_var_idx++;
+    struct ir_node     **dispatch    = alloca(cases->size * sizeof (struct ir_node *));
+
+    if (!dispatch && cases->size > 0)
+        weak_unreachable("Something funny happened.");
+
+    visit(ast->condition);
+    struct ir_node *value = ir_last;
+
+    ir_last = ir_alloca_init(ir_last_type, /*ptr_depth=*/0, idx);
+    ir_type_map[idx].dt = ir_last_type;
+    insert_last();
+    ir_last = ir_store_sym_init(idx, value);
+    insert_last();
+
+    struct ast_case *dflt = NULL;
+
+    for (uint64_t i = 0; i < cases->size; ++i) {
+        struct ast_case *label = cases->stmts[i]->ast;
+
+        if (!label->value) {
+            dflt = label;
+            dispatch[i] = NULL;
+            continue;
+        }
+
+        struct ast_int *v = label->value->ast;
+        dispatch[i] = ir_cond_init(
+            ir_bin_init(TOK_EQ, ir_sym_init(idx), ir_imm_int_init(v->value)),
+            /*Not used for now.*/-1
+        );
+        insert(dispatch[i]);
+    }
+
+    /* To default label, or out of switch. */
+    struct ir_node *dflt_jmp     = ir_jump_init(/*Not used for now.*/-1);
+    struct ir_jump *dflt_jmp_ptr = dflt_jmp->ir;
+    insert(dflt_jmp);
+
+    ++ir_block_depth;
+    for (uint64_t i = 0; i < cases->size; ++i) {
+        struct ast_case *label = cases->stmts[i]->ast;
+        uint64_t         begin = next_instr_idx();
+
+        if (label == dflt)
+            dflt_jmp_ptr->idx = begin;
+        else
+            ((struct ir_cond *) dispatch[i]->ir)->goto_label = begin;
+
+        visit(label->body);
+    }
+    --ir_block_depth;
+
+    uint64_t end = next_instr_idx();
+
+    if (!dflt)
+        dflt_jmp_ptr->idx = end;
+
+    resolve_loop_jumps(&ir_break_stack, breaks_mark, end);
+}
+
 static void visit_ret(struct ast_ret *ast)
 {
     memset(&ir_last, 0, sizeof (ir_last));
@@ -629,17 +809,39 @@ static void visit_sym(struct ast_sym *ast)
     ir_last_type = ir_type_map[idx].dt;
 }
 
-really_inline static void visit_unary_arith(enum token_type op)
+really_inline static void visit_unary_arith(enum token_type op, bool postfix)
 {
-    struct ir_sym *sym = ir_last->ir;
+    struct ir_node *sym_node = ir_last;
+    struct ir_sym  *sym      = ir_last->ir;
+    enum data_type  dt       = ir_last_type;
+    uint64_t        old      = 0;
+
+    /* Value of x++ is x before increment. */
+    if (postfix) {
+        old = ir_var_idx++;
+        ir_last = ir_alloca_init(dt, ir_type_map[sym->idx].ptr_depth, old);
+        ir_type_map[old] = ir_type_map[sym->idx];
+        insert_last();
+        ir_last = ir_store_sym_init(old, sym_reload(sym_node));
+        insert_last();
+    }
 
     ir_last = ir_bin_init(
         op == TOK_INC
             ? TOK_PLUS
-            : TOK_MINUS, ir_last, ir_imm_int_init(1)
+            : TOK_MINUS, sym_node, ir_imm_int_init(1)
     );
-    ir_last = ir_store_sym_init(sym->idx, ir_last);
+    /* (*ptr)++, arr[i]++ store to the pointed memory. */
+    ir_last = sym->deref
+        ? ir_store_init(sym_reload(sym_node), ir_last)
+        : ir_store_sym_init(sym->idx, ir_last);
     insert_last();
+
+    if (postfix)
+        ir_last = ir_sym_init(old);
+    else
+        ir_last = sym->deref ? sym_reload(sym_node) : ir_sym_init(sym->idx);
+    ir_last_type = dt;
 }
 
 really_inline static void visit_unary_pointer(enum token_type op, bool immediate)
@@ -674,9 +876,57 @@ really_inline static void visit_unary_pointer(enum token_type op, bool immediate
     new_s->addr_of = op == TOK_BIT_AND;
 }
 
-static void visit_unary(struct ast_unary *ast)
+/* -x, !x and ~x are computed in temporary as
+
+     -x : 0 - x
+     !x : x == 0
+     ~x : x ^ -1 */
+static void emit_unary_arith(enum token_type op)
+{
+    struct ir_node *operand = ir_last;
+    enum data_type  dt      = op == TOK_NOT ? D_T_INT : ir_last_type;
+    uint64_t        idx     = ir_var_idx++;
+    struct ir_node *bin     = NULL;
+
+    switch (op) {
+    case TOK_MINUS:
+        bin = ir_bin_init(TOK_MINUS, zero_cond_immediate(), operand);
+        break;
+    case TOK_NOT:
+        bin = ir_bin_init(TOK_EQ, operand, zero_cond_immediate());
+        break;
+    case TOK_TILDE:
+        bin = ir_bin_init(TOK_XOR, operand, ir_imm_int_init(-1));
+        break;
+    default:
+        weak_unreachable("Unknown operator `%s`", tok_to_string(op));
+    }
+
+    ir_last = ir_alloca_init(dt, /*ptr_depth=*/0, idx);
+    ir_type_map[idx].dt = dt;
+    insert_last();
+
+    ir_last = ir_store_sym_init(idx, bin);
+    insert_last();
+
+    ir_last = ir_sym_init(idx);
+    ir_last_type = dt;
+}
+
+static void visit_unary(struct ast_unary *ast, bool postfix, bool discarded)
 {
     visit(ast->operand);
+
+    switch (ast->op) {
+    case TOK_MINUS:
+    case TOK_NOT:
+    case TOK_TILDE: /* Fall through. */
+        emit_unary_arith(ast->op);
+        return;
+    default:
+        break;
+    }
+
     assert((
         ir_last->type == IR_SYM
     ) && (
@@ -689,7 +939,7 @@ static void visit_unary(struct ast_unary *ast)
     /* Arithmetic operations. */
     case TOK_INC:
     case TOK_DEC:
-        visit_unary_arith(op);
+        visit_unary_arith(op, postfix && !discarded);
         break;
     /* Pointer operations. */
     case TOK_STAR:    /* * */
@@ -811,6 +1061,27 @@ static void visit_array_access(struct ast_array_access *ast)
         visit(indices->stmts[0]);
         struct ir_node *idx = ir_last;
 
+        /* Index of array is scaled by element size during code
+           generation, but pointer is just a number. So p[i] is
+           p + i * sizeof (*p). */
+        uint64_t elem_size = record->ptr_depth > 1
+            ? 8
+            : (uint64_t) data_type_size[record->dt];
+
+        if (record->ir->type != IR_ALLOCA_ARRAY && record->ptr_depth > 0 && elem_size > 1) {
+            uint64_t off_idx = ir_var_idx++;
+
+            ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, off_idx);
+            ir_type_map[off_idx].dt = D_T_INT;
+            insert_last();
+            ir_last = ir_store_sym_init(
+                off_idx,
+                ir_bin_init(TOK_STAR, idx, ir_imm_int_init(elem_size))
+            );
+            insert_last();
+            idx = ir_sym_init(off_idx);
+        }
+
         uint64_t next_idx = ir_var_idx++;
 
         ir_last = ir_alloca_init(record->dt, /*ptr=*/1, next_idx);
@@ -842,13 +1113,31 @@ static void visit_compound(struct ast_compound *ast)
             visit(s);
             ir_is_global_scope = 0;
         } else {
-            visit(s);
+            visit_discarded(s);
         }
     }
 }
 
+static bool has_jump_to(struct ir_node *it, uint64_t idx)
+{
+    for (; it; it = it->next) {
+        if (it->type == IR_JUMP && ((struct ir_jump *) it->ir)->idx == idx)
+            return 1;
+        if (it->type == IR_COND && ((struct ir_cond *) it->ir)->goto_label == idx)
+            return 1;
+    }
+    return 0;
+}
+
 static void visit_fn_decl(struct ast_fn_decl *decl)
 {
+    /* Prototype. Only return type is needed for calls,
+       which can precede function definition. */
+    if (!decl->body) {
+        store_return_type(decl->name, decl->data_type);
+        return;
+    }
+
     reset_fn_state();
 
     visit(decl->args);
@@ -864,8 +1153,28 @@ static void visit_fn_decl(struct ast_fn_decl *decl)
     store_return_type(decl->name, decl->data_type);
 
     visit(decl->body);
-    if (decl->data_type == D_T_VOID)
+    if (decl->data_type == D_T_VOID) {
         insert(ir_ret_init(NULL));
+    } else if (has_jump_to(ir_first, next_instr_idx())) {
+        /* Jump past the last statement, like in
+
+             int f(int x) { if (x) { return 1; } else { return 2; } }
+
+           needs statement to land. Flowing off the end of non-void
+           function is undefined behavior, so zero is returned. */
+        switch (decl->data_type) {
+        case D_T_INT:
+        case D_T_FLOAT:
+        case D_T_CHAR:
+        case D_T_BOOL: /* Fall through. */
+            ir_last_type = decl->data_type;
+            break;
+        default:
+            ir_last_type = D_T_INT;
+            break;
+        }
+        insert(ir_ret_init(zero_cond_immediate()));
+    }
 
     struct ir_node *body = ir_first;
 
@@ -935,6 +1244,11 @@ static void visit(struct ast_node *ast)
     if (ast->line_no)
         ir_line_no = ast->line_no;
 
+    /* Only the visited expression itself is discarded,
+       not its operands. */
+    bool discarded = ir_value_discarded;
+    ir_value_discarded = 0;
+
     void *ptr = ast->ast;
     switch (ast->type) {
     case AST_CHAR:            visit_char(ptr); break;
@@ -949,11 +1263,13 @@ static void visit(struct ast_node *ast)
     case AST_BREAK_STMT:      visit_break(ptr); break;
     case AST_CONTINUE_STMT:   visit_continue(ptr); break;
     case AST_BINARY:          visit_binary(ptr); break;
-    case AST_PREFIX_UNARY:    visit_unary(ptr); break;
-    case AST_POSTFIX_UNARY:   visit_unary(ptr); break;
+    case AST_PREFIX_UNARY:    visit_unary(ptr, /*postfix=*/0, discarded); break;
+    case AST_POSTFIX_UNARY:   visit_unary(ptr, /*postfix=*/1, discarded); break;
     case AST_ARRAY_ACCESS:    visit_array_access(ptr); break;
     case AST_MEMBER:          visit_member(ptr); break;
     case AST_IF_STMT:         visit_if(ptr); break;
+    case AST_CONDITIONAL:     visit_conditional(ptr); break;
+    case AST_SWITCH_STMT:     visit_switch(ptr); break;
     case AST_FOR_STMT:        visit_for(ptr); break;
     case AST_WHILE_STMT:      visit_while(ptr); break;
     case AST_DO_WHILE_STMT:   visit_do_while(ptr); break;

@@ -5,7 +5,7 @@
 //      VarDecl <line:18, col:5> int `b`
 //      VarDecl <line:19, col:5> int `c`
 //      ArrayDecl <line:20, col:5> char [1000] `mem`
-//      VarDecl <line:21, col:5> struct string `description`
+//      VarDecl <line:21, col:5> char * `description`
 //  FunctionDecl <line:24, col:1>
 //    FunctionDeclRetType <line:24, col:1> void
 //    FunctionDeclName <line:24, col:1> `f`
@@ -18,9 +18,9 @@ struct custom {
     int b;
     int c;
     char mem[1000];
-    string description;
-}
+    char *description;
+};
 
 void f() {
-    custom x;
+    struct custom x;
 }

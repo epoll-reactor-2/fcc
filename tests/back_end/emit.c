@@ -64,7 +64,7 @@ static int32_t run_executable(const char *elf_path)
     return ret.value;
 }
 
-/* Manual run: qemu-riscv64-static build/outputs/gen/fib.wl.elf | od -An -td4 */
+/* Manual run: qemu-riscv64-static build/outputs/gen/fib.c.elf | od -An -td4 */
 void __gen_test(const char *path, const char *filename, FILE *out_stream)
 {
     char elf_path[256] = {0};

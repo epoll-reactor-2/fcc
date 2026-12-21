@@ -25,8 +25,12 @@ const char *ast_type_to_string(enum ast_type t) {
     case AST_POSTFIX_UNARY:          return "AST_POSTFIX_UNARY";
     case AST_ARRAY_ACCESS:           return "AST_ARRAY_ACCESS";
     case AST_MEMBER:                 return "AST_MEMBER";
+    case AST_CONDITIONAL:            return "AST_CONDITIONAL";
     case AST_IF_STMT:                return "AST_IF_STMT";
+    case AST_SWITCH_STMT:            return "AST_SWITCH_STMT";
+    case AST_CASE_STMT:              return "AST_CASE_STMT";
     case AST_FOR_STMT:               return "AST_FOR_STMT";
+    case AST_FOR_RANGE_STMT:         return "AST_FOR_RANGE_STMT";
     case AST_WHILE_STMT:             return "AST_WHILE_STMT";
     case AST_DO_WHILE_STMT:          return "AST_DO_WHILE_STMT";
     case AST_RETURN_STMT:            return "AST_RETURN_STMT";

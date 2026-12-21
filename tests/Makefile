@@ -29,7 +29,8 @@ all: files src $(FUZZER_OBJ)
 # Test inputs                    #
 ##################################
 files:
-	@mkdir -p ../build/inputs; \
+	@rm -rf ../build/inputs; \
+	 mkdir -p ../build/inputs; \
 	 cp -r back_end/input/*  ../build/inputs;
 	 cp -r middle_end/input/*  ../build/inputs;
 	 cp -r front_end/input/*  ../build/inputs;
@@ -37,7 +38,8 @@ files:
 ##################################
 # Sources                        #
 ##################################
-SRC = $(shell find front_end middle_end utils -name '*.c')
+# Test inputs are C files as well, skip them.
+SRC = $(shell find front_end middle_end utils -name '*.c' -not -path '*/input/*')
 
 ifeq ($(USE_BACKEND_EVAL), 1)
 SRC += back_end/eval.c

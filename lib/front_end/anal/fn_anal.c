@@ -77,6 +77,18 @@ static void visit_do_while(struct ast_node *ast)
     visit(stmt->body);
 }
 
+static void visit_switch(struct ast_node *ast)
+{
+    struct ast_switch *stmt = ast->ast;
+    visit(stmt->cases);
+}
+
+static void visit_case(struct ast_node *ast)
+{
+    struct ast_case *stmt = ast->ast;
+    visit(stmt->body);
+}
+
 static void visit_return(struct ast_node *ast)
 {
     struct ast_ret *stmt = ast->ast;
@@ -92,6 +104,11 @@ static void visit_fn_decl(struct ast_node *ast)
 {
     struct ast_fn_decl *decl = ast->ast;
     fn_storage_push(&fn_storage, decl->name, decl);
+    /* Prototype. */
+    if (!decl->body)
+        return;
+    /* Returns of previous function don't matter. */
+    memset(&last_ret, 0, sizeof (last_ret));
     /* Don't need to analyze arguments though. */
     visit(decl->body);
 
@@ -165,6 +182,13 @@ void visit(struct ast_node *ast)
     case AST_POSTFIX_UNARY: /* Unused. */
     case AST_ARRAY_ACCESS: /* Unused. */
     case AST_MEMBER: /* Unused. */
+    case AST_CONDITIONAL: /* Unused. */
+        break;
+    case AST_SWITCH_STMT:
+        visit_switch(ast);
+        break;
+    case AST_CASE_STMT:
+        visit_case(ast);
         break;
     case AST_COMPOUND_STMT:
         visit_compound(ast);

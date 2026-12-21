@@ -1,9 +1,10 @@
 # Compiler
 
-Written from scratch compiler with RISC-V/x86-64 backends and middle-end optimizations.
+Written from scratch C compiler with RISC-V/x86-64 backends and middle-end optimizations.
 
 ## Features
 
+- C11 front end (subset, see below)
 - Flexible and simple IR
 - AST lowering (e.g. C++-like range-based for loop)
 - IR optimizations based on SSA
@@ -12,6 +13,7 @@ Written from scratch compiler with RISC-V/x86-64 backends and middle-end optimiz
 ## Example
 
 Source
+
 ```
 int main() {
     int a = 10;
@@ -22,6 +24,7 @@ int main() {
 ```
 
 AST
+
 ```
 $ compiler <file> --dump-ast
 
@@ -43,6 +46,7 @@ CompoundStmt <line:0, col:0>
 ```
 
 IR & assembly
+
 ```
 $ compiler <file> --godbolt
 

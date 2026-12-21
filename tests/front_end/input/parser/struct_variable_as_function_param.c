@@ -5,19 +5,19 @@
 //      VarDecl <line:17, col:5> int `b`
 //      VarDecl <line:18, col:5> int `c`
 //      ArrayDecl <line:19, col:5> char [1000] `mem`
-//      VarDecl <line:20, col:5> struct string `description`
+//      VarDecl <line:20, col:5> char * `description`
 //  FunctionProtoDecl <line:23, col:1>
 //    FunctionProtoRetType <line:23, col:1> void
 //    FunctionProtoName <line:23, col:1> `f`
 //    FunctionProtoArgs <line:23, col:1>
-//      CompoundStmt <line:23, col:21>
+//      CompoundStmt <line:23, col:28>
 //        VarDecl <line:23, col:8> struct custom `record`
 struct custom {
     int a;
     int b;
     int c;
     char mem[1000];
-    string description;
-}
+    char *description;
+};
 
-void f(custom record);
+void f(struct custom record);

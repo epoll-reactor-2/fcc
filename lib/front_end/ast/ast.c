@@ -120,6 +120,29 @@ void ast_break_cleanup(struct ast_break *ast)
 
 
 /**********************************************
+ **              Case label                  **
+ **********************************************/
+struct ast_node *ast_case_init(
+    struct ast_node *value,
+    struct ast_node *body,
+    uint16_t         line_no,
+    uint16_t         col_no
+) {
+    struct ast_case *ast = weak_calloc(1, sizeof (struct ast_case));
+    ast->value = value;
+    ast->body = body;
+    return ast_node_init(AST_CASE_STMT, ast, line_no, col_no);
+}
+
+void ast_case_cleanup(struct ast_case *ast)
+{
+    ast_node_cleanup(ast->value);
+    ast_node_cleanup(ast->body);
+    weak_free(ast);
+}
+
+
+/**********************************************
  **              Character                   **
  **********************************************/
 struct ast_node *ast_char_init(char value, uint16_t line_no, uint16_t col_no)
@@ -156,6 +179,32 @@ void ast_compound_cleanup(struct ast_compound *ast)
         ast_node_cleanup(ast->stmts[i]);
 
     weak_free(ast->stmts);
+    weak_free(ast);
+}
+
+
+/**********************************************
+ **           Conditional operator           **
+ **********************************************/
+struct ast_node *ast_conditional_init(
+    struct ast_node *condition,
+    struct ast_node *lhs,
+    struct ast_node *rhs,
+    uint16_t         line_no,
+    uint16_t         col_no
+) {
+    struct ast_conditional *ast = weak_calloc(1, sizeof (struct ast_conditional));
+    ast->condition = condition;
+    ast->lhs = lhs;
+    ast->rhs = rhs;
+    return ast_node_init(AST_CONDITIONAL, ast, line_no, col_no);
+}
+
+void ast_conditional_cleanup(struct ast_conditional *ast)
+{
+    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->lhs);
+    ast_node_cleanup(ast->rhs);
     weak_free(ast);
 }
 
@@ -450,6 +499,29 @@ void ast_struct_decl_cleanup(struct ast_struct_decl *ast)
 
 
 /**********************************************
+ **              Switch statement            **
+ **********************************************/
+struct ast_node *ast_switch_init(
+    struct ast_node *condition,
+    struct ast_node *cases,
+    uint16_t         line_no,
+    uint16_t         col_no
+) {
+    struct ast_switch *ast = weak_calloc(1, sizeof (struct ast_switch));
+    ast->condition = condition;
+    ast->cases = cases;
+    return ast_node_init(AST_SWITCH_STMT, ast, line_no, col_no);
+}
+
+void ast_switch_cleanup(struct ast_switch *ast)
+{
+    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->cases);
+    weak_free(ast);
+}
+
+
+/**********************************************
  **              Symbol                      **
  **********************************************/
 struct ast_node *ast_sym_init(char *value, uint16_t line_no, uint16_t col_no)
@@ -635,8 +707,17 @@ void ast_node_cleanup(struct ast_node *ast)
     case AST_MEMBER:
         ast_member_cleanup(ast->ast);
         break;
+    case AST_CONDITIONAL:
+        ast_conditional_cleanup(ast->ast);
+        break;
     case AST_IF_STMT:
         ast_if_cleanup(ast->ast);
+        break;
+    case AST_SWITCH_STMT:
+        ast_switch_cleanup(ast->ast);
+        break;
+    case AST_CASE_STMT:
+        ast_case_cleanup(ast->ast);
         break;
     case AST_FOR_STMT:
         ast_for_cleanup(ast->ast);

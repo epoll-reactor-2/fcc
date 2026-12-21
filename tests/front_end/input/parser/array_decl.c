@@ -10,7 +10,7 @@
 //    FunctionProtoName <line:33, col:1> `f`
 //    FunctionProtoArgs <line:33, col:1>
 //      CompoundStmt <line:33, col:38>
-//        ArrayDecl <line:33, col:8> int [200000000] `array`
+//        VarDecl <line:33, col:8> int * `array`
 //        VarDecl <line:33, col:30> int `size`
 //  FunctionProtoDecl <line:34, col:1>
 //    FunctionProtoRetType <line:34, col:1> void
@@ -18,7 +18,7 @@
 //    FunctionProtoArgs <line:34, col:1>
 //      CompoundStmt <line:34, col:38>
 //        VarDecl <line:34, col:8> int `size`
-//        ArrayDecl <line:34, col:18> int [300000000] `array`
+//        VarDecl <line:34, col:18> int * `array`
 //  FunctionDecl <line:36, col:1>
 //    FunctionDeclRetType <line:36, col:1> int
 //    FunctionDeclName <line:36, col:1> `main`

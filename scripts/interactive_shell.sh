@@ -11,8 +11,8 @@ while :; do
 	until [ "$line" = "" ]
 	do
 	   read line
-	   echo $line >> input.wl
+	   echo $line >> input.c
 	done
-	./Compiler -i input.wl -dump-llvm
-	rm -rf input.wl
+	./Compiler -i input.c -dump-llvm
+	rm -rf input.c
 done

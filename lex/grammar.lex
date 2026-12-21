@@ -2,13 +2,20 @@
  * Copyright (C) 2022 epoll-reactor <glibcxx.chrono@gmail.com>
  *
  * This file is distributed under the MIT license.
- */
+ *
+ * Tokens of C11 (ISO/IEC 9899:2011, 6.4). Preprocessing is not
+ * done, so preprocessing directives are rejected. */
 
 %{
 
 #include "front_end/lex/tok.h"
+#include "util/diagnostic.h"
 
 int yycolumn = 1;
+
+/* Start of block comment, reported if it is not closed. */
+static int comment_lineno;
+static int comment_colno;
 
 #define YY_USER_ACTION                                                   \
   lex_lineno = prev_yylineno;                                            \
@@ -33,7 +40,10 @@ extern void lex_consume_token(struct token *tok);
 } while (0);
 
 /* Don't include quotes to match. Lex has no lookahead in their regular
-   expression engine, so we emulate it by hand. */
+   expression engine, so we emulate it by hand.
+
+   \note Escape sequences are kept as is. They are decoded by
+         the parser. */
 #define LEX_CONSUME_QUOTED_LITERAL(tok_type) do {                        \
     ++yytext;                                                            \
     struct token t = {                                                   \
@@ -65,36 +75,95 @@ extern void lex_consume_token(struct token *tok);
 %option noyywrap nounput noinput
 %option yylineno
 
+%x C_COMMENT
+
+D                      [0-9]
+O                      [0-7]
+H                      [a-fA-F0-9]
+E                      ([Ee][+-]?{D}+)
+FS                     (f|F|l|L)
+IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
+
 %%
  int lex_lineno, lex_colno;
  int prev_yylineno = yylineno;
-   
-\/\/.*\n               /* Requirement [2.3.1] */
-\/\*.*\*\/             /* Requirement [2.3.2] */
-[[:space:]]            /* Ignore whitespace. */
 
--?[0-9]+               LEX_CONSUME_WORD(TOK_INT_LITERAL)
--?[0-9]+\.[0-9]+       LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
-\"(([^\"\\]|\\.)*)\"   LEX_CONSUME_QUOTED_LITERAL(TOK_STRING_LITERAL)
-\'.\'                  LEX_CONSUME_QUOTED_LITERAL(TOK_CHAR_LITERAL)
+"/*"                   { comment_lineno = lex_lineno;
+                         comment_colno = lex_colno;
+                         BEGIN(C_COMMENT); }
+<C_COMMENT>"*/"        { BEGIN(INITIAL); }
+<C_COMMENT>\n          /* Ignore. */
+<C_COMMENT>.           /* Ignore. */
+<C_COMMENT><<EOF>>     { BEGIN(INITIAL);
+                         weak_compile_error(comment_lineno, comment_colno,
+                             "Unterminated comment"); }
+"//".*                 /* Ignore. */
 
+^[ \t]*("#"|"%:").*    { weak_compile_error(lex_lineno, lex_colno,
+                             "Preprocessing directives are not supported"); }
+
+[ \t\v\f\r\n]          /* Ignore whitespace. */
+
+0[xX]{H}+{IS}?         LEX_CONSUME_WORD(TOK_INT_LITERAL)
+0{O}*{IS}?             LEX_CONSUME_WORD(TOK_INT_LITERAL)
+[1-9]{D}*{IS}?         LEX_CONSUME_WORD(TOK_INT_LITERAL)
+
+{D}+{E}{FS}?           LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
+{D}*"."{D}+{E}?{FS}?   LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
+{D}+"."{D}*{E}?{FS}?   LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
+
+\"([^\"\\\n]|\\.)*\"   LEX_CONSUME_QUOTED_LITERAL(TOK_STRING_LITERAL)
+\'([^\'\\\n]|\\.)+\'   LEX_CONSUME_QUOTED_LITERAL(TOK_CHAR_LITERAL)
+
+"auto"                 LEX_CONSUME_WORD(TOK_AUTO)
 "bool"                 LEX_CONSUME_WORD(TOK_BOOL)
 "break"                LEX_CONSUME_WORD(TOK_BREAK)
+"case"                 LEX_CONSUME_WORD(TOK_CASE)
 "char"                 LEX_CONSUME_WORD(TOK_CHAR)
+"const"                LEX_CONSUME_WORD(TOK_CONST)
 "continue"             LEX_CONSUME_WORD(TOK_CONTINUE)
+"default"              LEX_CONSUME_WORD(TOK_DEFAULT)
 "do"                   LEX_CONSUME_WORD(TOK_DO)
+"double"               LEX_CONSUME_WORD(TOK_DOUBLE)
 "else"                 LEX_CONSUME_WORD(TOK_ELSE)
+"enum"                 LEX_CONSUME_WORD(TOK_ENUM)
+"extern"               LEX_CONSUME_WORD(TOK_EXTERN)
 "false"                LEX_CONSUME_WORD(TOK_FALSE)
 "float"                LEX_CONSUME_WORD(TOK_FLOAT)
 "for"                  LEX_CONSUME_WORD(TOK_FOR)
+"goto"                 LEX_CONSUME_WORD(TOK_GOTO)
 "if"                   LEX_CONSUME_WORD(TOK_IF)
+"inline"               LEX_CONSUME_WORD(TOK_INLINE)
 "int"                  LEX_CONSUME_WORD(TOK_INT)
+"long"                 LEX_CONSUME_WORD(TOK_LONG)
+"register"             LEX_CONSUME_WORD(TOK_REGISTER)
+"restrict"             LEX_CONSUME_WORD(TOK_RESTRICT)
 "return"               LEX_CONSUME_WORD(TOK_RETURN)
+"short"                LEX_CONSUME_WORD(TOK_SHORT)
+"signed"               LEX_CONSUME_WORD(TOK_SIGNED)
+"sizeof"               LEX_CONSUME_WORD(TOK_SIZEOF)
+"static"               LEX_CONSUME_WORD(TOK_STATIC)
 "struct"               LEX_CONSUME_WORD(TOK_STRUCT)
+"switch"               LEX_CONSUME_WORD(TOK_SWITCH)
 "true"                 LEX_CONSUME_WORD(TOK_TRUE)
+"typedef"              LEX_CONSUME_WORD(TOK_TYPEDEF)
+"union"                LEX_CONSUME_WORD(TOK_UNION)
+"unsigned"             LEX_CONSUME_WORD(TOK_UNSIGNED)
 "void"                 LEX_CONSUME_WORD(TOK_VOID)
+"volatile"             LEX_CONSUME_WORD(TOK_VOLATILE)
 "while"                LEX_CONSUME_WORD(TOK_WHILE)
+"_Alignas"             LEX_CONSUME_WORD(TOK_ALIGNAS)
+"_Alignof"             LEX_CONSUME_WORD(TOK_ALIGNOF)
+"_Atomic"              LEX_CONSUME_WORD(TOK_ATOMIC)
+"_Bool"                LEX_CONSUME_WORD(TOK_BOOL)
+"_Complex"             LEX_CONSUME_WORD(TOK_COMPLEX)
+"_Generic"             LEX_CONSUME_WORD(TOK_GENERIC)
+"_Imaginary"           LEX_CONSUME_WORD(TOK_IMAGINARY)
+"_Noreturn"            LEX_CONSUME_WORD(TOK_NORETURN)
+"_Static_assert"       LEX_CONSUME_WORD(TOK_STATIC_ASSERT)
+"_Thread_local"        LEX_CONSUME_WORD(TOK_THREAD_LOCAL)
 
+"..."                  LEX_CONSUME_OPERATOR(TOK_ELLIPSIS)
 "="                    LEX_CONSUME_OPERATOR(TOK_ASSIGN)
 "/="                   LEX_CONSUME_OPERATOR(TOK_DIV_ASSIGN)
 "*="                   LEX_CONSUME_OPERATOR(TOK_MUL_ASSIGN)
@@ -125,24 +194,25 @@ extern void lex_consume_token(struct token *tok);
 "%"                    LEX_CONSUME_OPERATOR(TOK_MOD)
 "++"                   LEX_CONSUME_OPERATOR(TOK_INC)
 "--"                   LEX_CONSUME_OPERATOR(TOK_DEC)
+"->"                   LEX_CONSUME_OPERATOR(TOK_ARROW)
 "."                    LEX_CONSUME_OPERATOR(TOK_DOT)
 ","                    LEX_CONSUME_OPERATOR(TOK_COMMA)
 ":"                    LEX_CONSUME_OPERATOR(TOK_COLON)
 ";"                    LEX_CONSUME_OPERATOR(TOK_SEMICOLON)
 "!"                    LEX_CONSUME_OPERATOR(TOK_NOT)
+"~"                    LEX_CONSUME_OPERATOR(TOK_TILDE)
+"?"                    LEX_CONSUME_OPERATOR(TOK_QUESTION_MARK)
 "^"                    LEX_CONSUME_OPERATOR(TOK_XOR)
-"["                    LEX_CONSUME_OPERATOR(TOK_OPEN_BOX_BRACKET)
-"]"                    LEX_CONSUME_OPERATOR(TOK_CLOSE_BOX_BRACKET)
+("["|"<:")             LEX_CONSUME_OPERATOR(TOK_OPEN_BOX_BRACKET)
+("]"|":>")             LEX_CONSUME_OPERATOR(TOK_CLOSE_BOX_BRACKET)
 "("                    LEX_CONSUME_OPERATOR(TOK_OPEN_PAREN)
 ")"                    LEX_CONSUME_OPERATOR(TOK_CLOSE_PAREN)
-"{"                    LEX_CONSUME_OPERATOR(TOK_OPEN_CURLY_BRACKET)
-"}"                    LEX_CONSUME_OPERATOR(TOK_CLOSE_CURLY_BRACKET)
+("{"|"<%")             LEX_CONSUME_OPERATOR(TOK_OPEN_CURLY_BRACKET)
+("}"|"%>")             LEX_CONSUME_OPERATOR(TOK_CLOSE_CURLY_BRACKET)
 
 [_a-zA-Z][_a-zA-Z0-9]* LEX_CONSUME_WORD(TOK_SYMBOL)
 
-.                      { fprintf(stderr, "Illegal token `%s`\n", yytext);
-                         fflush (stderr);
-                         __builtin_trap();
-                       }
+.                      { weak_compile_error(lex_lineno, lex_colno,
+                             "Illegal character `%s`", yytext); }
 
 %%

@@ -126,12 +126,35 @@ static void visit_break(FILE *mem, struct ast_node *ast)
     ast_print_line(mem, ast, "BreakStmt");
 }
 
+/* Non-printable characters are written as escape sequences
+   to keep dump on one line. */
+static void fprintf_escaped(FILE *mem, const char *s, uint64_t len)
+{
+    for (uint64_t i = 0; i < len; ++i) {
+        unsigned char c = s[i];
+        switch (c) {
+        case '\n':  fputs("\\n", mem);  break;
+        case '\t':  fputs("\\t", mem);  break;
+        case '\r':  fputs("\\r", mem);  break;
+        case '\0':  fputs("\\0", mem);  break;
+        case '\\': fputs("\\\\", mem); break;
+        default:
+            if (c < 0x20 || c >= 0x7F)
+                fprintf(mem, "\\x%02x", c);
+            else
+                fputc(c, mem);
+        }
+    }
+}
+
 static void visit_char(FILE *mem, struct ast_node *ast)
 {
     struct ast_char *c = ast->ast;
 
     ast_print(mem, ast, "CharLiteral");
-    fprintf(mem, "%s'%c'%s\n", col_id, c->value, col_end);
+    fprintf(mem, "%s'", col_id);
+    fprintf_escaped(mem, &c->value, 1);
+    fprintf(mem, "'%s\n", col_end);
 }
 
 static void visit_float(FILE *mem, struct ast_node *ast)
@@ -260,6 +283,54 @@ static void visit_if(FILE *mem, struct ast_node *ast)
     ast_indent -= 2;
 }
 
+static void visit_conditional(FILE *mem, struct ast_node *ast)
+{
+    struct ast_conditional *cond = ast->ast;
+
+    ast_print_line(mem, ast, "ConditionalOperator");
+    ast_indent += 2;
+    visit(mem, cond->condition);
+    visit(mem, cond->lhs);
+    visit(mem, cond->rhs);
+    ast_indent -= 2;
+}
+
+static void visit_switch(FILE *mem, struct ast_node *ast)
+{
+    struct ast_switch *stmt = ast->ast;
+
+    ast_print_line(mem, ast, "SwitchStmt");
+    ast_indent += 2;
+
+    ast_print_line(mem, stmt->condition, "SwitchStmtCondition");
+    ast_indent += 2;
+    visit(mem, stmt->condition);
+    ast_indent -= 2;
+
+    ast_print_line(mem, stmt->cases, "SwitchStmtBody");
+    ast_indent += 2;
+    visit(mem, stmt->cases);
+    ast_indent -= 2;
+
+    ast_indent -= 2;
+}
+
+static void visit_case(FILE *mem, struct ast_node *ast)
+{
+    struct ast_case *stmt = ast->ast;
+
+    if (stmt->value) {
+        ast_print_line(mem, ast, "CaseStmt");
+        ast_indent += 2;
+        visit(mem, stmt->value);
+    } else {
+        ast_print_line(mem, ast, "DefaultStmt");
+        ast_indent += 2;
+    }
+    visit(mem, stmt->body);
+    ast_indent -= 2;
+}
+
 static void visit_ret(FILE *mem, struct ast_node *ast)
 {
     struct ast_ret *ret = ast->ast;
@@ -277,7 +348,9 @@ static void visit_string(FILE *mem, struct ast_node *ast)
     struct ast_string *string = ast->ast;
 
     ast_print(mem, ast, "StringLiteral");
-    fprintf(mem, "%s%s%s\n", col_string, string->value, col_end);
+    fputs(col_string, mem);
+    fprintf_escaped(mem, string->value, string->len);
+    fprintf(mem, "%s\n", col_end);
 }
 
 static void visit_sym(FILE *mem, struct ast_node *ast)
@@ -561,8 +634,17 @@ int32_t visit(FILE *mem, struct ast_node *ast)
     case AST_MEMBER:
         visit_member(mem, ast);
         break;
+    case AST_CONDITIONAL:
+        visit_conditional(mem, ast);
+        break;
     case AST_IF_STMT:
         visit_if(mem, ast);
+        break;
+    case AST_SWITCH_STMT:
+        visit_switch(mem, ast);
+        break;
+    case AST_CASE_STMT:
+        visit_case(mem, ast);
         break;
     case AST_FOR_STMT:
         visit_for(mem, ast);
