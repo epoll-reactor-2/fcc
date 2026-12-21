@@ -130,6 +130,36 @@ void ast_break_cleanup(struct ast_break *ast)
 
 
 /**********************************************
+ **         Goto statement and label         **
+ **********************************************/
+struct ast_node *ast_goto_init(char *label, uint16_t line_no, uint16_t col_no)
+{
+    struct ast_goto *ast = weak_calloc(1, sizeof (struct ast_goto));
+    ast->label = label;
+    return ast_node_init(AST_GOTO_STMT, ast, line_no, col_no);
+}
+
+void ast_goto_cleanup(struct ast_goto *ast)
+{
+    weak_free(ast->label);
+    weak_free(ast);
+}
+
+struct ast_node *ast_label_init(char *label, uint16_t line_no, uint16_t col_no)
+{
+    struct ast_label *ast = weak_calloc(1, sizeof (struct ast_label));
+    ast->label = label;
+    return ast_node_init(AST_LABEL_STMT, ast, line_no, col_no);
+}
+
+void ast_label_cleanup(struct ast_label *ast)
+{
+    weak_free(ast->label);
+    weak_free(ast);
+}
+
+
+/**********************************************
  **              Case label                  **
  **********************************************/
 struct ast_node *ast_case_init(
@@ -348,6 +378,8 @@ struct ast_node *ast_fn_call_init(
 
 void ast_fn_call_cleanup(struct ast_fn_call *ast)
 {
+    if (ast->callee)
+        ast_node_cleanup(ast->callee);
     ast_node_cleanup(ast->args);
     weak_free(ast->name);
     weak_free(ast);
@@ -563,6 +595,7 @@ struct ast_node *ast_unary_init(
     }
 
     struct ast_unary *ast = weak_calloc(1, sizeof (struct ast_unary));
+    ast->step = 1;
     ast->op = op;
     ast->operand = operand;
     return ast_node_init(type, ast, line_no, col_no);
@@ -662,6 +695,8 @@ wur struct ast_node *ast_implicit_cast_init(
 
 void ast_implicit_cast_cleanup(struct ast_implicit_cast *ast)
 {
+    if (ast->type_name)
+        weak_free(ast->type_name);
     ast_node_cleanup(ast->body);
     weak_free(ast);
 }
@@ -700,6 +735,12 @@ void ast_node_cleanup(struct ast_node *ast)
         break;
     case AST_BREAK_STMT:
         ast_break_cleanup(ast->ast);
+        break;
+    case AST_GOTO_STMT:
+        ast_goto_cleanup(ast->ast);
+        break;
+    case AST_LABEL_STMT:
+        ast_label_cleanup(ast->ast);
         break;
     case AST_CONTINUE_STMT:
         ast_continue_cleanup(ast->ast);

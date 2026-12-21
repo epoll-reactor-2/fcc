@@ -356,10 +356,10 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
         }
     }
 
-    /* Declared objects become undefined symbols as well. */
-    for (uint64_t i = 0; i < globals; ++i)
-        if (unit->globals[i].is_extern)
-            (void) obj_sym_ref(&syms, unit->globals[i].name);
+    /* Declared objects, which are not used, are not symbols:
+       headers declare much more than a unit needs, like
+       `signgam` of <math.h>, which is not in libc. Used ones
+       became undefined symbols with their relocations. */
 
     free(global_off);
 

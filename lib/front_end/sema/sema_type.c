@@ -12,6 +12,7 @@
 #include <assert.h>
 
 static enum data_type fn_ret_type;
+static uint16_t       fn_ret_ptr_depth;
 static enum data_type last_type;
 static uint16_t       last_ptr_depth;
 
@@ -259,6 +260,12 @@ static bool type_integral_convertible(
     if (from != to && type_is_extended_pair(from, from_ptr, to, to_ptr))
         return 1;
 
+    /* Assigned value is converted between integer and floating
+       types (C11, 6.3.1.4). */
+    if (from_ptr == 0 && to_ptr == 0 &&
+        ((from == D_T_FLOAT && type_is_integral(to)) || (to == D_T_FLOAT && type_is_integral(from))))
+        return 1;
+
     return from_ptr == 0 && to_ptr == 0 && from != to
         && type_is_integral(from)
         && type_is_integral(to);
@@ -298,9 +305,10 @@ static void visit_symbol(struct ast_node *ast)
     struct ast_sym          *sym  = ast->ast;
     struct ast_storage_decl *decl = ast_storage_lookup(&storage, sym->value);
 
+    /* Function designator is a pointer to function. */
     if (!decl) {
-        last_type = D_T_UNKNOWN;
-        last_ptr_depth = 0;
+        last_type = D_T_VOID;
+        last_ptr_depth = 1;
         return;
     }
 
@@ -395,6 +403,7 @@ static void visit_implicit_cast(struct ast_node *ast)
 
     visit(&cast->body);
     last_type = cast->to;
+    last_ptr_depth = cast->ptr_depth;
 }
 
 static void visit_bin(struct ast_node **ast)
@@ -414,6 +423,30 @@ static void visit_bin(struct ast_node **ast)
             type_cast_to(&bin->rhs, l);
         last_type = l;
         last_ptr_depth = lptr;
+        return;
+    }
+
+    /* Pointer arithmetic (C11, 6.5.6). */
+    if (lptr > 0 || rptr > 0) {
+        bool sub = bin->op == TOK_MINUS || bin->op == TOK_MINUS_ASSIGN;
+        bool add = bin->op == TOK_PLUS  || bin->op == TOK_PLUS_ASSIGN;
+
+        if (sub && lptr > 0 && rptr > 0 && bin->op == TOK_MINUS) {
+            last_type = D_T_LONG;
+            last_ptr_depth = 0;
+        } else if ((add || sub) && rptr == 0) {
+            last_type = l;
+            last_ptr_depth = lptr;
+        } else if (add && lptr == 0) {
+            last_type = r;
+            last_ptr_depth = rptr;
+        } else if (type_is_cmp_op(bin->op)) {
+            last_type = D_T_INT;
+            last_ptr_depth = 0;
+        } else {
+            last_type = l;
+            last_ptr_depth = lptr;
+        }
         return;
     }
 
@@ -479,11 +512,13 @@ static void visit_return(struct ast_node *ast)
 
     if (ret->op->type == AST_IMPLICIT_CAST) {
         struct ast_implicit_cast *cast = ret->op->ast;
-        cast->to = fn_ret_type;
+        if (cast->ptr_depth == 0 && fn_ret_ptr_depth == 0)
+            cast->to = fn_ret_type;
         return;
     }
 
-    if (last_type != fn_ret_type) {
+    /* Pointer is returned as is. */
+    if (last_type != fn_ret_type && last_ptr_depth == 0 && fn_ret_ptr_depth == 0) {
         ret->op = ast_implicit_cast_init(
             fn_ret_type, /* Maybe introduce such term as "compatible types" */
             ret->op,     /* and determine, can we or not do conversion.     */
@@ -496,6 +531,18 @@ static void visit_return(struct ast_node *ast)
 static void visit_fn_call(struct ast_node *ast)
 {
     struct ast_fn_call  *stmt      = ast->ast;
+
+    /* Call through pointer: arguments are passed as they are. */
+    if (stmt->callee) {
+        struct ast_compound *args = stmt->args->ast;
+        visit(&stmt->callee);
+        for (uint64_t i = 0; i < args->size; ++i)
+            visit(&args->stmts[i]);
+        last_type = stmt->ret_dt;
+        last_ptr_depth = stmt->ret_ptr_depth;
+        return;
+    }
+
     struct ast_fn_decl  *fn        = fn_storage_lookup(&fn_storage, stmt->name);
 
     if (!fn)
@@ -504,7 +551,8 @@ static void visit_fn_call(struct ast_node *ast)
     struct ast_compound *fn_args   = fn->args->ast;
     struct ast_compound *call_args = stmt->args->ast;
 
-    if (call_args->size != fn_args->size)
+    if (call_args->size < fn_args->size ||
+        (call_args->size > fn_args->size && !fn->variadic))
         weak_fatal_error(
             "Mismatch between args count of stored function and "
             "call to it. Please run anal/fn_anal.c."
@@ -520,6 +568,10 @@ static void visit_fn_call(struct ast_node *ast)
         if (l == r)
             continue;
 
+        /* Pointer is passed as is. */
+        if (decl->ptr_depth > 0 || last_ptr_depth > 0)
+            continue;
+
         /* String literal is converted to `char *`. */
         if (l == D_T_STRING && r == D_T_CHAR && decl->ptr_depth == 1)
             continue;
@@ -533,8 +585,22 @@ static void visit_fn_call(struct ast_node *ast)
         );
     }
 
+    /* Variable arguments: `char`, `short` and `bool` are
+       promoted to `int`. */
+    for (uint64_t i = fn_args->size; i < call_args->size; ++i) {
+        visit(&call_args->stmts[i]);
+        if (last_ptr_depth == 0 && data_type_is_integral(last_type) &&
+            data_type_size[last_type] < data_type_size[D_T_INT])
+            call_args->stmts[i] = ast_implicit_cast_init(
+                D_T_INT,
+                call_args->stmts[i],
+                call_args->stmts[i]->line_no,
+                call_args->stmts[i]->col_no
+            );
+    }
+
     last_type = fn->data_type;
-    last_ptr_depth = 0;
+    last_ptr_depth = fn->ptr_depth;
 }
 
 static void visit_array_access(struct ast_node *ast)
@@ -638,6 +704,7 @@ static void visit_fn_decl(struct ast_node *ast)
 {
     struct ast_fn_decl *decl = ast->ast;
     fn_ret_type = decl->data_type;
+    fn_ret_ptr_depth = decl->ptr_depth;
 
     fn_storage_push(&fn_storage, decl->name, decl);
 

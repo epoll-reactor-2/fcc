@@ -373,6 +373,7 @@ static struct loop_operand closed_form_faulhaber(struct loop_emitter *e, uint32_
     struct loop_operand m2 = {0};
     struct loop_operand x  = {0};
     struct loop_operand t2 = {0};
+    struct loop_operand t6 = {0};
 
     if (j >= 2 && j != 3 && j != 5) {
         m2 = loop_emit_add(e, loop_emit_mul(e, m, loop_imm(2)), loop_imm((uint32_t) -1));
@@ -391,7 +392,10 @@ static struct loop_operand closed_form_faulhaber(struct loop_emitter *e, uint32_
         return loop_emit_mul(e, loop_emit_mul(e, loop_emit_mul(e, t, t), x), loop_imm(INV3));
     case 6:
         t2   = loop_emit_mul(e, t, t);
-        x    = loop_emit_add(e, loop_emit_mul(e, t2, loop_imm(12)), loop_emit_mul(e, t, loop_imm((uint32_t) -6)));
+        /* Both operands are emitted, order of evaluation of
+           arguments is unspecified, so it is explicit. */
+        t6   = loop_emit_mul(e, t, loop_imm((uint32_t) -6));
+        x    = loop_emit_add(e, loop_emit_mul(e, t2, loop_imm(12)), t6);
         x    = loop_emit_add(e, x, loop_imm(1));
         return loop_emit_mul(e, loop_emit_mul(e, loop_emit_mul(e, t, m2), x), loop_imm(INV21));
     default:

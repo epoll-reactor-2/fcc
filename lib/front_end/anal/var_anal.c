@@ -104,6 +104,8 @@ static void add_use(struct ast_node *ast, bool is_write)
     switch (ast->type) {
     case AST_FUNCTION_CALL: {
         struct ast_fn_call *stmt = ast->ast;
+        if (stmt->callee)
+            break;
         usage_add_fun(&storage, stmt->name);
         break;
     }
@@ -231,7 +233,8 @@ void make_unused_var_and_func_analysis()
             is_main_func = !strcmp(decl->name, "main");
             /* Prototype is just a declaration, function may
                be used in other translation unit. */
-            if (!decl->body || (!ana_whole_program && decl->storage != AST_STORAGE_STATIC))
+            if (!decl->body || decl->is_inline ||
+                (!ana_whole_program && decl->storage != AST_STORAGE_STATIC))
                 continue;
         }
         /* Object may be used in other translation unit. */
@@ -260,6 +263,11 @@ static void visit_symbol(struct ast_node *ast)
     struct ast_sym *sym = ast->ast;
     assert_is_declared(sym->value, ast);
 
+    /* Function designator: function is used. */
+    struct ast_storage_decl *decl = ast_storage_lookup(&storage, sym->value);
+    if (decl && decl->ast->type == AST_FUNCTION_DECL)
+        use_add_read(ast);
+
     collect_ast(ast);
     /* We will decide if there is write use of this statement
        inside binary/unary operator logic.  */
@@ -276,9 +284,20 @@ static void visit_var_decl(struct ast_node *ast)
 
 static void visit_array_decl(struct ast_node *ast)
 {
-    struct ast_var_decl *decl = ast->ast;
+    struct ast_array_decl *decl = ast->ast;
     assert_is_not_declared(decl->name, ast);
     ast_storage_push(&storage, decl->name, ast);
+
+    /* Initializer of object with static storage:
+       `offset = value` entries. */
+    if (decl->body && decl->body->type == AST_COMPOUND_STMT) {
+        struct ast_compound *entries = decl->body->ast;
+        for (uint64_t i = 0; i < entries->size; ++i) {
+            struct ast_node *e = entries->stmts[i];
+            if (e->type == AST_BINARY)
+                visit(((struct ast_binary *) e->ast)->rhs);
+        }
+    }
 }
 
 static void visit_binary(struct ast_node *ast)
@@ -317,6 +336,8 @@ static void visit_unary(struct ast_node *ast)
     is_var |= op->type == AST_ARRAY_ACCESS; /* *var[0] */
     is_var |= op->type == AST_MEMBER; /* *var.field */
     is_var |= op->type == AST_PREFIX_UNARY; /* *(*var) */
+    /* Pointer to dereference may be any expression. */
+    is_var |= stmt->op == TOK_STAR || stmt->op == TOK_BIT_AND;
     if (!is_var)
         weak_compile_error(
             ast->line_no,
@@ -356,7 +377,10 @@ static void visit_member(struct ast_node *ast)
 static void visit_if(struct ast_node *ast)
 {
     struct ast_if *stmt = ast->ast;
+    use_start_scope();
     visit(stmt->condition);
+    uses_mark_top_scope_as_read();
+    use_end_scope();
     visit(stmt->body);
     if (stmt->else_body)
         visit(stmt->else_body);
@@ -463,7 +487,10 @@ static void visit_fn_decl(struct ast_node *ast)
     bool prototyped = is_prototyped(decl->name);
 
     if (!decl->body) {
-        if (!prototyped)
+        /* Function may be declared again, also after its
+           definition (C11, 6.7.3). */
+        struct ast_storage_decl *prev = ast_storage_lookup(&storage, decl->name);
+        if (!prototyped && !(prev && prev->ast->type == AST_FUNCTION_DECL))
             assert_is_not_declared(decl->name, ast);
         /* Uses of function are counted by the first declaration. */
         if (!ast_storage_lookup(&storage, decl->name))
@@ -495,8 +522,13 @@ static void visit_fn_call(struct ast_node *ast)
 {
     struct ast_fn_call *stmt = ast->ast;
 
-    assert_is_declared(stmt->name, ast);
-    use_add_read(ast);
+    if (stmt->callee) {
+        visit(stmt->callee);
+        use_add_read(stmt->callee);
+    } else {
+        assert_is_declared(stmt->name, ast);
+        use_add_read(ast);
+    }
 
     assert(stmt->args->type == AST_COMPOUND_STMT);
     struct ast_compound *args = stmt->args->ast;
@@ -518,6 +550,8 @@ void visit(struct ast_node *ast)
     case AST_BOOL: /* Unused. */
     case AST_STRUCT_DECL: /* Unused. */
     case AST_BREAK_STMT: /* Unused. */
+    case AST_GOTO_STMT: /* Unused. */
+    case AST_LABEL_STMT: /* Unused. */
     case AST_CONTINUE_STMT: /* Unused. */
         break;
     case AST_IMPLICIT_CAST: {

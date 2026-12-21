@@ -126,6 +126,18 @@ static void visit_break(FILE *mem, struct ast_node *ast)
     ast_print_line(mem, ast, "BreakStmt");
 }
 
+static void visit_goto(FILE *mem, struct ast_node *ast)
+{
+    ast_print(mem, ast, "GotoStmt");
+    fprintf(mem, "%s`%s`%s\n", col_id, ((struct ast_goto *) ast->ast)->label, col_end);
+}
+
+static void visit_label(FILE *mem, struct ast_node *ast)
+{
+    ast_print(mem, ast, "LabelStmt");
+    fprintf(mem, "%s`%s`%s\n", col_id, ((struct ast_label *) ast->ast)->label, col_end);
+}
+
 /* Non-printable characters are written as escape sequences
    to keep dump on one line. */
 static void fprintf_escaped(FILE *mem, const char *s, uint64_t len)
@@ -521,6 +533,12 @@ static void visit_fn_call(FILE *mem, struct ast_node *ast)
     fprintf(mem, "%s`%s`%s\n", col_id, stmt->name, col_end);
 
     ast_indent += 2;
+    if (stmt->callee) {
+        ast_print_line(mem, ast, "FunctionCallee");
+        ast_indent += 2;
+        visit(mem, stmt->callee);
+        ast_indent -= 2;
+    }
     ast_print_line(mem, ast, "FunctionCallArgs");
 
     ast_indent += 2;
@@ -576,9 +594,16 @@ static void visit_implicit_cast(FILE *mem, struct ast_node *ast)
     struct ast_implicit_cast *stmt = ast->ast;
 
     ast_print(mem, ast, "ImplicitCastExpr");
-    fprintf(
-        mem, "-> %s%s%s\n",
-        col_type, data_type_to_string(stmt->to), col_end);
+    fprintf(mem, "-> %s", col_type);
+    if (stmt->to == D_T_STRUCT && stmt->type_name)
+        fprintf(mem, "struct %s", stmt->type_name);
+    else
+        fprintf(mem, "%s", data_type_to_string(stmt->to));
+    if (stmt->ptr_depth > 0) {
+        fputc(' ', mem);
+        fprintf_n(mem, stmt->ptr_depth, '*');
+    }
+    fprintf(mem, "%s\n", col_end);
 
     ast_indent += 2;
     visit(mem, stmt->body);
@@ -621,6 +646,12 @@ int32_t visit(FILE *mem, struct ast_node *ast)
         break;
     case AST_BREAK_STMT:
         visit_break(mem, ast);
+        break;
+    case AST_GOTO_STMT:
+        visit_goto(mem, ast);
+        break;
+    case AST_LABEL_STMT:
+        visit_label(mem, ast);
         break;
     case AST_CONTINUE_STMT:
         visit_continue(mem, ast);

@@ -1,5 +1,5 @@
-//E<3:5>: Goto statements are not supported
+//E<3:10>: Label `missing` is not defined
 int main() {
-    goto end;
+    goto missing;
     return 0;
 }

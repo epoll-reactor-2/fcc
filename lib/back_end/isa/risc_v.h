@@ -91,6 +91,7 @@
 #define risc_v_F_feq_s              (0b1010011 + (0x50U << 25) + (2 << 12))
 #define risc_v_F_fcvt_w_s           (0b1010011 + (0x60U << 25) + (1 << 12))
 #define risc_v_F_fcvt_s_w           (0b1010011 + (0x68U << 25) + (0 << 12))
+#define risc_v_F_fcvt_d_s           (0b1010011 + (0x21U << 25) + (0 << 12))
 #define risc_v_F_fmv_x_w            (0b1010011 + (0x70U << 25) + (0 << 12))
 #define risc_v_F_fmv_w_x            (0b1010011 + (0x78U << 25) + (0 << 12))
 
@@ -205,12 +206,14 @@ static const int back_end_freg_pool[] = {
 #define back_end_freg_save_bytes        4
 
 #define back_end_max_call_args          8
+/** Offset of stack arguments from stack pointer at entry. */
+#define back_end_incoming_args_off      0
 /* Relocatable code is not supported for RISC-V, calls are
    resolved inside of program only. */
 #define back_end_call_rel_off           0
 #define back_end_max_float_call_args    8
-#define back_end_max_symbols            4096
-#define back_end_max_instrs             8192
+#define back_end_max_symbols            65536
+#define back_end_max_instrs             65536
 
 /* Materializing an immediate which does not fit the instruction
    needs a register. `t1` and `t2` are private to this file: they
@@ -807,6 +810,18 @@ static inline void back_end_native_fcvt_s_w(int fdst, int src)
     risc_v_fp_r_op(risc_v_F_fcvt_s_w, fdst, src, 0);
 }
 
+/* Single precision to double precision, which variable
+   arguments are promoted to. */
+static inline void back_end_native_fcvt_d_s(int fdst, int src)
+{
+    risc_v_fp_r_op(risc_v_F_fcvt_d_s, fdst, src, 0);
+}
+
+/* Number of floating point argument registers is not passed. */
+static inline void back_end_native_vararg_fregs(unused int count)
+{
+}
+
 static inline void back_end_native_fcvt_w_s(int dst, int freg)
 {
     risc_v_fp_r_op(risc_v_F_fcvt_w_s, dst, freg, 0);
@@ -893,6 +908,11 @@ static inline void back_end_native_ret()
 static inline void back_end_native_call(int off)
 {
     risc_v_jal(risc_v_reg_ra, off);
+}
+
+static inline void back_end_native_call_reg(int reg)
+{
+    risc_v_i_op(risc_v_I_jalr, risc_v_reg_ra, reg, 0);
 }
 
 static inline void back_end_native_jmp(int off)

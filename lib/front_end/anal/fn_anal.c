@@ -117,7 +117,9 @@ static void visit_fn_decl(struct ast_node *ast)
     uint16_t line_no = last_ret.line_no;
     uint16_t col_no = last_ret.col_no;
 
-    if (last_ret.occurred && decl->data_type == D_T_VOID) {
+    bool is_void = decl->data_type == D_T_VOID && decl->ptr_depth == 0;
+
+    if (last_ret.occurred && is_void) {
         fn_anal_storage_reset();
         weak_compile_error(
             line_no, col_no,
@@ -125,7 +127,8 @@ static void visit_fn_decl(struct ast_node *ast)
         );
     }
 
-    if (!last_ret.occurred && decl->data_type != D_T_VOID) {
+    /* Reaching the end of main() returns 0 (C11, 5.1.2.2.3). */
+    if (!last_ret.occurred && !is_void && strcmp(decl->name, "main")) {
         fn_anal_storage_reset();
         weak_compile_error(
             ast->line_no, ast->col_no,
@@ -137,11 +140,21 @@ static void visit_fn_decl(struct ast_node *ast)
 static void visit_fn_call(struct ast_node *ast)
 {
     struct ast_fn_call  *stmt      = ast->ast;
-    struct ast_fn_decl  *fn        = fn_storage_lookup(&fn_storage, stmt->name);
-    struct ast_compound *fn_args   = fn->args->ast;
     struct ast_compound *call_args = stmt->args->ast;
 
-    if (call_args->size != fn_args->size) {
+    /* Call through pointer: parameters are not known. */
+    if (stmt->callee) {
+        visit(stmt->callee);
+        for (uint64_t i = 0; i < call_args->size; ++i)
+            visit(call_args->stmts[i]);
+        return;
+    }
+
+    struct ast_fn_decl  *fn        = fn_storage_lookup(&fn_storage, stmt->name);
+    struct ast_compound *fn_args   = fn->args->ast;
+
+    if (call_args->size < fn_args->size ||
+        (call_args->size > fn_args->size && !fn->variadic)) {
         fn_anal_storage_reset();
         weak_compile_error(
             ast->line_no,
@@ -175,6 +188,8 @@ void visit(struct ast_node *ast)
     case AST_BOOL: /* Unused. */
     case AST_STRUCT_DECL: /* Unused. */
     case AST_BREAK_STMT: /* Unused. */
+    case AST_GOTO_STMT: /* Unused. */
+    case AST_LABEL_STMT: /* Unused. */
     case AST_CONTINUE_STMT: /* Unused. */
     case AST_VAR_DECL: /* Unused. */
     case AST_SYMBOL: /* Unused. */

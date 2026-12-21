@@ -116,6 +116,12 @@ static bool    back_end_trim_slots;
 static int64_t back_end_instr_off[back_end_max_instrs];  /* .text offset of each instruction. */
 static int                        back_end_frame_size;   /* sp-relative size of the current frame. */
 static enum data_type             back_end_fn_ret_type;
+/* Variadic function: argument registers are saved at
+   back_end_va_regs_off, named arguments passed on stack
+   take back_end_va_named_stack bytes. */
+static bool                       back_end_fn_variadic;
+static int                        back_end_va_regs_off;
+static int                        back_end_va_named_stack;
 static const struct ir_reg_alloc *back_end_fn_regs;
 static struct ir_node            *back_end_fn_last_stmt; /* Last statement being generated. */
 static struct ir_node            *back_end_fn_body;
@@ -1161,19 +1167,41 @@ static void back_end_put_f_bin(struct ir_bin *bin, int fdst, int depth)
 
 static void back_end_put_call(struct ir_fn_call *call)
 {
-    int             argc  = 0;
-    int             fargc = 0;
-    struct ir_node *arg   = call->args;
+    int             argc   = 0;
+    int             fargc  = 0;
+    struct ir_node *arg    = call->args;
+    /* Call through pointer, which is the first argument. */
+    struct ir_node *callee = call->name[0] == '\0' ? call->args : NULL;
+
+    if (callee) {
+        arg = arg->next;
+    }
+
+    /* Arguments, which do not fit into registers, are passed
+       on stack, the first one at the lowest address. */
+    struct ir_node *stack_args[64];
+    int             stack_argc = 0;
+
+    /* Index of argument, variable arguments of float type are
+       promoted to double (C11, 6.5.2.2). */
+    uint32_t argi = 0;
 
     back_end_fn_has_call = 1;
     while (arg) {
         bool is_float = back_end_is_float_expr(arg);
         int  dst      = 0;
 
-        if (is_float
-            ? fargc >= back_end_max_float_call_args
-            :  argc >= back_end_max_call_args) {
-            weak_fatal_error("Too many arguments to `%s`", call->name);
+        if (is_float && fargc >= back_end_max_float_call_args) {
+            weak_fatal_error("Too many floating point arguments to `%s`", call->name);
+        }
+        if (!is_float && argc >= back_end_max_call_args) {
+            if (stack_argc == 64) {
+                weak_fatal_error("Too many arguments to `%s`", call->name);
+            }
+            stack_args[stack_argc++] = arg;
+            ++argi;
+            arg = arg->next;
+            continue;
         }
 
         dst = is_float
@@ -1201,11 +1229,16 @@ static void back_end_put_call(struct ir_fn_call *call)
             );
         }
 
+        if (is_float && call->variadic && argi >= call->named_args) {
+            back_end_native_fcvt_d_s(dst, dst);
+        }
+
         if (is_float) {
             ++fargc;
         } else {
             ++argc;
         }
+        ++argi;
         arg = arg->next;
     }
 
@@ -1213,6 +1246,37 @@ static void back_end_put_call(struct ir_fn_call *call)
        above are not disturbed, and neither is the return value
        by the reload. */
     back_end_spill_pool(/*callee_saved=*/0, back_end_fn_call_live);
+
+    /* Stack arguments are written below the stack pointer, then
+       it is moved, so that slots of the frame keep their offsets
+       while arguments are computed. */
+    int stack_bytes = back_end_align_to_16_bytes(stack_argc * 8);
+
+    for (int i = 0; i < stack_argc; ++i) {
+        if (stack_args[i]->type == IR_IMM) {
+            back_end_put_imm(stack_args[i]->ir, back_end_reg_scratch);
+        } else {
+            back_end_put_sym(stack_args[i], back_end_reg_scratch);
+        }
+        back_end_native_sd(back_end_reg_scratch, back_end_reg_sp, -stack_bytes + i * 8);
+    }
+    if (stack_bytes > 0) {
+        back_end_native_addi(back_end_reg_sp, back_end_reg_sp, -stack_bytes);
+    }
+
+    if (call->variadic) {
+        back_end_native_vararg_fregs(fargc);
+    }
+
+    if (callee) {
+        back_end_put_sym(callee, back_end_reg_scratch);
+        back_end_native_call_reg(back_end_reg_scratch);
+        if (stack_bytes > 0) {
+            back_end_native_addi(back_end_reg_sp, back_end_reg_sp, stack_bytes);
+        }
+        back_end_reload_pool(/*callee_saved=*/0, back_end_fn_call_live);
+        return;
+    }
 
     struct back_end_call_fixup f = {
         .seek = back_end_seek(),
@@ -1223,6 +1287,9 @@ static void back_end_put_call(struct ir_fn_call *call)
 
     /* Patched once every function offset is known. */
     back_end_native_call(0);
+    if (stack_bytes > 0) {
+        back_end_native_addi(back_end_reg_sp, back_end_reg_sp, stack_bytes);
+    }
     back_end_reload_pool(/*callee_saved=*/0, back_end_fn_call_live);
 }
 
@@ -1238,8 +1305,26 @@ static bool back_end_global_is_local(const char *name)
     return 0;
 }
 
+bool back_end_is_va_object(const char *name)
+{
+    return !strcmp(name, IR_VA_REGS) || !strcmp(name, IR_VA_STACK);
+}
+
 static void back_end_put_addr(struct ir_addr *addr, int dst)
 {
+    /* Variable arguments of variadic function. */
+    if (!strcmp(addr->name, IR_VA_REGS)) {
+        back_end_native_addi(dst, back_end_reg_sp, back_end_va_regs_off);
+        return;
+    }
+    if (!strcmp(addr->name, IR_VA_STACK)) {
+        back_end_native_addi(
+            dst, back_end_reg_sp,
+            back_end_frame_size + back_end_incoming_args_off + back_end_va_named_stack
+        );
+        return;
+    }
+
     /* Object, which may be defined in other module, is
        accessed through global offset table. */
     bool got = back_end_relocatable && !back_end_global_is_local(addr->name);
@@ -2248,6 +2333,15 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
 
     back_end_map_add(BACK_END_MAP_PROLOGUE, 0, back_end_seek());
     back_end_native_prologue(back_end_frame_size, back_end_fn_has_call);
+
+    /* Registers, which carry variable arguments, are saved
+       before anything touches them. */
+    if (back_end_fn_variadic) {
+        for (int i = 0; i < back_end_max_call_args; ++i) {
+            back_end_native_sd(back_end_arg_reg(i), back_end_reg_sp, back_end_va_regs_off + i * 8);
+        }
+    }
+
     back_end_spill_pool(/*callee_saved=*/1, back_end_live_all);
 
     /* Move incoming arguments to their stack slots. */
@@ -2257,6 +2351,31 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
 
         /* The argument got a register of its own, so it never
            has to touch its stack slot. */
+        /* Argument passed on stack is loaded through scratch
+           register. */
+        if (!is_float && argc >= back_end_max_call_args) {
+            int from = back_end_frame_size + back_end_incoming_args_off +
+                       (argc - back_end_max_call_args) * 8;
+            int to   = it->claimed_reg != IR_NO_CLAIMED_REG
+                ? back_end_hw_reg(it->claimed_reg)
+                : back_end_reg_scratch;
+
+            back_end_native_ld(to, back_end_reg_sp, from);
+            if (a->ptr_depth == 0 && (data_type_is_integral(a->dt) || a->dt == D_T_BOOL)) {
+                back_end_put_extend(to, a->dt);
+            }
+            if (it->claimed_reg == IR_NO_CLAIMED_REG) {
+                back_end_store_scalar(
+                    to,
+                    back_end_reg_sp,
+                    (int) back_end_offset_of(a->idx),
+                    back_end_bytes_of(a->idx)
+                );
+            }
+            ++argc;
+            continue;
+        }
+
         if (it->claimed_reg != IR_NO_CLAIMED_REG) {
             if (is_float) {
                 back_end_native_fmv(
@@ -2368,6 +2487,10 @@ static void back_end_gen_pass(struct ir_fn_decl *fn)
     memset(back_end_sym_array_bytes, 0,    sizeof (back_end_sym_array_bytes));
     memset(back_end_instr_off,       0xFF, sizeof (back_end_instr_off));
     locals = back_end_assign_slots(fn);
+    back_end_va_regs_off = back_end_save_area + (int) locals;
+    if (back_end_fn_variadic) {
+        locals += back_end_max_call_args * 8;
+    }
     back_end_frame_size  = back_end_native_frame_size(back_end_save_area + (int) locals, back_end_fn_has_call);
     back_end_fn_epilogue = -1;
     back_end_br_count    = 0;
@@ -2385,6 +2508,20 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_fn_name = fn->name;
     back_end_fn_body = fn->body;
     back_end_fn_ret_type = fn->ret_type;
+    back_end_fn_variadic = fn->variadic;
+    back_end_va_named_stack = 0;
+    {
+        int argc = 0;
+        for (struct ir_node *it = fn->args; it; it = it->next) {
+            struct ir_alloca *a = it->ir;
+            if (a->dt == D_T_FLOAT && a->ptr_depth == 0) {
+                continue;
+            }
+            if (argc++ >= back_end_max_call_args) {
+                back_end_va_named_stack += 8;
+            }
+        }
+    }
     back_end_fn_regs = ir_reg_alloc_info(fn);
     back_end_analyze(fn);
     back_end_analyze_calls(fn);
@@ -2454,7 +2591,7 @@ static void back_end_apply_call_fixups()
                 .off    = f->seek + back_end_call_rel_off,
                 .addend = -4
             };
-            strncpy(r.sym, f->name, sizeof (r.sym) - 1);
+            strncpy(r.sym, f->name, sizeof (r.sym));
             vector_push_back(back_end_relocations, r);
             back_end_native_call(back_end_call_rel_off + 4);
             continue;
@@ -2490,6 +2627,8 @@ static void back_end_put_data(struct ir_unit *unit)
     for (uint64_t i = 0; i < unit->globals_count; ++i) {
         struct ir_global *g = &unit->globals[i];
 
+        if (g->is_extern && back_end_is_va_object(g->name))
+            continue;
         if (g->is_extern)
             weak_fatal_error("Undefined reference to `%s`", g->name);
 

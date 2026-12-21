@@ -123,12 +123,32 @@ static bool ir_opt_type_supported(struct ir_node *it)
     return 1;
 }
 
+/* Loop, which starts at the first statement of function, has
+   no entry edge to its header, so SSA form misses phi nodes for
+   variables defined before the loop, like arguments. */
+static bool ir_opt_entry_is_target(struct ir_fn_decl *decl)
+{
+    if (!decl->body)
+        return 0;
+
+    uint64_t entry = decl->body->instr_idx;
+
+    for (struct ir_node *it = decl->body; it; it = it->next) {
+        if (it->type == IR_JUMP && ((struct ir_jump *) it->ir)->idx == entry)
+            return 1;
+        if (it->type == IR_COND && ((struct ir_cond *) it->ir)->goto_label == entry)
+            return 1;
+    }
+    return 0;
+}
+
 /* Optimizations compute values as `char` and `int` do, so
    functions, which use other integer types (`long`, `unsigned`,
    ...) or objects with static storage, are not optimized yet. */
 static bool ir_opt_supported(struct ir_fn_decl *decl)
 {
-    return ir_opt_type_supported(decl->args) && ir_opt_type_supported(decl->body);
+    return ir_opt_type_supported(decl->args) && ir_opt_type_supported(decl->body) &&
+           !ir_opt_entry_is_target(decl);
 }
 
 static void ir_opt_unit(struct ir_unit *ir);

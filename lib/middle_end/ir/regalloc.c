@@ -854,11 +854,34 @@ void ir_reg_alloc_fn(struct ir_fn_decl *fn, uint64_t int_regs, uint64_t float_re
     weak_free(layout);
 }
 
+/* Whether every variable of function fits into allocator
+   tables. */
+static bool fn_fits(struct ir_fn_decl *fn)
+{
+    struct ir_node *lists[2] = { fn->args, fn->body };
+
+    for (int l = 0; l < 2; ++l) {
+        for (struct ir_node *it = lists[l]; it; it = it->next) {
+            uint64_t idx = 0;
+            if (it->type == IR_ALLOCA)
+                idx = ((struct ir_alloca *) it->ir)->idx;
+            else if (it->type == IR_ALLOCA_ARRAY)
+                idx = ((struct ir_alloca_array *) it->ir)->idx;
+            if (idx >= IR_REG_MAX_VARS)
+                return 0;
+        }
+    }
+    return 1;
+}
+
 void ir_reg_alloc(struct ir_unit *unit, uint64_t int_regs, uint64_t float_regs)
 {
     ir_reg_alloc_reset();
 
     for (struct ir_node *it = unit->fn_decls; it; it = it->next) {
+        /* Too big function keeps all variables in memory. */
+        if (!fn_fits(it->ir))
+            continue;
         ir_reg_alloc_fn(it->ir, int_regs, float_regs);
     }
 }

@@ -185,6 +185,28 @@ void             ast_break_cleanup(struct ast_break *ast);
 
 
 /**********************************************
+ **         Goto statement and label         **
+ **********************************************/
+/** `goto label;` and `label:`. Statement after label is the
+    next statement of compound. */
+struct ast_goto {
+    char *label; /** \note Must be dynamically allocated. */
+};
+
+wur
+struct ast_node *ast_goto_init(char *label, uint16_t line_no, uint16_t col_no);
+void             ast_goto_cleanup(struct ast_goto *ast);
+
+struct ast_label {
+    char *label; /** \note Must be dynamically allocated. */
+};
+
+wur
+struct ast_node *ast_label_init(char *label, uint16_t line_no, uint16_t col_no);
+void             ast_label_cleanup(struct ast_label *ast);
+
+
+/**********************************************
  **              Case label                  **
  **********************************************/
 struct ast_case {
@@ -227,6 +249,9 @@ void             ast_char_cleanup(struct ast_char *ast);
 struct ast_compound {
     uint64_t          size;
     struct ast_node **stmts;
+    /** Comma operator: expressions are evaluated in order,
+        value is the value of the last one. */
+    bool              is_comma;
 };
 
 wur struct ast_node *ast_compound_init(
@@ -344,6 +369,12 @@ void ast_for_range_cleanup(struct ast_for_range *ast);
 struct ast_fn_call {
     char            *name; /** \note Must be dynamically allocated. */
     struct ast_node *args;
+    /** Call through pointer to function: expression, which value
+        is called, `name` is empty then. NULL for direct call. */
+    struct ast_node *callee;
+    /** Type of value returned by call through pointer. */
+    enum data_type   ret_dt;
+    uint16_t         ret_ptr_depth;
 };
 
 wur struct ast_node *ast_fn_call_init(
@@ -367,6 +398,10 @@ struct ast_fn_decl {
                                      function prototype. */
     int              line_no;
     enum ast_storage_class storage;
+    /** Parameter list ends with `...`. */
+    bool             variadic;
+    /** Declared `inline`, it is not reported as unused. */
+    bool             is_inline;
 };
 
 wur struct ast_node *ast_fn_decl_init(
@@ -523,6 +558,9 @@ struct ast_unary {
     enum ast_type    type; /** Prefix or postfix. */
     enum token_type  op;
     struct ast_node *operand;
+    /** Value added by ++ and --, which is size of pointed
+        object for pointers. 1 by default. */
+    int64_t          step;
 };
 
 wur struct ast_node *ast_unary_init(
@@ -605,6 +643,13 @@ void ast_while_cleanup(struct ast_while *ast);
 struct ast_implicit_cast {
     enum data_type   to;
     struct ast_node *body;
+    /** Pointer type, like (struct s **) or (void *). Set after
+        initialization, 0 by default. */
+    uint16_t         ptr_depth;
+    /** Structure name of pointer to structure.
+
+        \note If present, must be dynamically allocated. */
+    char            *type_name;
 };
 
 wur struct ast_node *ast_implicit_cast_init(

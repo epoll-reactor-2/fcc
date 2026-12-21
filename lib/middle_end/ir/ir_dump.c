@@ -246,8 +246,15 @@ static void ir_dump_fn_decl(FILE *mem, struct ir_fn_decl *ir)
 
 static void ir_dump_fn_call(FILE *mem, struct ir_fn_call *ir)
 {
-    fprintf(mem, "call %s(", ir->name);
     struct ir_node *it = ir->args;
+    if (ir->name[0] == '\0') {
+        fprintf(mem, "call *");
+        ir_dump_node(mem, it);
+        fprintf(mem, "(");
+        it = it->next;
+    } else {
+        fprintf(mem, "call %s(", ir->name);
+    }
     while (it) {
         ir_dump_node(mem, it);
         if (it->next != NULL)

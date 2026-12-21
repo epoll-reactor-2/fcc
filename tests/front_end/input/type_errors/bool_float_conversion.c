@@ -1,4 +1,4 @@
-//E<5:30>: Cannot apply `+` to boolean and float
+//E<5:30>: Cannot apply `+` to int and float
 int main() {
     bool  b = true;
     float f =  0.0;

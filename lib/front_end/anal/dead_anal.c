@@ -152,6 +152,8 @@ void visit(struct ast_node *ast)
     case AST_BOOL: /* Unused. */
     case AST_STRUCT_DECL: /* Unused. */
     case AST_BREAK_STMT: /* Unused. */
+    case AST_GOTO_STMT: /* Unused. */
+    case AST_LABEL_STMT: /* Unused. */
     case AST_CONTINUE_STMT: /* Unused. */
     case AST_SYMBOL: /* Unused. */
     case AST_ARRAY_DECL: /* Unused. */

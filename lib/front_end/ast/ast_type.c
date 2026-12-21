@@ -19,6 +19,8 @@ const char *ast_type_to_string(enum ast_type t) {
     case AST_ARRAY_DECL:             return "AST_ARRAY_DECL";
     case AST_STRUCT_DECL:            return "AST_STRUCT_DECL";
     case AST_BREAK_STMT:             return "AST_BREAK_STMT";
+    case AST_GOTO_STMT:              return "AST_GOTO_STMT";
+    case AST_LABEL_STMT:             return "AST_LABEL_STMT";
     case AST_CONTINUE_STMT:          return "AST_CONTINUE_STMT";
     case AST_BINARY:                 return "AST_BINARY";
     case AST_PREFIX_UNARY:           return "AST_PREFIX_UNARY";

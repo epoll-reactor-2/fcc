@@ -111,6 +111,7 @@ IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
 [ \t\v\f\r\n]          /* Ignore whitespace. */
 
 0[xX]{H}+{IS}?         LEX_CONSUME_WORD(TOK_INT_LITERAL)
+0[bB][01]+{IS}?        LEX_CONSUME_WORD(TOK_INT_LITERAL)
 0{O}*{IS}?             LEX_CONSUME_WORD(TOK_INT_LITERAL)
 [1-9]{D}*{IS}?         LEX_CONSUME_WORD(TOK_INT_LITERAL)
 

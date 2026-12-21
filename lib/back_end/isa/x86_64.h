@@ -111,6 +111,9 @@
 
 #define x86_64_i_ret            0xC3
 #define x86_64_i_call           0xE8
+/** call *reg, opcode extension is 2. */
+#define x86_64_i_call_rm        0xFF
+#define x86_64_i_call_rm_ext    2
 #define x86_64_i_jmp            0xE9
 #define x86_64_i_jmp_short      0xEB
 #define x86_64_i_jcc_short      0x70
@@ -156,6 +159,7 @@
 #define x86_64_v_movaps         0x28
 #define x86_64_v_cvtsi2ss       0x2A
 #define x86_64_v_cvttss2si      0x2C
+#define x86_64_v_cvtss2sd       0x5A
 #define x86_64_v_ucomiss        0x2E
 #define x86_64_v_xorps          0x57
 #define x86_64_v_addss          0x58
@@ -653,11 +657,14 @@ static const int x86_64_arg_regs[] = {
 #define back_end_freg_save_bytes        4
 
 #define back_end_max_call_args          6
+/** Offset of stack arguments from stack pointer at entry
+    (return address is there). */
+#define back_end_incoming_args_off      8
 /* Offset of 32-bit relative address in call instruction. */
 #define back_end_call_rel_off           1
 #define back_end_max_float_call_args    8
-#define back_end_max_symbols            4096
-#define back_end_max_instrs             8192
+#define back_end_max_symbols            65536
+#define back_end_max_instrs             65536
 
 #define back_end_branch_min_off     (-128 + x86_64_test_size + x86_64_jcc_short_size)
 #define back_end_branch_max_off     ( 127 + x86_64_test_size + x86_64_jcc_short_size)
@@ -1043,6 +1050,20 @@ static inline void back_end_native_fcvt_s_w(int fdst, int src)
     x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 0, x86_64_v_cvtsi2ss, fdst, fdst, src);
 }
 
+/* Single precision to double precision, which variable
+   arguments are promoted to. */
+static inline void back_end_native_fcvt_d_s(int fdst, int src)
+{
+    x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 0, x86_64_v_cvtss2sd, fdst, fdst, src);
+}
+
+/* Variadic function gets number of vector registers with
+   arguments in %al. */
+static inline void back_end_native_vararg_fregs(int count)
+{
+    back_end_native_li(x86_64_reg_rax, count);
+}
+
 static inline void back_end_native_fcvt_w_s(int dst, int src)
 {
     x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 1, x86_64_v_cvttss2si, dst, 0, src);
@@ -1135,6 +1156,11 @@ static inline void back_end_native_ret()
 static inline void back_end_native_call(int off)
 {
     x86_64_rel32_op(x86_64_i_call, off);
+}
+
+static inline void back_end_native_call_reg(int reg)
+{
+    x86_64_rr_op(0, 0, x86_64_i_call_rm, x86_64_i_call_rm_ext, reg);
 }
 
 static inline void back_end_native_jmp(int off)

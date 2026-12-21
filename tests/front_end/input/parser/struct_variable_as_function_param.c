@@ -11,7 +11,7 @@
 //    FunctionProtoName <line:23, col:1> `f`
 //    FunctionProtoArgs <line:23, col:1>
 //      CompoundStmt <line:23, col:28>
-//        VarDecl <line:23, col:8> struct custom `record`
+//        VarDecl <line:23, col:8> struct custom * `__arg_record`
 struct custom {
     int a;
     int b;

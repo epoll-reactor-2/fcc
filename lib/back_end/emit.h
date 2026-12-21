@@ -43,6 +43,10 @@ struct back_end_data_ref {
 /** References to objects of the last back_end_gen() call. */
 const struct back_end_data_ref *back_end_data_refs(uint64_t *count);
 
+/** Object, which address is computed by code generator, see
+    IR_VA_REGS and IR_VA_STACK. It is not a symbol. */
+bool back_end_is_va_object(const char *name);
+
 /** Unit of the last back_end_gen() call. */
 const struct ir_unit *back_end_last_unit();
 

@@ -172,6 +172,10 @@ static void type_pass_fn_call(struct ir_fn_call *call)
         it = it->next;
     }
 
+    /* Type of call through pointer is set by generator. */
+    if (call->name[0] == '\0')
+        return;
+
     struct type *t = fn_type_lookup(call->name);
     memcpy(&call->type_info, t, sizeof (*t));
 }

@@ -360,9 +360,21 @@ struct ir_fn_decl {
     struct ir_node  *body;
     /** Internal linkage. */
     bool             is_static;
+    /** Parameter list ends with `...`: argument registers are
+        saved to the frame, see IR_VA_REGS. */
+    bool             variadic;
 };
 
+/** Addresses, which variadic function reads its variable
+    arguments from: saved argument registers and arguments
+    passed on stack after named ones. Used as names of
+    struct ir_addr. */
+#define IR_VA_REGS  "__fcc_va_regs"
+#define IR_VA_STACK "__fcc_va_stack"
+
 struct ir_fn_call {
+    /** Empty for call through pointer to function, then
+        the first argument is the called pointer. */
     char            *name;
     /** Accepted values:
         - struct ir_sym,
@@ -370,6 +382,10 @@ struct ir_fn_call {
         Correct argument types is code generator responsibility. */
     struct ir_node  *args;
     struct type      type_info;
+    /** Called function is variadic, arguments starting from
+        `named_args` are variable ones. */
+    bool             variadic;
+    uint32_t         named_args;
 };
 
 /** Symbol version which is not defined on a given control

@@ -1,5 +1,6 @@
-//E<3:1>: Labeled statements are not supported
+//E<4:1>: Label `end` is already defined
 int main() {
+end:
 end:
     return 0;
 }

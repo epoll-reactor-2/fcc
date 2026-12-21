@@ -63,6 +63,7 @@ static void visit_implicit_cast(struct ast_node *ast)
 
     visit(cast->body);
     last_dt = cast->to;
+    last_indir_lvl = cast->ptr_depth;
 }
 
 static bool correct_bin_ops(enum token_type op, enum data_type t)
@@ -129,6 +130,77 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
     return are_correct;
 }
 
+/* Pointers are compatible, when they have the same type, or
+   one of them is `void *` (C11, 6.3.2.3). */
+static bool pointers_compatible(
+    enum data_type l_dt, uint64_t l_indir_lvl,
+    enum data_type r_dt, uint64_t r_indir_lvl
+) {
+    if (l_indir_lvl == 1 && l_dt == D_T_VOID)
+        return r_indir_lvl > 0;
+    if (r_indir_lvl == 1 && r_dt == D_T_VOID)
+        return l_indir_lvl > 0;
+    return l_indir_lvl == r_indir_lvl && l_dt == r_dt;
+}
+
+static void visit_binary_pointer(
+    struct ast_node *ast,
+    enum data_type l_dt, uint64_t l_indir_lvl,
+    enum data_type r_dt, uint64_t r_indir_lvl,
+    bool are_same
+) {
+    struct ast_binary *stmt = ast->ast;
+    enum token_type    op   = stmt->op;
+    bool is_add = op == TOK_PLUS || op == TOK_PLUS_ASSIGN;
+    bool is_sub = op == TOK_MINUS || op == TOK_MINUS_ASSIGN;
+    bool is_cmp = op == TOK_LT || op == TOK_GT || op == TOK_LE || op == TOK_GE ||
+                  op == TOK_EQ || op == TOK_NEQ || op == TOK_AND || op == TOK_OR;
+
+    /* Pointer and integer (C11, 6.5.6). */
+    if ((is_add || is_sub) && r_indir_lvl == 0 && data_type_is_integral(r_dt)) {
+        last_dt = l_dt;
+        last_indir_lvl = l_indir_lvl;
+        return;
+    }
+    if (op == TOK_PLUS && l_indir_lvl == 0 && data_type_is_integral(l_dt)) {
+        last_dt = r_dt;
+        last_indir_lvl = r_indir_lvl;
+        return;
+    }
+    /* Difference of pointers. */
+    if (op == TOK_MINUS && l_indir_lvl > 0 && r_indir_lvl > 0) {
+        last_dt = D_T_LONG;
+        last_indir_lvl = 0;
+        return;
+    }
+    /* Pointer as condition. */
+    if ((op == TOK_AND || op == TOK_OR) && (l_indir_lvl == 0 || r_indir_lvl == 0)) {
+        last_dt = D_T_INT;
+        last_indir_lvl = 0;
+        return;
+    }
+
+    bool correct_ops = l_indir_lvl == r_indir_lvl;
+    bool compatible  = pointers_compatible(l_dt, l_indir_lvl, r_dt, r_indir_lvl);
+
+    if ((!are_same || !correct_ops) && !compatible)
+        weak_compile_error(
+            ast->line_no,
+            ast->col_no,
+            "Indirection level mismatch (%d vs %d)",
+            l_indir_lvl,
+            r_indir_lvl
+        );
+
+    if (is_cmp) {
+        last_dt = D_T_INT;
+        last_indir_lvl = 0;
+    } else {
+        last_dt = l_dt;
+        last_indir_lvl = l_indir_lvl;
+    }
+}
+
 static void visit_binary(struct ast_node *ast)
 {
     struct ast_binary *stmt = ast->ast;
@@ -154,6 +226,27 @@ static void visit_binary(struct ast_node *ast)
         l_indir_lvl = r_indir_lvl;
     }
 
+    /* Operands of logical operators are compared with 0,
+       result is int (C11, 6.5.13, 6.5.14). */
+    if (stmt->op == TOK_AND || stmt->op == TOK_OR) {
+        bool l_scalar = l_indir_lvl > 0 || l_dt == D_T_BOOL || data_type_is_integral(l_dt);
+        bool r_scalar = r_indir_lvl > 0 || r_dt == D_T_BOOL || data_type_is_integral(r_dt);
+        if (l_scalar && r_scalar) {
+            last_dt = D_T_INT;
+            last_indir_lvl = 0;
+            return;
+        }
+    }
+
+    /* Value converted to `bool` is made 0 or 1 by parser. */
+    if ((stmt->op == TOK_ASSIGN || stmt->op == TOK_BIT_OR_ASSIGN ||
+         stmt->op == TOK_BIT_AND_ASSIGN || stmt->op == TOK_XOR_ASSIGN) &&
+        l_dt == D_T_BOOL && l_indir_lvl == 0 &&
+        r_indir_lvl == 0 && data_type_is_integral(r_dt)) {
+        last_dt = D_T_BOOL;
+        return;
+    }
+
     bool are_same = false;
     are_same |= l_dt == D_T_BOOL  && r_dt == D_T_BOOL;
     are_same |= l_dt == D_T_CHAR  && r_dt == D_T_CHAR;
@@ -173,15 +266,7 @@ static void visit_binary(struct ast_node *ast)
                 data_type_to_string(r_dt)
             );
     } else {
-        bool correct_ops = l_indir_lvl == r_indir_lvl;
-        if (!are_same || !correct_ops)
-            weak_compile_error(
-                ast->line_no,
-                ast->col_no,
-                "Indirection level mismatch (%d vs %d)",
-                l_indir_lvl,
-                r_indir_lvl
-            );
+        visit_binary_pointer(ast, l_dt, l_indir_lvl, r_dt, r_indir_lvl, are_same);
     }
 }
 
@@ -194,7 +279,8 @@ static void visit_unary(struct ast_node *ast)
     switch (stmt->op) {
     case TOK_INC:
     case TOK_DEC: /* Fall through. */
-        if (!data_type_is_integral(dt))
+        /* Pointer is moved by its element. */
+        if (!data_type_is_integral(dt) && last_indir_lvl == 0)
             weak_compile_error(
                 ast->line_no,
                 ast->col_no,
@@ -243,6 +329,13 @@ static void visit_symbol(struct ast_node *ast)
     struct ast_sym *stmt = ast->ast;
     struct ast_storage_decl *record = ast_storage_lookup(&storage, stmt->value);
 
+    /* Function designator is a pointer to function. */
+    if (!record || record->data_type == D_T_FUNC) {
+        last_dt = D_T_VOID;
+        last_indir_lvl = 1;
+        return;
+    }
+
     last_dt = record->data_type;
     last_indir_lvl = record->ptr_depth;
 }
@@ -255,6 +348,12 @@ static void visit_var_decl(struct ast_node *ast)
         bool are_correct = 0;
         are_correct |= decl->dt == last_dt;
         are_correct |= decl->ptr_depth == 1 && last_dt == D_T_STRING;
+        are_correct |= decl->ptr_depth > 0 && last_indir_lvl > 0 &&
+                       pointers_compatible(decl->dt, decl->ptr_depth, last_dt, last_indir_lvl);
+        are_correct |= decl->ptr_depth > 0 && is_null_pointer_constant(decl->body);
+        /* Value converted to `bool` is made 0 or 1 by parser. */
+        are_correct |= decl->dt == D_T_BOOL && decl->ptr_depth == 0 &&
+                       last_indir_lvl == 0 && data_type_is_integral(last_dt);
         if (!are_correct)
             weak_compile_error(
                 ast->line_no,
@@ -381,7 +480,13 @@ static void visit_array_access(struct ast_node *ast)
 static void require_last_dt_convertible_to_bool(struct ast_node *location)
 {
     enum data_type dt = last_dt;
+
+    /* Pointer is compared with null pointer. */
+    if (last_indir_lvl > 0)
+        return;
+
     switch (dt) {
+    case D_T_CHAR:
     case D_T_INT:
     case D_T_BOOL:
     case D_T_FLOAT:
@@ -431,19 +536,33 @@ static void visit_conditional(struct ast_node *ast)
 
     visit(stmt->lhs);
     enum data_type l_dt = last_dt;
-    uint16_t l_indir_lvl = last_indir_lvl;
+    uint64_t l_indir_lvl = last_indir_lvl;
 
     visit(stmt->rhs);
+    enum data_type r_dt = last_dt;
+    uint64_t r_indir_lvl = last_indir_lvl;
 
-    if (l_dt != last_dt || l_indir_lvl != last_indir_lvl)
+    string_as_char_ptr(&l_dt, &l_indir_lvl);
+    string_as_char_ptr(&r_dt, &r_indir_lvl);
+
+    bool are_compatible = l_dt == r_dt && l_indir_lvl == r_indir_lvl;
+    /* Both operands have no value: `c ? (void) 0 : f()`. */
+    are_compatible |= (l_dt == D_T_VOID && l_indir_lvl == 0) || (r_dt == D_T_VOID && r_indir_lvl == 0);
+    are_compatible |= l_indir_lvl > 0 && r_indir_lvl > 0 &&
+                      pointers_compatible(l_dt, l_indir_lvl, r_dt, r_indir_lvl);
+
+    last_dt = l_dt;
+    last_indir_lvl = l_indir_lvl;
+
+    if (!are_compatible)
         weak_compile_error(
             ast->line_no,
             ast->col_no,
             "Operands of conditional operator have different types: %s%.*s and %s%.*s",
             data_type_to_string(l_dt),
             (int) l_indir_lvl, "****************",
-            data_type_to_string(last_dt),
-            (int) last_indir_lvl, "****************"
+            data_type_to_string(r_dt),
+            (int) r_indir_lvl, "****************"
         );
 }
 
@@ -514,6 +633,18 @@ static char *decl_name(struct ast_node *decl)
 static void visit_fn_call(struct ast_node *ast)
 {
     struct ast_fn_call *call = ast->ast;
+
+    /* Call through pointer: parameters are not known. */
+    if (call->callee) {
+        struct ast_compound *args = call->args->ast;
+        visit(call->callee);
+        for (uint64_t i = 0; i < args->size; ++i)
+            visit(args->stmts[i]);
+        last_dt = call->ret_dt;
+        last_indir_lvl = call->ret_ptr_depth;
+        return;
+    }
+
     struct ast_node *decl = ast_storage_lookup(&storage, call->name)->ast;
     if (decl->type != AST_FUNCTION_DECL)
         weak_compile_error(
@@ -527,11 +658,15 @@ static void visit_fn_call(struct ast_node *ast)
     struct ast_compound *fun_args = fun->args->ast;
     struct ast_compound *call_args = call->args->ast;
     assert(
-        fun_args->size == call_args->size &&
+        (fun_args->size == call_args->size || fun->variadic) &&
         "Call arguments size checked in function analyzer."
     );
 
-    for (uint64_t i = 0; i < call_args->size; ++i) {
+    /* Variable arguments. */
+    for (uint64_t i = fun_args->size; i < call_args->size; ++i)
+        visit(call_args->stmts[i]);
+
+    for (uint64_t i = 0; i < fun_args->size; ++i) {
         /* Type of parameter. It is not visited as declaration,
            since it would hide variable of the same name in
            current scope. */
@@ -551,6 +686,17 @@ static void visit_fn_call(struct ast_node *ast)
         uint64_t r_indir_lvl = last_indir_lvl;
 
         string_as_char_ptr(&r_dt, &r_indir_lvl);
+
+        bool pointer_arg = l_indir_lvl > 0 &&
+            (pointers_compatible(l_dt, l_indir_lvl, r_dt, r_indir_lvl) ||
+             is_null_pointer_constant(call_args->stmts[i]));
+
+        if (pointer_arg)
+            continue;
+
+        /* Value converted to `bool` is made 0 or 1 by parser. */
+        if (l_dt == D_T_BOOL && l_indir_lvl == 0 && r_indir_lvl == 0 && data_type_is_integral(r_dt))
+            continue;
 
         if (l_dt != r_dt)
             weak_compile_error(
@@ -591,8 +737,16 @@ static void visit_fn_decl(struct ast_node *ast)
     for (uint64_t i = 0; i < args->size; ++i)
         visit(args->stmts[i]);
 
+    last_return_dt = D_T_UNKNOWN;
     visit(decl->body);
     bool string_ret = last_return_dt == D_T_STRING && dt == D_T_CHAR && decl->ptr_depth == 1;
+    /* Reaching the end of main() returns 0 (C11, 5.1.2.2.3). */
+    string_ret |= last_return_dt == D_T_UNKNOWN;
+    /* `void *` converts to any pointer. */
+    string_ret |= decl->ptr_depth > 0 && (dt == D_T_VOID || last_return_dt == D_T_VOID);
+
+    /* Value converted to `bool` is made 0 or 1 by parser. */
+    string_ret |= dt == D_T_BOOL && decl->ptr_depth == 0 && data_type_is_integral(last_return_dt);
 
     if (dt != D_T_VOID && dt != last_return_dt && !string_ret)
         weak_compile_error(
@@ -615,6 +769,8 @@ void visit(struct ast_node *ast)
     case AST_MEMBER: /* Unused... Or should be used? */
     case AST_STRUCT_DECL: /* Unused... Or should be used? */
     case AST_BREAK_STMT: /* Unused. */
+    case AST_GOTO_STMT: /* Unused. */
+    case AST_LABEL_STMT: /* Unused. */
     case AST_CONTINUE_STMT: /* Unused. */
         break;
     case AST_CHAR:

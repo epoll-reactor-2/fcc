@@ -12,7 +12,7 @@
 //    FunctionDeclArgs <line:24, col:1>
 //    FunctionDeclBody <line:24, col:1>
 //      CompoundStmt <line:24, col:10>
-//        VarDecl <line:25, col:5> struct custom `x`
+//        ArrayDecl <line:25, col:5> char [1024] `x`
 struct custom {
     int a;
     int b;

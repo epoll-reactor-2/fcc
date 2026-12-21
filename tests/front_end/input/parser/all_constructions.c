@@ -1,112 +1,113 @@
 //CompoundStmt <line:0, col:0>
-//  StructDecl <line:110, col:1> `a`
-//    CompoundStmt <line:110, col:1>
-//      StructDecl <line:111, col:3> `b`
-//        CompoundStmt <line:111, col:3>
-//          VarDecl <line:112, col:5> int `first`
-//          VarDecl <line:113, col:5> int `second`
-//      VarDecl <line:111, col:3> struct b `bb`
-//      VarDecl <line:115, col:3> struct a **** `aa`
-//  FunctionProtoDecl <line:118, col:1>
-//    FunctionProtoRetType <line:118, col:1> int
-//    FunctionProtoName <line:118, col:1> `a`
-//    FunctionProtoArgs <line:118, col:1>
-//      CompoundStmt <line:118, col:10>
-//        VarDecl <line:118, col:7> int ``
-//  FunctionProtoDecl <line:118, col:1>
-//    FunctionProtoRetType <line:118, col:1> int
-//    FunctionProtoName <line:118, col:1> `b`
-//    FunctionProtoArgs <line:118, col:1>
-//      CompoundStmt <line:118, col:18>
-//        VarDecl <line:118, col:15> int ``
-//  FunctionProtoDecl <line:118, col:1>
-//    FunctionProtoRetType <line:118, col:1> int
-//    FunctionProtoName <line:118, col:1> `c`
-//    FunctionProtoArgs <line:118, col:1>
-//      CompoundStmt <line:118, col:26>
-//        VarDecl <line:118, col:23> int ``
-//  FunctionProtoDecl <line:118, col:1>
-//    FunctionProtoRetType <line:118, col:1> int
-//    FunctionProtoName <line:118, col:1> `d`
-//    FunctionProtoArgs <line:118, col:1>
-//      CompoundStmt <line:118, col:34>
-//        VarDecl <line:118, col:31> int ``
-//  FunctionProtoDecl <line:118, col:1>
-//    FunctionProtoRetType <line:118, col:1> int
-//    FunctionProtoName <line:118, col:1> `e`
-//    FunctionProtoArgs <line:118, col:1>
-//      CompoundStmt <line:118, col:42>
-//        VarDecl <line:118, col:39> int ``
-//  FunctionProtoDecl <line:118, col:1>
-//    FunctionProtoRetType <line:118, col:1> int
-//    FunctionProtoName <line:118, col:1> `f`
-//    FunctionProtoArgs <line:118, col:1>
-//      CompoundStmt <line:118, col:50>
-//        VarDecl <line:118, col:47> int ``
-//  FunctionDecl <line:120, col:1>
-//    FunctionDeclRetType <line:120, col:1> int
-//    FunctionDeclName <line:120, col:1> `main`
-//    FunctionDeclArgs <line:120, col:1>
-//    FunctionDeclBody <line:120, col:1>
-//      CompoundStmt <line:120, col:12>
-//        VarDecl <line:121, col:3> struct a * `object`
-//        ArrayDecl <line:122, col:3> int [2] `args`
-//        BinaryOperator <line:123, col:11> =
-//          ArrayAccess <line:123, col:3> `args`
-//            Number <line:123, col:8> 0
-//          StructMember <line:123, col:14>
-//            Prefix UnaryOperator <line:123, col:14> *
-//              Prefix UnaryOperator <line:123, col:16> *
-//                Prefix UnaryOperator <line:123, col:18> *
-//                  Prefix UnaryOperator <line:123, col:20> *
-//                    StructMember <line:123, col:21>
-//                      Prefix UnaryOperator <line:123, col:27> *
-//                        Symbol <line:123, col:21> `object`
-//                      Symbol <line:123, col:29> `aa`
-//            StructMember <line:123, col:36>
-//              Symbol <line:123, col:36> `bb`
-//              Symbol <line:123, col:39> `first`
+//  StructDecl <line:111, col:1> `a`
+//    CompoundStmt <line:111, col:1>
+//      StructDecl <line:112, col:3> `b`
+//        CompoundStmt <line:112, col:3>
+//          VarDecl <line:113, col:5> int `first`
+//          VarDecl <line:114, col:5> int `second`
+//      ArrayDecl <line:112, col:3> char [8] `bb`
+//      VarDecl <line:116, col:3> struct a **** `aa`
+//  FunctionProtoDecl <line:119, col:1>
+//    FunctionProtoRetType <line:119, col:1> int
+//    FunctionProtoName <line:119, col:1> `a`
+//    FunctionProtoArgs <line:119, col:1>
+//      CompoundStmt <line:119, col:10>
+//        VarDecl <line:119, col:7> int ``
+//  FunctionProtoDecl <line:119, col:1>
+//    FunctionProtoRetType <line:119, col:1> int
+//    FunctionProtoName <line:119, col:1> `b`
+//    FunctionProtoArgs <line:119, col:1>
+//      CompoundStmt <line:119, col:18>
+//        VarDecl <line:119, col:15> int ``
+//  FunctionProtoDecl <line:119, col:1>
+//    FunctionProtoRetType <line:119, col:1> int
+//    FunctionProtoName <line:119, col:1> `c`
+//    FunctionProtoArgs <line:119, col:1>
+//      CompoundStmt <line:119, col:26>
+//        VarDecl <line:119, col:23> int ``
+//  FunctionProtoDecl <line:119, col:1>
+//    FunctionProtoRetType <line:119, col:1> int
+//    FunctionProtoName <line:119, col:1> `d`
+//    FunctionProtoArgs <line:119, col:1>
+//      CompoundStmt <line:119, col:34>
+//        VarDecl <line:119, col:31> int ``
+//  FunctionProtoDecl <line:119, col:1>
+//    FunctionProtoRetType <line:119, col:1> int
+//    FunctionProtoName <line:119, col:1> `e`
+//    FunctionProtoArgs <line:119, col:1>
+//      CompoundStmt <line:119, col:42>
+//        VarDecl <line:119, col:39> int ``
+//  FunctionProtoDecl <line:119, col:1>
+//    FunctionProtoRetType <line:119, col:1> int
+//    FunctionProtoName <line:119, col:1> `f`
+//    FunctionProtoArgs <line:119, col:1>
+//      CompoundStmt <line:119, col:50>
+//        VarDecl <line:119, col:47> int ``
+//  FunctionDecl <line:121, col:1>
+//    FunctionDeclRetType <line:121, col:1> int
+//    FunctionDeclName <line:121, col:1> `main`
+//    FunctionDeclArgs <line:121, col:1>
+//    FunctionDeclBody <line:121, col:1>
+//      CompoundStmt <line:121, col:12>
+//        VarDecl <line:122, col:3> struct a * `object`
+//        ArrayDecl <line:123, col:3> int [2] `args`
 //        BinaryOperator <line:124, col:11> =
 //          ArrayAccess <line:124, col:3> `args`
-//            Number <line:124, col:8> 1
-//          StructMember <line:124, col:14>
-//            Prefix UnaryOperator <line:124, col:14> *
+//            Number <line:124, col:8> 0
+//          Prefix UnaryOperator <line:124, col:39> *
+//            ImplicitCastExpr <line:124, col:35> -> int *
 //              Prefix UnaryOperator <line:124, col:16> *
 //                Prefix UnaryOperator <line:124, col:18> *
 //                  Prefix UnaryOperator <line:124, col:20> *
-//                    StructMember <line:124, col:21>
-//                      Prefix UnaryOperator <line:124, col:27> *
-//                        Symbol <line:124, col:21> `object`
-//                      Symbol <line:124, col:29> `aa`
-//            StructMember <line:124, col:36>
-//              Symbol <line:124, col:36> `bb`
-//              Symbol <line:124, col:39> `second`
-//        ReturnStmt <line:125, col:3>
-//          FunctionCall <line:125, col:10> `a`
-//            FunctionCallArgs <line:125, col:10>
-//              CompoundStmt <line:125, col:10>
-//                FunctionCall <line:125, col:12> `b`
-//                  FunctionCallArgs <line:125, col:12>
-//                    CompoundStmt <line:125, col:12>
-//                      FunctionCall <line:125, col:14> `c`
-//                        FunctionCallArgs <line:125, col:14>
-//                          CompoundStmt <line:125, col:14>
-//                            FunctionCall <line:125, col:16> `d`
-//                              FunctionCallArgs <line:125, col:16>
-//                                CompoundStmt <line:125, col:16>
-//                                  FunctionCall <line:125, col:18> `e`
-//                                    FunctionCallArgs <line:125, col:18>
-//                                      CompoundStmt <line:125, col:18>
-//                                        FunctionCall <line:125, col:20> `f`
-//                                          FunctionCallArgs <line:125, col:20>
-//                                            CompoundStmt <line:125, col:20>
-//                                              BinaryOperator <line:125, col:32> +
-//                                                Prefix UnaryOperator <line:125, col:22> ++
-//                                                  ArrayAccess <line:125, col:24> `args`
-//                                                    Number <line:125, col:29> 0
-//                                                Prefix UnaryOperator <line:125, col:34> --
-//                                                  ArrayAccess <line:125, col:36> `args`
-//                                                    Number <line:125, col:41> 1
+//                    Prefix UnaryOperator <line:124, col:29> *
+//                      ImplicitCastExpr <line:124, col:29> -> struct a *****
+//                        BinaryOperator <line:124, col:29> +
+//                          ImplicitCastExpr <line:124, col:27> -> char *
+//                            Symbol <line:124, col:21> `object`
+//                          Number <line:124, col:29> 8
+//        BinaryOperator <line:125, col:11> =
+//          ArrayAccess <line:125, col:3> `args`
+//            Number <line:125, col:8> 1
+//          Prefix UnaryOperator <line:125, col:39> *
+//            ImplicitCastExpr <line:125, col:39> -> int *
+//              BinaryOperator <line:125, col:39> +
+//                ImplicitCastExpr <line:125, col:35> -> char *
+//                  Prefix UnaryOperator <line:125, col:16> *
+//                    Prefix UnaryOperator <line:125, col:18> *
+//                      Prefix UnaryOperator <line:125, col:20> *
+//                        Prefix UnaryOperator <line:125, col:29> *
+//                          ImplicitCastExpr <line:125, col:29> -> struct a *****
+//                            BinaryOperator <line:125, col:29> +
+//                              ImplicitCastExpr <line:125, col:27> -> char *
+//                                Symbol <line:125, col:21> `object`
+//                              Number <line:125, col:29> 8
+//                Number <line:125, col:39> 4
+//        ReturnStmt <line:126, col:3>
+//          FunctionCall <line:126, col:10> `a`
+//            FunctionCallArgs <line:126, col:10>
+//              CompoundStmt <line:126, col:10>
+//                FunctionCall <line:126, col:12> `b`
+//                  FunctionCallArgs <line:126, col:12>
+//                    CompoundStmt <line:126, col:12>
+//                      FunctionCall <line:126, col:14> `c`
+//                        FunctionCallArgs <line:126, col:14>
+//                          CompoundStmt <line:126, col:14>
+//                            FunctionCall <line:126, col:16> `d`
+//                              FunctionCallArgs <line:126, col:16>
+//                                CompoundStmt <line:126, col:16>
+//                                  FunctionCall <line:126, col:18> `e`
+//                                    FunctionCallArgs <line:126, col:18>
+//                                      CompoundStmt <line:126, col:18>
+//                                        FunctionCall <line:126, col:20> `f`
+//                                          FunctionCallArgs <line:126, col:20>
+//                                            CompoundStmt <line:126, col:20>
+//                                              BinaryOperator <line:126, col:32> +
+//                                                Prefix UnaryOperator <line:126, col:22> ++
+//                                                  ArrayAccess <line:126, col:24> `args`
+//                                                    Number <line:126, col:29> 0
+//                                                Prefix UnaryOperator <line:126, col:34> --
+//                                                  ArrayAccess <line:126, col:36> `args`
+//                                                    Number <line:126, col:41> 1
 struct a {
   struct b {
     int first;

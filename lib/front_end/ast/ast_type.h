@@ -27,6 +27,10 @@ enum ast_type {
     AST_BREAK_STMT,
     AST_CONTINUE_STMT,
 
+    /** Jump statements. */
+    AST_GOTO_STMT,
+    AST_LABEL_STMT,
+
     /** Operators. */
     AST_BINARY,
     AST_PREFIX_UNARY,

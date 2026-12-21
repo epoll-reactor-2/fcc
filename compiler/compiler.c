@@ -143,6 +143,11 @@ static struct {
     str_vector_t            cpp_args;
     vector_t(struct input)  inputs;
     bool                    verbose;
+    /* Standard input is given without -x, which is allowed
+       only for -E, as for GCC. */
+    bool                    stdin_without_lang;
+    /* IR optimizations are run for -O1 and higher, as GCC does. */
+    bool                    optimize;
     /* Dependency generation (-MD, -MMD) during compilation. */
     bool                    deps;
     bool                    deps_has_file;
@@ -278,6 +283,36 @@ static bool is_dev_option(const char *arg)
     return 0;
 }
 
+/* Input `-`. C source is read by preprocessor itself, so it is
+   named `<stdin>` in diagnostics, as by GCC. Preprocessed source
+   is read by lexer from file, so it is copied to one. */
+static void push_stdin(const char *lang)
+{
+    enum input_kind kind = lang && strcmp(lang, "none") ? kind_of_file("-", lang) : INPUT_C;
+
+    if (!lang || !strcmp(lang, "none"))
+        opts.stdin_without_lang = 1;
+
+    if (kind != INPUT_PREPROCESSED) {
+        push_input(kind, "-", "-");
+        return;
+    }
+
+    char *path = make_temp(".i");
+    FILE *out  = fopen(path, "w");
+    char  buf[65536];
+    size_t n   = 0;
+
+    if (!out)
+        fatal("cannot write %s: %s", path, strerror(errno));
+    while ((n = fread(buf, 1, sizeof (buf), stdin)) > 0)
+        if (fwrite(buf, 1, n, out) != n)
+            fatal("cannot write %s: %s", path, strerror(errno));
+    fclose(out);
+
+    push_input(INPUT_PREPROCESSED, path, "-");
+}
+
 static void help();
 
 static void parse_options(int argc, char *argv[])
@@ -287,9 +322,12 @@ static void parse_options(int argc, char *argv[])
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
 
-        if (arg[0] != '-' || !strcmp(arg, "-")) {
-            if (!strcmp(arg, "-"))
-                fatal("reading from standard input is not supported");
+        if (!strcmp(arg, "-")) {
+            push_stdin(lang);
+            continue;
+        }
+
+        if (arg[0] != '-') {
             push_input(kind_of_file(arg, lang), arg, NULL);
             continue;
         }
@@ -432,6 +470,13 @@ static void parse_options(int argc, char *argv[])
             continue;
         }
 
+        /* -O0 (default) disables optimizations, -O, -O1, -O2,
+           -O3, -Os, -Ofast, -Og enable all of them. */
+        if (starts_with(arg, "-O")) {
+            opts.optimize = strcmp(arg, "-O0") != 0;
+            continue;
+        }
+
         if (is_ignored_option(arg))
             continue;
 
@@ -495,6 +540,100 @@ static char *output_name(const char *input, const char *suffix)
     return strdup(buf);
 }
 
+/* Prelude is included before every translation unit. It defines
+   what GCC has built in, but fcc implements in C:
+
+     - va_list with layout of System V x86_64 ABI, so it can be
+       passed to library functions like vfprintf(). Its fields
+       are initialized from saved argument registers and from
+       arguments on stack, which addresses are known only to
+       code generator (__fcc_va_regs and __fcc_va_stack);
+     - bit operations;
+     - alloca(), which is malloc(), so memory is not released
+       when function returns: stack frame of fcc has fixed size;
+     - atof(), since `double` is single precision float, which
+       is returned by strtof() (strtod() calls become strtof());
+     - __REDIRECT of glibc, which declares function under the name
+       of other symbol, like mmap() of mmap64 for 64-bit file
+       offsets. Otherwise glibc defines `mmap` macro, which renames
+       every identifier `mmap`. */
+static const char prelude[] =
+    "typedef struct __fcc_va_list_tag {\n"
+    "    unsigned int gp_offset;\n"
+    "    unsigned int fp_offset;\n"
+    "    void *overflow_arg_area;\n"
+    "    void *reg_save_area;\n"
+    "} __fcc_va_list[1];\n"
+    "extern char __fcc_va_regs[48];\n"
+    "extern char __fcc_va_stack[8];\n"
+    "static inline void __fcc_va_start(struct __fcc_va_list_tag *ap, unsigned int gp, void *regs, void *stack) {\n"
+    "    ap->gp_offset = gp;\n"
+    "    ap->fp_offset = 176;\n"
+    "    ap->overflow_arg_area = stack;\n"
+    "    ap->reg_save_area = regs;\n"
+    "}\n"
+    "static inline void *__fcc_va_arg(struct __fcc_va_list_tag *ap) {\n"
+    "    char *p = 0;\n"
+    "    if (ap->gp_offset < 48) {\n"
+    "        p = (char *) ap->reg_save_area + ap->gp_offset;\n"
+    "        ap->gp_offset = ap->gp_offset + 8;\n"
+    "    } else {\n"
+    "        p = (char *) ap->overflow_arg_area;\n"
+    "        ap->overflow_arg_area = p + 8;\n"
+    "    }\n"
+    "    return p;\n"
+    "}\n"
+    "static inline void __fcc_va_copy(struct __fcc_va_list_tag *dst, struct __fcc_va_list_tag *src) {\n"
+    "    *dst = *src;\n"
+    "}\n"
+    "#define __ASMNAME(cname) __ASMNAME2 (__USER_LABEL_PREFIX__, cname)\n"
+    "#define __ASMNAME2(prefix, cname) __STRING (prefix) cname\n"
+    "#define __REDIRECT(name, proto, alias) name proto __asm__ (__ASMNAME (#alias))\n"
+    "#define __REDIRECT_NTH(name, proto, alias) name proto __asm__ (__ASMNAME (#alias))\n"
+    "#define __REDIRECT_NTHNL(name, proto, alias) name proto __asm__ (__ASMNAME (#alias))\n"
+    "void *malloc(unsigned long);\n"
+    "static inline void *__fcc_alloca(unsigned long n) { return malloc(n); }\n"
+    "float strtof(const char *s, char **end);\n"
+    "static inline float __fcc_atof(const char *s) { return strtof(s, 0); }\n"
+    "static inline int __builtin_ctz(unsigned int x) {\n"
+    "    int n = 0;\n"
+    "    while (n < 32 && !(x & 1)) { x = x >> 1; ++n; }\n"
+    "    return n;\n"
+    "}\n"
+    "static inline int __builtin_ctzl(unsigned long x) {\n"
+    "    int n = 0;\n"
+    "    while (n < 64 && !(x & 1)) { x = x >> 1; ++n; }\n"
+    "    return n;\n"
+    "}\n"
+    "static inline int __builtin_clz(unsigned int x) {\n"
+    "    int n = 0;\n"
+    "    while (n < 32 && !(x & 0x80000000u)) { x = x << 1; ++n; }\n"
+    "    return n;\n"
+    "}\n"
+    "static inline int __builtin_popcount(unsigned int x) {\n"
+    "    int n = 0;\n"
+    "    while (x) { n = n + (int) (x & 1); x = x >> 1; }\n"
+    "    return n;\n"
+    "}\n";
+
+static char *prelude_path;
+
+/* Prelude is written once per run. */
+static const char *prelude_file()
+{
+    if (prelude_path)
+        return prelude_path;
+
+    prelude_path = make_temp(".h");
+
+    FILE *f = fopen(prelude_path, "w");
+    if (!f || fwrite(prelude, 1, sizeof (prelude) - 1, f) != sizeof (prelude) - 1)
+        fatal("cannot write %s: %s", prelude_path, strerror(errno));
+    fclose(f);
+
+    return prelude_path;
+}
+
 /* Run preprocessor on `input`. Result is written to `output`,
    or stdout if it is NULL. `object` is the object file, which
    is made from input, for dependency rules. */
@@ -515,13 +654,61 @@ static void preprocess(const char *input, const char *output, const char *object
         "-D__STDC_NO_ATOMICS__=1",
         "-D__STDC_NO_COMPLEX__=1",
         "-D__STDC_NO_THREADS__=1",
-        "-D__STDC_NO_VLA__=1"
+        "-D__STDC_NO_VLA__=1",
+        /* System preprocessor advertises features of GCC, which
+           fcc does not have: 128-bit integers, __atomic and
+           __sync builtins, vector extensions, asm flag outputs. */
+        "-U__SIZEOF_INT128__",
+        "-U__GCC_ASM_FLAG_OUTPUTS__",
+        "-U__HAVE_SPECULATION_SAFE_VALUE",
+        "-U__GCC_HAVE_DWARF2_CFI_ASM",
+        "-U__SEG_FS",
+        "-U__SEG_GS",
+        "-U__CET__",
+        "-U__SSP_STRONG__",
+        "-U__OPTIMIZE__",
+        "-U__MMX__",
+        "-U__MMX_WITH_SSE__",
+        "-U__SSE__",
+        "-U__SSE2__",
+        "-U__SSE_MATH__",
+        "-U__SSE2_MATH__",
+        "-U__FXSR__",
+        "-U__ATOMIC_RELAXED",
+        "-U__ATOMIC_CONSUME",
+        "-U__ATOMIC_ACQUIRE",
+        "-U__ATOMIC_RELEASE",
+        "-U__ATOMIC_ACQ_REL",
+        "-U__ATOMIC_SEQ_CST",
+        "-U__ATOMIC_HLE_ACQUIRE",
+        "-U__ATOMIC_HLE_RELEASE",
+        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1",
+        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
+        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4",
+        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8",
+        "-U__GCC_ATOMIC_BOOL_LOCK_FREE",
+        "-U__GCC_ATOMIC_CHAR_LOCK_FREE",
+        "-U__GCC_ATOMIC_CHAR16_T_LOCK_FREE",
+        "-U__GCC_ATOMIC_CHAR32_T_LOCK_FREE",
+        "-U__GCC_ATOMIC_WCHAR_T_LOCK_FREE",
+        "-U__GCC_ATOMIC_SHORT_LOCK_FREE",
+        "-U__GCC_ATOMIC_INT_LOCK_FREE",
+        "-U__GCC_ATOMIC_LONG_LOCK_FREE",
+        "-U__GCC_ATOMIC_LLONG_LOCK_FREE",
+        "-U__GCC_ATOMIC_POINTER_LOCK_FREE",
+        "-U__GCC_ATOMIC_TEST_AND_SET_TRUEVAL"
     };
     for (size_t i = 0; i < sizeof (predefined) / sizeof (*predefined); ++i)
         vector_push_back(cmd, strdup(predefined[i]));
 
     vector_foreach(opts.cpp_args, i)
         vector_push_back(cmd, strdup(vector_at(opts.cpp_args, i)));
+
+    /* Preprocessed output is for user, not for fcc. */
+    if (opts.mode != MODE_PREPROCESS) {
+        vector_push_back(cmd, strdup("-include"));
+        vector_push_back(cmd, strdup(prelude_file()));
+    }
 
     /* -MD writes dependencies next to the object file and makes
        them about the object file, as GCC does. */
@@ -593,7 +780,8 @@ static void compile_object(const char *preprocessed, const char *object)
 
     ir_type_pass(&ir);
     ir_cfg_build(&ir);
-    ir_opt(&ir);
+    if (opts.optimize)
+        ir_opt(&ir);
 
     struct codegen_output out = {0};
     back_end_init(&out);
@@ -614,7 +802,7 @@ static char *compile(struct input *in)
         fatal("-S is not supported, there is no assembly output");
 
     if (opts.mode == MODE_COMPILE)
-        object = output_name(in->path, ".o");
+        object = output_name(in->name, ".o");
     else if (opts.mode == MODE_LINK)
         object = strdup(make_temp(".o"));
 
@@ -687,6 +875,8 @@ static int driver(int argc, char *argv[])
     size_t       sources = 0;
 
     parse_options(argc, argv);
+    if (opts.stdin_without_lang && opts.mode != MODE_PREPROCESS)
+        fatal("-E or -x required when input is from standard input");
     configure_diag();
     atexit(remove_temp_files);
 
@@ -934,7 +1124,8 @@ static void help()
         "  -x <language>            Language of following inputs (c, cpp-output)\n"
         "  -v, --version, -dumpversion, -dumpmachine\n"
         "\n"
-        "  -O*, -W*, -w, -g*, -f*, -m*, -pedantic, -pipe, -static are ignored.\n"
+        "  -O0 (default) disables IR optimizations, other -O* enable them.\n"
+        "  -W*, -w, -g*, -f*, -m*, -pedantic, -pipe, -static are ignored.\n"
         "\n"
         "Preprocessor is `cpp` and linker is `cc`, they can be changed with\n"
         "FCC_CPP and FCC_LD environment variables.\n"

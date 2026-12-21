@@ -1,109 +1,121 @@
 //CompoundStmt <line:0, col:0>
-//  StructDecl <line:109, col:9> `point`
-//    CompoundStmt <line:109, col:9>
-//      VarDecl <line:110, col:5> int `x`
-//      VarDecl <line:111, col:5> int `y`
-//  StructDecl <line:114, col:9> `complex_t`
-//    CompoundStmt <line:114, col:9>
-//      VarDecl <line:115, col:5> float `re`
-//      VarDecl <line:116, col:5> float `im`
-//  FunctionProtoDecl <line:121, col:1>
-//    FunctionProtoRetType <line:121, col:1> static int
-//    FunctionProtoName <line:121, col:1> `f`
-//    FunctionProtoArgs <line:121, col:1>
-//  FunctionProtoDecl <line:122, col:1>
-//    FunctionProtoRetType <line:122, col:1> int
-//    FunctionProtoName <line:122, col:1> `g`
-//    FunctionProtoArgs <line:122, col:1>
-//      CompoundStmt <line:122, col:25>
-//        VarDecl <line:122, col:14> int ``
-//        VarDecl <line:122, col:19> char * ``
-//  FunctionDecl <line:124, col:1>
-//    FunctionDeclRetType <line:124, col:1> static int
-//    FunctionDeclName <line:124, col:1> `f`
-//    FunctionDeclArgs <line:124, col:1>
-//    FunctionDeclBody <line:124, col:1>
-//      CompoundStmt <line:124, col:13>
-//        VarDecl <line:125, col:5> int `a`
-//          Number <line:125, col:19> 1
-//        VarDecl <line:125, col:5> int * `b`
-//          Prefix UnaryOperator <line:125, col:29> &
-//            Symbol <line:125, col:30> `a`
-//        ArrayDecl <line:125, col:5> int [2][3] `c`
-//        VarDecl <line:126, col:5> long `ll`
-//          Number <line:126, col:20> 1
-//        VarDecl <line:127, col:5> char `sc`
-//          CharLiteral <line:127, col:22> 'c'
-//        VarDecl <line:128, col:5> float `d`
-//          FloatLiteral <line:128, col:16> 2.500000
-//        VarDecl <line:129, col:5> boolean `flag`
-//          BooleanLiteral <line:129, col:18> true
-//        VarDecl <line:130, col:5> struct point `p`
-//        VarDecl <line:131, col:5> struct point * `pp`
-//          Prefix UnaryOperator <line:131, col:19> &
-//            Symbol <line:131, col:20> `p`
-//        VarDecl <line:132, col:5> struct complex_t `z`
-//        ArrayDecl <line:133, col:5> int [3] `arr`
-//        BinaryOperator <line:133, col:19> =
-//          ArrayAccess <line:133, col:19> `arr`
-//            Number <line:133, col:19> 0
-//          Number <line:133, col:19> 1
-//        BinaryOperator <line:133, col:22> =
-//          ArrayAccess <line:133, col:22> `arr`
-//            Number <line:133, col:22> 1
-//          Number <line:133, col:22> -2
-//        BinaryOperator <line:133, col:26> =
-//          ArrayAccess <line:133, col:26> `arr`
-//            Number <line:133, col:26> 2
-//          Number <line:133, col:26> 11
-//        ArrayDecl <line:134, col:5> int [2][2] `matrix`
-//        BinaryOperator <line:134, col:28> =
-//          ArrayAccess <line:134, col:28> `matrix`
-//            Number <line:134, col:28> 0
-//            Number <line:134, col:28> 0
-//          Number <line:134, col:28> 1
-//        BinaryOperator <line:134, col:35> =
-//          ArrayAccess <line:134, col:35> `matrix`
-//            Number <line:134, col:35> 1
-//            Number <line:134, col:35> 0
-//          Number <line:134, col:35> 3
-//        BinaryOperator <line:134, col:38> =
-//          ArrayAccess <line:134, col:38> `matrix`
-//            Number <line:134, col:38> 1
-//            Number <line:134, col:38> 1
-//          Number <line:134, col:38> 4
-//        BinaryOperator <line:134, col:5> =
-//          ArrayAccess <line:134, col:5> `matrix`
-//            Number <line:134, col:5> 0
-//            Number <line:134, col:5> 1
-//          Number <line:134, col:5> 0
-//        ArrayDecl <line:135, col:5> char [4] `s`
-//        BinaryOperator <line:135, col:17> =
-//          ArrayAccess <line:135, col:17> `s`
-//            Number <line:135, col:17> 0
-//          CharLiteral <line:135, col:17> 'a'
-//        BinaryOperator <line:135, col:17> =
-//          ArrayAccess <line:135, col:17> `s`
-//            Number <line:135, col:17> 1
-//          CharLiteral <line:135, col:17> 'b'
-//        BinaryOperator <line:135, col:17> =
-//          ArrayAccess <line:135, col:17> `s`
-//            Number <line:135, col:17> 2
-//          CharLiteral <line:135, col:17> 'c'
-//        BinaryOperator <line:135, col:17> =
-//          ArrayAccess <line:135, col:17> `s`
-//            Number <line:135, col:17> 3
-//          CharLiteral <line:135, col:17> '\0'
-//        VarDecl <line:136, col:5> int `sizes`
-//          BinaryOperator <line:136, col:62> +
-//            BinaryOperator <line:136, col:42> +
-//              BinaryOperator <line:136, col:29> +
-//                Number <line:136, col:17> 4
-//                Number <line:136, col:31> 12
-//              Number <line:136, col:44> 8
-//            Number <line:136, col:64> 4
-//        ReturnStmt <line:137, col:5>
-//          Number <line:137, col:12> 10
+//  StructDecl <line:121, col:9> `point`
+//    CompoundStmt <line:121, col:9>
+//      VarDecl <line:122, col:5> int `x`
+//      VarDecl <line:123, col:5> int `y`
+//  StructDecl <line:126, col:9> `complex_t`
+//    CompoundStmt <line:126, col:9>
+//      VarDecl <line:127, col:5> float `re`
+//      VarDecl <line:128, col:5> float `im`
+//  FunctionProtoDecl <line:133, col:1>
+//    FunctionProtoRetType <line:133, col:1> static int
+//    FunctionProtoName <line:133, col:1> `f`
+//    FunctionProtoArgs <line:133, col:1>
+//  FunctionProtoDecl <line:134, col:1>
+//    FunctionProtoRetType <line:134, col:1> int
+//    FunctionProtoName <line:134, col:1> `g`
+//    FunctionProtoArgs <line:134, col:1>
+//      CompoundStmt <line:134, col:25>
+//        VarDecl <line:134, col:14> int ``
+//        VarDecl <line:134, col:19> char * ``
+//  FunctionDecl <line:136, col:1>
+//    FunctionDeclRetType <line:136, col:1> static int
+//    FunctionDeclName <line:136, col:1> `f`
+//    FunctionDeclArgs <line:136, col:1>
+//    FunctionDeclBody <line:136, col:1>
+//      CompoundStmt <line:136, col:13>
+//        VarDecl <line:137, col:5> int `a`
+//          Number <line:137, col:19> 1
+//        VarDecl <line:137, col:5> int * `b`
+//          Prefix UnaryOperator <line:137, col:29> &
+//            Symbol <line:137, col:30> `a`
+//        ArrayDecl <line:137, col:5> int [2][3] `c`
+//        VarDecl <line:138, col:5> long `ll`
+//          Number <line:138, col:20> 1
+//        VarDecl <line:139, col:5> char `sc`
+//          CharLiteral <line:139, col:22> 'c'
+//        VarDecl <line:140, col:5> float `d`
+//          FloatLiteral <line:140, col:16> 2.500000
+//        VarDecl <line:141, col:5> boolean `flag`
+//          BooleanLiteral <line:141, col:18> true
+//        ArrayDecl <line:142, col:5> char [8] `p`
+//        VarDecl <line:143, col:5> struct point * `pp`
+//          ImplicitCastExpr <line:143, col:19> -> struct point *
+//            Symbol <line:143, col:20> `p`
+//        ArrayDecl <line:144, col:5> char [8] `z`
+//        ArrayDecl <line:145, col:5> int [3] `arr`
+//        BinaryOperator <line:145, col:19> =
+//          ArrayAccess <line:145, col:19> `arr`
+//            Number <line:145, col:19> 0
+//          Number <line:145, col:19> 1
+//        BinaryOperator <line:145, col:22> =
+//          ArrayAccess <line:145, col:22> `arr`
+//            Number <line:145, col:22> 1
+//          Number <line:145, col:22> -2
+//        BinaryOperator <line:145, col:26> =
+//          ArrayAccess <line:145, col:26> `arr`
+//            Number <line:145, col:26> 2
+//          Number <line:145, col:26> 11
+//        ArrayDecl <line:146, col:5> int [2][2] `matrix`
+//        BinaryOperator <line:146, col:28> =
+//          Prefix UnaryOperator <line:146, col:28> *
+//            ImplicitCastExpr <line:146, col:28> -> int *
+//              BinaryOperator <line:146, col:28> +
+//                ImplicitCastExpr <line:146, col:28> -> char *
+//                  Symbol <line:146, col:28> `matrix`
+//                Number <line:146, col:28> 0
+//          Number <line:146, col:28> 1
+//        BinaryOperator <line:146, col:35> =
+//          Prefix UnaryOperator <line:146, col:35> *
+//            ImplicitCastExpr <line:146, col:35> -> int *
+//              BinaryOperator <line:146, col:35> +
+//                ImplicitCastExpr <line:146, col:35> -> char *
+//                  Symbol <line:146, col:35> `matrix`
+//                Number <line:146, col:35> 8
+//          Number <line:146, col:35> 3
+//        BinaryOperator <line:146, col:38> =
+//          Prefix UnaryOperator <line:146, col:38> *
+//            ImplicitCastExpr <line:146, col:38> -> int *
+//              BinaryOperator <line:146, col:38> +
+//                ImplicitCastExpr <line:146, col:38> -> char *
+//                  Symbol <line:146, col:38> `matrix`
+//                Number <line:146, col:38> 12
+//          Number <line:146, col:38> 4
+//        BinaryOperator <line:146, col:5> =
+//          Prefix UnaryOperator <line:146, col:5> *
+//            ImplicitCastExpr <line:146, col:5> -> int *
+//              BinaryOperator <line:146, col:5> +
+//                ImplicitCastExpr <line:146, col:5> -> char *
+//                  Symbol <line:146, col:5> `matrix`
+//                Number <line:146, col:5> 4
+//          Number <line:146, col:5> 0
+//        ArrayDecl <line:147, col:5> char [4] `s`
+//        BinaryOperator <line:147, col:17> =
+//          ArrayAccess <line:147, col:17> `s`
+//            Number <line:147, col:17> 0
+//          CharLiteral <line:147, col:17> 'a'
+//        BinaryOperator <line:147, col:17> =
+//          ArrayAccess <line:147, col:17> `s`
+//            Number <line:147, col:17> 1
+//          CharLiteral <line:147, col:17> 'b'
+//        BinaryOperator <line:147, col:17> =
+//          ArrayAccess <line:147, col:17> `s`
+//            Number <line:147, col:17> 2
+//          CharLiteral <line:147, col:17> 'c'
+//        BinaryOperator <line:147, col:17> =
+//          ArrayAccess <line:147, col:17> `s`
+//            Number <line:147, col:17> 3
+//          CharLiteral <line:147, col:17> '\0'
+//        VarDecl <line:148, col:5> int `sizes`
+//          BinaryOperator <line:148, col:62> +
+//            BinaryOperator <line:148, col:42> +
+//              BinaryOperator <line:148, col:29> +
+//                Number <line:148, col:17> 4
+//                Number <line:148, col:31> 12
+//              Number <line:148, col:44> 8
+//            Number <line:148, col:64> 4
+//        ReturnStmt <line:149, col:5>
+//          Number <line:149, col:12> 10
 /* Declaration specifiers, declarators,
    typedef, enum and initializers. */
 typedef struct point {
