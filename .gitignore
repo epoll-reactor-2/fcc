@@ -8,4 +8,6 @@ PVS-*
 **/*.swp
 coverage_output
 out
-TODOstage1
+TODO
+stage*
+compile_commands.json

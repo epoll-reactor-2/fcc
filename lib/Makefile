@@ -24,7 +24,7 @@ OBJ = $(SRC:.c=.o)
 # Compiler flags                 #
 ##################################
 LDFLAGS             += -lfl
-CFLAGS              += -fPIC -I. -Wall -Wextra -Werror
+CFLAGS              += -fPIC -I. -Wall -Wextra -Werror -Wno-unused-result
 
 ifeq ($(USE_LOG), 1)
 CFLAGS              += -D CONFIG_USE_LOG

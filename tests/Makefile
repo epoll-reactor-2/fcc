@@ -2,6 +2,7 @@
 # Compiler flags                 #
 ##################################
 CFLAGS  += -I../tests -I../lib
+CFLAGS  += -Wno-unused-result
 LDFLAGS += -L../build/lib -lweak_compiler -lfl
 
 ifeq ($(DEBUG_BUILD), 1)

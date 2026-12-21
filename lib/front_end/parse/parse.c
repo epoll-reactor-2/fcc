@@ -2430,6 +2430,7 @@ static struct ast_node *make_copy(struct ast_node *dst, struct ast_node *src, ui
     char        s[64];
     struct type cp = { .dt = D_T_CHAR, .ptr_depth = 1 };
 
+    /* BUG: This cause `unused variable` warning. */
     snprintf(d, sizeof (d), "__dst%u", ++tmp_idx);
     snprintf(s, sizeof (s), "__src%u", tmp_idx);
 

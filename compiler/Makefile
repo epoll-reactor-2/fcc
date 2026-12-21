@@ -28,5 +28,4 @@ all: $(OBJ)
 
 $(OBJ): $(SRC)
 	@echo [CC] $(@F)
-	@$(CC) $(CFLAGS) $(@:.o=.c) -o ../build/bin/$(notdir $(@:.o=)) $(LDFLAGS)
-	@ln -sf $(notdir $(@:.o=)) ../build/bin/fcc
+	@$(CC) $(CFLAGS) $(@:.o=.c) -o ../build/bin/fcc $(LDFLAGS)
