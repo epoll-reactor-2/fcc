@@ -145,7 +145,7 @@ static bool ir_opt_entry_is_target(struct ir_fn_decl *decl)
 /* Optimizations compute values as `char` and `int` do, so
    functions, which use other integer types (`long`, `unsigned`,
    ...) or objects with static storage, are not optimized yet. */
-static bool ir_opt_supported(struct ir_fn_decl *decl)
+unused static bool ir_opt_supported(struct ir_fn_decl *decl)
 {
     return ir_opt_type_supported(decl->args) && ir_opt_type_supported(decl->body) &&
            !ir_opt_entry_is_target(decl);
@@ -165,8 +165,8 @@ void ir_opt(struct ir_unit *ir)
     /* Unit of supported functions only. */
     vector_foreach(all, i) {
         struct ir_node *fn = vector_at(all, i);
-        if (!ir_opt_supported(fn->ir))
-            continue;
+        /* if (!ir_opt_supported(fn->ir))
+               continue; */
         if (last)
             last->next = fn;
         else
