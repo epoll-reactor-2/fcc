@@ -21,8 +21,8 @@
 # define fmt(...)               __attribute__ ((format (printf, ##__VA_ARGS__)))
 # define packed            __attribute__((packed))
 #else
-# define likely(x)
-# define unlikely(x)
+# define likely(x)              (x)
+# define unlikely(x)            (x)
 # define wur
 # define noinline
 # define really_inline

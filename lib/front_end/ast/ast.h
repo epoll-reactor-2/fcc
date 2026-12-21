@@ -16,6 +16,28 @@
 
 
 /**********************************************
+ **           Storage of declaration         **
+ **********************************************/
+/** Storage class and linkage (C11, 6.2.2, 6.2.4) of
+    declared object or function. Set after initialization
+    of declaration AST, AST_STORAGE_AUTO by default. */
+enum ast_storage_class {
+    /** Local variable, or function with external linkage. */
+    AST_STORAGE_AUTO,
+    /** File scope object with external linkage. */
+    AST_STORAGE_GLOBAL,
+    /** File scope object or function with internal
+        linkage, or local variable with static storage. */
+    AST_STORAGE_STATIC,
+    /** Declaration of object, which is defined elsewhere. */
+    AST_STORAGE_EXTERN
+};
+
+/** \return `static`, `extern` or empty string. */
+const char *ast_storage_to_string(enum ast_storage_class storage);
+
+
+/**********************************************
  **              AST Node                    **
  **********************************************/
 
@@ -85,6 +107,8 @@ struct ast_array_decl {
 
         Represented as ast_compound of ast_int's. */
     struct ast_node *arity;
+
+    enum ast_storage_class storage;
 
     /** Depth of pointer, like for
         int ***ptr[2] pointer depth = 3, for
@@ -342,6 +366,7 @@ struct ast_fn_decl {
     struct ast_node *body; /** \note May be NULL. If so, this statement represents
                                      function prototype. */
     int              line_no;
+    enum ast_storage_class storage;
 };
 
 wur struct ast_node *ast_fn_decl_init(
@@ -400,11 +425,13 @@ void ast_member_cleanup(struct ast_member *ast);
  **              Integral literal            **
  **********************************************/
 struct ast_int {
-    int32_t value;
+    /** Type of literal is `int`, wider literal is converted
+        to its type with ast_implicit_cast. */
+    int64_t value;
 };
 
 wur
-struct ast_node *ast_int_init(int32_t value, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_int_init(int64_t value, uint16_t line_no, uint16_t col_no);
 void             ast_int_cleanup(struct ast_int *ast);
 
 
@@ -538,6 +565,8 @@ struct ast_var_decl {
         \note May be NULL. If so, this statement represents declarator
               without initializer. */
     struct ast_node *body;
+
+    enum ast_storage_class storage;
 };
 
 /** \note type_name may be NULL. */

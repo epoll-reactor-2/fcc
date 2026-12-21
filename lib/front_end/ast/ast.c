@@ -10,6 +10,16 @@
 #include <stdio.h>
 
 
+const char *ast_storage_to_string(enum ast_storage_class storage)
+{
+    switch (storage) {
+    case AST_STORAGE_STATIC: return "static";
+    case AST_STORAGE_EXTERN: return "extern";
+    default:                 return "";
+    }
+}
+
+
 /**********************************************
  **              Array access                **
  **********************************************/
@@ -426,7 +436,7 @@ void ast_member_cleanup(struct ast_member *ast)
 /**********************************************
  **              Integral literal            **
  **********************************************/
-struct ast_node *ast_int_init(int32_t value, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_int_init(int64_t value, uint16_t line_no, uint16_t col_no)
 {
     struct ast_int *ast = weak_calloc(1, sizeof (struct ast_int));
     ast->value = value;

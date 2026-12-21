@@ -8,6 +8,7 @@
 
 %{
 
+#include "front_end/lex/lex.h"
 #include "front_end/lex/tok.h"
 #include "util/diagnostic.h"
 
@@ -99,8 +100,13 @@ IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
                              "Unterminated comment"); }
 "//".*                 /* Ignore. */
 
+^[ \t]*"#"[ \t]*("line"[ \t]+)?[0-9]+([ \t]+\"[^\"\n]*\")?[ \t0-9]*  {
+                         /* Line marker of preprocessor output. */
+                         yylineno = lex_line_marker(yytext); }
+^[ \t]*"#"[ \t]*"pragma".* /* Ignore. */
 ^[ \t]*("#"|"%:").*    { weak_compile_error(lex_lineno, lex_colno,
-                             "Preprocessing directives are not supported"); }
+                             "Preprocessing directives are not supported, "
+                             "use the compiler driver to preprocess"); }
 
 [ \t\v\f\r\n]          /* Ignore whitespace. */
 
@@ -162,6 +168,19 @@ IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
 "_Noreturn"            LEX_CONSUME_WORD(TOK_NORETURN)
 "_Static_assert"       LEX_CONSUME_WORD(TOK_STATIC_ASSERT)
 "_Thread_local"        LEX_CONSUME_WORD(TOK_THREAD_LOCAL)
+
+ /* GNU extensions, which may be used by headers or programs
+    regardless of whether compiler pretends to be GCC. */
+("__attribute"|"__attribute__") LEX_CONSUME_WORD(TOK_ATTRIBUTE)
+("__asm"|"__asm__")    LEX_CONSUME_WORD(TOK_ASM)
+"__extension__"        LEX_CONSUME_WORD(TOK_EXTENSION)
+"__builtin_va_list"    LEX_CONSUME_WORD(TOK_BUILTIN_VA_LIST)
+("__inline"|"__inline__") LEX_CONSUME_WORD(TOK_INLINE)
+("__restrict"|"__restrict__") LEX_CONSUME_WORD(TOK_RESTRICT)
+("__const"|"__const__") LEX_CONSUME_WORD(TOK_CONST)
+("__volatile"|"__volatile__") LEX_CONSUME_WORD(TOK_VOLATILE)
+("__signed"|"__signed__") LEX_CONSUME_WORD(TOK_SIGNED)
+("__alignof"|"__alignof__") LEX_CONSUME_WORD(TOK_ALIGNOF)
 
 "..."                  LEX_CONSUME_OPERATOR(TOK_ELLIPSIS)
 "="                    LEX_CONSUME_OPERATOR(TOK_ASSIGN)

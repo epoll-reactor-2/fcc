@@ -35,6 +35,7 @@ const char *ir_type_to_string(enum ir_type t)
     case IR_FN_CALL:      return "IR_FN_CALL";
     case IR_PHI:          return "IR_PHI";
     case IR_STRING:       return "IR_STRING";
+    case IR_ADDR:         return "IR_ADDR";
     default:
         weak_unreachable("Unknown IR type (numeric: %d).", t);
     }
@@ -86,9 +87,26 @@ static void ir_dump_imm(FILE *mem, struct ir_imm *ir)
 {
     switch (ir->type) {
     case IMM_BOOL:  fprintf(mem, "%d", ir->imm.__bool); break;
-    case IMM_CHAR:  fprintf(mem, "'%c'", ir->imm.__char); break;
+    case IMM_CHAR: {
+        /* Non-printable characters as escape sequences. */
+        unsigned char c = ir->imm.__char;
+        switch (c) {
+        case '\0': fprintf(mem, "'\\0'"); break;
+        case '\n': fprintf(mem, "'\\n'"); break;
+        case '\t': fprintf(mem, "'\\t'"); break;
+        case '\r': fprintf(mem, "'\\r'"); break;
+        case '\\': fprintf(mem, "'\\\\'"); break;
+        default:
+            if (c < 0x20 || c >= 0x7F)
+                fprintf(mem, "'\\x%02x'", c);
+            else
+                fprintf(mem, "'%c'", c);
+        }
+        break;
+    }
     case IMM_FLOAT: fprintf(mem, "%f", ir->imm.__float); break;
     case IMM_INT:   fprintf(mem, "%d", ir->imm.__int); break;
+    case IMM_LONG:  fprintf(mem, "%ld", (long) ir->imm.__long); break;
     default:
         weak_unreachable("Unknown immediate IR type (numeric: %d).", ir->type);
     }
@@ -268,6 +286,7 @@ void ir_dump_node(FILE *mem, struct ir_node *ir)
     case IR_ALLOCA_ARRAY: ir_dump_alloca_array(mem, ir->ir); break;
     case IR_IMM:          ir_dump_imm(mem, ir->ir); break;
     case IR_STRING:       ir_dump_string(mem, ir->ir); break;
+    case IR_ADDR:         fprintf(mem, "&%s", ((struct ir_addr *) ir->ir)->name); break;
     case IR_SYM:          ir_dump_sym(mem, ir); break;
     case IR_STORE:        ir_dump_store(mem, ir->ir); break;
     case IR_PUSH:         ir_dump_push(mem, ir->ir); break;
@@ -299,8 +318,43 @@ void ir_dump(FILE *mem, struct ir_fn_decl *decl)
     fprintf(mem, "\n");
 }
 
+/* global name[size] static const = 01 02 03 04 &sym + addend ...
+
+   Bytes, which are overwritten by pointer to symbol, are shown
+   as the symbol. */
+static void ir_dump_global(FILE *mem, struct ir_global *g)
+{
+    fprintf(mem, "global %s[%lu]", g->name, g->size);
+    if (g->is_static) fprintf(mem, " static");
+    if (g->is_extern) fprintf(mem, " extern");
+    if (g->is_const)  fprintf(mem, " const");
+
+    if (g->data) {
+        fprintf(mem, " =");
+        for (uint64_t b = 0; b < g->size; ++b) {
+            bool reloc = 0;
+            for (uint64_t r = 0; r < g->relocs_count; ++r) {
+                if (g->relocs[r].off == b) {
+                    fprintf(mem, " &%s", g->relocs[r].sym);
+                    if (g->relocs[r].addend)
+                        fprintf(mem, " + %ld", (long) g->relocs[r].addend);
+                    b += 7;
+                    reloc = 1;
+                    break;
+                }
+            }
+            if (!reloc)
+                fprintf(mem, " %02x", g->data[b]);
+        }
+    }
+    fputc('\n', mem);
+}
+
 void ir_dump_unit(FILE *mem, struct ir_unit *unit)
 {
+    for (uint64_t i = 0; i < unit->globals_count; ++i)
+        ir_dump_global(mem, &unit->globals[i]);
+
     struct ir_node *it = unit->fn_decls;
     while (it) {
         ir_dump(mem, it->ir);

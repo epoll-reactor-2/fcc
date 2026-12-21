@@ -1,3 +1,31 @@
+/* compiler.c - Compiler driver.
+ * Copyright (C) 2022 epoll-reactor <glibcxx.chrono@gmail.com>
+ *
+ * This file is distributed under the MIT license.
+ *
+ * Command line is compatible with GCC, so the compiler can be
+ * used as CC of existing build systems:
+ *
+ *   fcc -c -I include -DNDEBUG -MMD a.c -o a.o
+ *   fcc a.o b.o -L. -lfoo -o program
+ *
+ * Compilation model is the same as of GCC:
+ *
+ *   - preprocessing is done by system preprocessor (`cpp`, or
+ *     $FCC_CPP), which gets -I, -D, -U, -include, -std, -M... options;
+ *   - each translation unit is compiled to relocatable ELF object;
+ *   - objects, archives and libraries are linked by system linker
+ *     driver (`cc`, or $FCC_LD), which gets -L, -l, -Wl, -shared,
+ *     -static... options, so programs use libc as usual.
+ *
+ * Optimization, warning, debug, code generation (-f, -m) options
+ * are accepted and ignored for now.
+ *
+ * Options of the compiler itself:
+ *
+ *   --dump-tokens, --dump-ast, --dump-ast-simple, --dump-ir,
+ *   --read-ir, --godbolt, --input <file>, --output <file>. */
+
 #include "back_end/back_end.h"
 #include "back_end/emit.h"
 #include "back_end/eval.h"
@@ -15,11 +43,19 @@
 #include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
+#include "util/alloc.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
+#include "util/vector.h"
 #include <errno.h>
+#include <libgen.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 void *diag_error_memstream = NULL;
 void *diag_warn_memstream = NULL;
@@ -28,9 +64,669 @@ extern FILE *yyin;
 extern int yylex();
 extern int yylex_destroy();
 
+#define FCC_VERSION       "0.1.0"
+#define FCC_MACHINE       "x86_64-linux-gnu"
+
+typedef vector_t(char *) str_vector_t;
+
+static const char *prog = "fcc";
+/* Diagnostics are colored only on terminal. */
+static bool        tty;
+#define COLOR(c)   (tty ? (c) : "")
 
 
-void tokens_cleanup(tok_array_t *toks)
+
+/**********************************************
+ **              Diagnostics                 **
+ **********************************************/
+noreturn static void fatal(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    fprintf(stderr, "%s: %sfatal error:%s ", prog, COLOR(color_red), COLOR(color_end));
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
+    va_end(args);
+    exit(1);
+}
+
+static void error(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    fprintf(stderr, "%s: %serror:%s ", prog, COLOR(color_red), COLOR(color_end));
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
+    va_end(args);
+}
+
+static void warning(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    fprintf(stderr, "%s: %swarning:%s ", prog, COLOR(color_purple), COLOR(color_end));
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
+    va_end(args);
+}
+
+
+
+/**********************************************
+ **              Options                     **
+ **********************************************/
+enum mode {
+    MODE_LINK,       /* Default. */
+    MODE_COMPILE,    /* -c */
+    MODE_ASSEMBLE,   /* -S */
+    MODE_PREPROCESS  /* -E */
+};
+
+enum input_kind {
+    INPUT_C,
+    INPUT_PREPROCESSED,
+    /* Object, archive, shared library, -l and linker options,
+       which are passed to linker in order of command line. */
+    INPUT_LINK
+};
+
+struct input {
+    enum input_kind  kind;
+    char            *path;
+    /* Name as given in command line, e.g. `-lfoo`. */
+    char            *name;
+};
+
+static struct {
+    enum mode               mode;
+    const char             *output;
+    str_vector_t            cpp_args;
+    vector_t(struct input)  inputs;
+    bool                    verbose;
+    /* Dependency generation (-MD, -MMD) during compilation. */
+    bool                    deps;
+    bool                    deps_has_file;
+    bool                    deps_has_target;
+} opts;
+
+/* Files, removed at exit. */
+static str_vector_t temp_files;
+
+static void remove_temp_files()
+{
+    vector_foreach(temp_files, i)
+        unlink(vector_at(temp_files, i));
+}
+
+static char *make_temp(const char *suffix)
+{
+    const char *dir = getenv("TMPDIR");
+    char        buf[4096];
+
+    snprintf(buf, sizeof (buf), "%s/fcc-XXXXXX%s", dir ? dir : "/tmp", suffix);
+
+    int fd = mkstemps(buf, strlen(suffix));
+    if (fd < 0)
+        fatal("cannot create temporary file: %s", strerror(errno));
+    close(fd);
+
+    char *path = strdup(buf);
+    vector_push_back(temp_files, path);
+    return path;
+}
+
+static bool has_suffix(const char *s, const char *suffix)
+{
+    size_t ls = strlen(s);
+    size_t lx = strlen(suffix);
+    return ls >= lx && !strcmp(s + ls - lx, suffix);
+}
+
+static bool starts_with(const char *s, const char *prefix)
+{
+    return !strncmp(s, prefix, strlen(prefix));
+}
+
+static void push_input(enum input_kind kind, const char *path, const char *name)
+{
+    struct input in = {
+        .kind = kind,
+        .path = strdup(path),
+        .name = strdup(name ? name : path)
+    };
+    vector_push_back(opts.inputs, in);
+}
+
+static void push_cpp(const char *a, const char *b)
+{
+    vector_push_back(opts.cpp_args, strdup(a));
+    if (b)
+        vector_push_back(opts.cpp_args, strdup(b));
+}
+
+static enum input_kind kind_of_file(const char *path, const char *lang)
+{
+    if (lang && !strcmp(lang, "c"))
+        return INPUT_C;
+    if (lang && !strcmp(lang, "cpp-output"))
+        return INPUT_PREPROCESSED;
+    if (lang && strcmp(lang, "none"))
+        fatal("language %s not recognized", lang);
+
+    if (has_suffix(path, ".c"))
+        return INPUT_C;
+    if (has_suffix(path, ".i"))
+        return INPUT_PREPROCESSED;
+    if (has_suffix(path, ".h"))
+        fatal("%s: precompiled headers are not supported", path);
+    if (has_suffix(path, ".s") || has_suffix(path, ".S"))
+        fatal("%s: assembler input is not supported", path);
+    if (has_suffix(path, ".cc") || has_suffix(path, ".cpp") || has_suffix(path, ".cxx"))
+        fatal("%s: C++ is not supported", path);
+
+    /* Everything else is passed to linker, as GCC does. */
+    return INPUT_LINK;
+}
+
+/* Option, which value may be joined (-Idir) or separate (-I dir). */
+static const char *option_value(int argc, char *argv[], int *i, const char *opt)
+{
+    const char *arg = argv[*i];
+    size_t      len = strlen(opt);
+
+    if (arg[len] != '\0')
+        return arg + len;
+
+    if (*i + 1 >= argc)
+        fatal("missing argument to '%s'", opt);
+
+    return argv[++*i];
+}
+
+/* Options, which are accepted and have no effect for now. */
+static bool is_ignored_option(const char *arg)
+{
+    static const char *exact[] = {
+        "-w", "-pedantic", "-pedantic-errors", "-pipe", "-ansi"
+    };
+    static const char *prefixes[] = {
+        "-O", "-g", "-f", "-m", "-Wa,", "-W", "--param="
+    };
+
+    for (size_t i = 0; i < sizeof (exact) / sizeof (*exact); ++i)
+        if (!strcmp(arg, exact[i]))
+            return 1;
+
+    for (size_t i = 0; i < sizeof (prefixes) / sizeof (*prefixes); ++i)
+        if (starts_with(arg, prefixes[i]))
+            return 1;
+
+    return 0;
+}
+
+/* Options of the compiler itself, which turn off driver. */
+static bool is_dev_option(const char *arg)
+{
+    static const char *dev[] = {
+        "--dump-tokens", "--dump-ast", "--dump-ast-simple", "--dump-ir",
+        "--read-ir", "--godbolt", "--input", "--output"
+    };
+
+    for (size_t i = 0; i < sizeof (dev) / sizeof (*dev); ++i)
+        if (!strcmp(arg, dev[i]))
+            return 1;
+    return 0;
+}
+
+static void help();
+
+static void parse_options(int argc, char *argv[])
+{
+    const char *lang = NULL;
+
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+
+        if (arg[0] != '-' || !strcmp(arg, "-")) {
+            if (!strcmp(arg, "-"))
+                fatal("reading from standard input is not supported");
+            push_input(kind_of_file(arg, lang), arg, NULL);
+            continue;
+        }
+
+        /* Mode. */
+        if (!strcmp(arg, "-c")) { opts.mode = MODE_COMPILE;    continue; }
+        if (!strcmp(arg, "-S")) { opts.mode = MODE_ASSEMBLE;   continue; }
+        if (!strcmp(arg, "-E")) { opts.mode = MODE_PREPROCESS; continue; }
+        if (starts_with(arg, "-o")) {
+            opts.output = option_value(argc, argv, &i, "-o");
+            continue;
+        }
+
+        /* Information. */
+        if (!strcmp(arg, "--version")) {
+            printf("%s (fcc) %s\n", prog, FCC_VERSION);
+            exit(0);
+        }
+        if (!strcmp(arg, "--help")) {
+            help();
+            exit(0);
+        }
+        if (!strcmp(arg, "-dumpversion") || !strcmp(arg, "-dumpfullversion")) {
+            puts(FCC_VERSION);
+            exit(0);
+        }
+        if (!strcmp(arg, "-dumpmachine")) {
+            puts(FCC_MACHINE);
+            exit(0);
+        }
+        if (!strcmp(arg, "-v")) {
+            fprintf(stderr, "%s (fcc) %s\nTarget: %s\n", prog, FCC_VERSION, FCC_MACHINE);
+            opts.verbose = 1;
+            continue;
+        }
+
+        /* Preprocessor. */
+        if (starts_with(arg, "-I") || starts_with(arg, "-D") || starts_with(arg, "-U")) {
+            char opt[3] = { arg[0], arg[1], '\0' };
+            push_cpp(opt, option_value(argc, argv, &i, opt));
+            continue;
+        }
+        if (!strcmp(arg, "-include") || !strcmp(arg, "-imacros") ||
+            !strcmp(arg, "-isystem") || !strcmp(arg, "-iquote") ||
+            !strcmp(arg, "-idirafter") || !strcmp(arg, "-iprefix") ||
+            !strcmp(arg, "-isysroot")) {
+            if (i + 1 >= argc)
+                fatal("missing argument to '%s'", arg);
+            push_cpp(arg, argv[++i]);
+            continue;
+        }
+        if (starts_with(arg, "-isystem") || starts_with(arg, "-iquote") || starts_with(arg, "-idirafter")) {
+            push_cpp(arg, NULL);
+            continue;
+        }
+        if (starts_with(arg, "-std=") || !strcmp(arg, "-nostdinc") ||
+            !strcmp(arg, "-undef") || !strcmp(arg, "-trigraphs") ||
+            !strcmp(arg, "-P") || !strcmp(arg, "-C") || !strcmp(arg, "-CC") ||
+            !strcmp(arg, "-H") || starts_with(arg, "--sysroot")) {
+            push_cpp(arg, NULL);
+            continue;
+        }
+        if (!strcmp(arg, "-pthread")) {
+            push_cpp("-D_REENTRANT", NULL);
+            push_input(INPUT_LINK, arg, NULL);
+            continue;
+        }
+        if (starts_with(arg, "-Wp,")) {
+            char *list = strdup(arg + 4);
+            for (char *a = strtok(list, ","); a; a = strtok(NULL, ","))
+                push_cpp(a, NULL);
+            free(list);
+            continue;
+        }
+        if (!strcmp(arg, "-Xpreprocessor")) {
+            if (i + 1 >= argc)
+                fatal("missing argument to '%s'", arg);
+            push_cpp(argv[++i], NULL);
+            continue;
+        }
+
+        /* Dependencies are generated by preprocessor. */
+        if (!strcmp(arg, "-M") || !strcmp(arg, "-MM")) {
+            push_cpp(arg, NULL);
+            opts.mode = MODE_PREPROCESS;
+            continue;
+        }
+        if (!strcmp(arg, "-MD") || !strcmp(arg, "-MMD")) {
+            push_cpp(arg, NULL);
+            opts.deps = 1;
+            continue;
+        }
+        if (!strcmp(arg, "-MP") || !strcmp(arg, "-MG")) {
+            push_cpp(arg, NULL);
+            continue;
+        }
+        if (starts_with(arg, "-MF") || starts_with(arg, "-MT") || starts_with(arg, "-MQ")) {
+            char opt[4] = { arg[0], arg[1], arg[2], '\0' };
+            push_cpp(opt, option_value(argc, argv, &i, opt));
+            if (opt[2] == 'F') opts.deps_has_file = 1;
+            else               opts.deps_has_target = 1;
+            continue;
+        }
+
+        /* Linker. */
+        if (starts_with(arg, "-L") || starts_with(arg, "-l")) {
+            char opt[3] = { arg[0], arg[1], '\0' };
+            char joined[4096];
+            snprintf(joined, sizeof (joined), "%s%s", opt, option_value(argc, argv, &i, opt));
+            push_input(INPUT_LINK, joined, NULL);
+            continue;
+        }
+        if (!strcmp(arg, "-Xlinker") || !strcmp(arg, "-T") ||
+            !strcmp(arg, "-u") || !strcmp(arg, "-z")) {
+            if (i + 1 >= argc)
+                fatal("missing argument to '%s'", arg);
+            push_input(INPUT_LINK, arg, NULL);
+            push_input(INPUT_LINK, argv[++i], NULL);
+            continue;
+        }
+        if (starts_with(arg, "-Wl,") || !strcmp(arg, "-shared") ||
+            !strcmp(arg, "-static") || !strcmp(arg, "-rdynamic") ||
+            !strcmp(arg, "-s") || !strcmp(arg, "-pie") || !strcmp(arg, "-no-pie") ||
+            !strcmp(arg, "-static-pie") || !strcmp(arg, "-nostdlib") ||
+            !strcmp(arg, "-nostartfiles") || !strcmp(arg, "-nodefaultlibs") ||
+            !strcmp(arg, "-static-libgcc") || !strcmp(arg, "-shared-libgcc")) {
+            push_input(INPUT_LINK, arg, NULL);
+            continue;
+        }
+        if (!strcmp(arg, "-Xassembler") || !strcmp(arg, "--param")) {
+            if (i + 1 >= argc)
+                fatal("missing argument to '%s'", arg);
+            ++i;
+            continue;
+        }
+
+        /* Language of following inputs. */
+        if (starts_with(arg, "-x")) {
+            lang = option_value(argc, argv, &i, "-x");
+            continue;
+        }
+
+        if (is_ignored_option(arg))
+            continue;
+
+        error("unrecognized command-line option '%s'", arg);
+        exit(1);
+    }
+}
+
+
+
+/**********************************************
+ **            Preprocessing                 **
+ **********************************************/
+static int run(str_vector_t *cmd)
+{
+    if (opts.verbose) {
+        vector_foreach(*cmd, i)
+            fprintf(stderr, "%s%s", i ? " " : " ", vector_at(*cmd, i));
+        fputc('\n', stderr);
+    }
+
+    vector_push_back(*cmd, NULL);
+
+    pid_t pid = fork();
+    if (pid < 0)
+        fatal("fork(): %s", strerror(errno));
+
+    if (pid == 0) {
+        execvp(vector_at(*cmd, 0), cmd->data);
+        fprintf(stderr, "%s: fatal error: cannot execute '%s': %s\n",
+            prog, vector_at(*cmd, 0), strerror(errno));
+        _exit(127);
+    }
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0)
+        fatal("waitpid(): %s", strerror(errno));
+
+    vector_pop_back(*cmd);
+
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+/* Output file of compilation step: -o, or the input name
+   in current directory with another suffix. */
+static char *output_name(const char *input, const char *suffix)
+{
+    if (opts.output)
+        return strdup(opts.output);
+
+    char *copy = strdup(input);
+    char *base = basename(copy);
+    char *dot  = strrchr(base, '.');
+    char  buf[4096];
+
+    if (dot)
+        *dot = '\0';
+
+    snprintf(buf, sizeof (buf), "%s%s", base, suffix);
+    free(copy);
+    return strdup(buf);
+}
+
+/* Run preprocessor on `input`. Result is written to `output`,
+   or stdout if it is NULL. `object` is the object file, which
+   is made from input, for dependency rules. */
+static void preprocess(const char *input, const char *output, const char *object)
+{
+    str_vector_t cmd = {0};
+    const char  *cpp = getenv("FCC_CPP");
+    char         dep_file[4096];
+
+    vector_push_back(cmd, strdup(cpp && *cpp ? cpp : "cpp"));
+    /* Compiler identification. GNU extensions are not supported,
+       so system headers use standard C instead. */
+    static const char *predefined[] = {
+        "-D__fcc__=1",
+        "-U__GNUC__",
+        "-U__GNUC_MINOR__",
+        "-U__GNUC_PATCHLEVEL__",
+        "-D__STDC_NO_ATOMICS__=1",
+        "-D__STDC_NO_COMPLEX__=1",
+        "-D__STDC_NO_THREADS__=1",
+        "-D__STDC_NO_VLA__=1"
+    };
+    for (size_t i = 0; i < sizeof (predefined) / sizeof (*predefined); ++i)
+        vector_push_back(cmd, strdup(predefined[i]));
+
+    vector_foreach(opts.cpp_args, i)
+        vector_push_back(cmd, strdup(vector_at(opts.cpp_args, i)));
+
+    /* -MD writes dependencies next to the object file and makes
+       them about the object file, as GCC does. */
+    if (opts.deps && object) {
+        if (!opts.deps_has_file) {
+            char *dot = NULL;
+            snprintf(dep_file, sizeof (dep_file), "%s", object);
+            dot = strrchr(dep_file, '.');
+            if (dot && !strchr(dot, '/'))
+                *dot = '\0';
+            strncat(dep_file, ".d", sizeof (dep_file) - strlen(dep_file) - 1);
+            vector_push_back(cmd, strdup("-MF"));
+            vector_push_back(cmd, strdup(dep_file));
+        }
+        if (!opts.deps_has_target) {
+            vector_push_back(cmd, strdup("-MT"));
+            vector_push_back(cmd, strdup(object));
+        }
+    }
+
+    vector_push_back(cmd, strdup(input));
+
+    if (output) {
+        vector_push_back(cmd, strdup("-o"));
+        vector_push_back(cmd, strdup(output));
+    }
+
+    int rc = run(&cmd);
+
+    vector_foreach(cmd, i)
+        free(vector_at(cmd, i));
+    vector_free(cmd);
+
+    if (rc != 0)
+        exit(1);
+}
+
+
+
+/**********************************************
+ **             Compilation                  **
+ **********************************************/
+static void configure_diag()
+{
+    struct diag_config diag_config = {
+        .ignore_warns  = 0,
+        .show_location = 1
+    };
+    weak_diag_set_config(&diag_config);
+}
+
+/* Preprocessed translation unit to relocatable object file.
+   Compilation error terminates program, as diagnostic is
+   already printed. */
+static void compile_object(const char *preprocessed, const char *object)
+{
+    static struct ast_node *ast;
+    static struct ir_unit   ir;
+
+    /* Unit is linked with others. */
+    ana_set_whole_program(0);
+
+    if (setjmp(weak_fatal_error_buf))
+        exit(1);
+
+    ast = front_end_pipeline(preprocessed);
+    ir  = ir_gen(ast);
+    ast_node_cleanup(ast);
+
+    ir_type_pass(&ir);
+    ir_cfg_build(&ir);
+    ir_opt(&ir);
+
+    struct codegen_output out = {0};
+    back_end_init(&out);
+    back_end_set_relocatable(1);
+    back_end_gen(&ir);
+    back_end_emit_object(&out, object);
+    ir_unit_cleanup(&ir);
+}
+
+/* Compile single source input according to the mode.
+   For linking, path of temporary object file is returned. */
+static char *compile(struct input *in)
+{
+    char *object = NULL;
+    char *i_path = NULL;
+
+    if (opts.mode == MODE_ASSEMBLE)
+        fatal("-S is not supported, there is no assembly output");
+
+    if (opts.mode == MODE_COMPILE)
+        object = output_name(in->path, ".o");
+    else if (opts.mode == MODE_LINK)
+        object = strdup(make_temp(".o"));
+
+    if (in->kind == INPUT_C) {
+        if (opts.mode == MODE_PREPROCESS) {
+            preprocess(in->path, opts.output, NULL);
+            return NULL;
+        }
+        i_path = make_temp(".i");
+        /* Dependencies are about the object, which user asked for. */
+        preprocess(in->path, i_path, opts.mode == MODE_COMPILE ? object : NULL);
+    } else {
+        if (opts.mode == MODE_PREPROCESS) {
+            warning("%s: preprocessed input is not preprocessed again", in->path);
+            return NULL;
+        }
+        i_path = in->path;
+    }
+
+    compile_object(i_path, object);
+
+    if (opts.mode == MODE_COMPILE) {
+        free(object);
+        return NULL;
+    }
+    return object;
+}
+
+
+
+/**********************************************
+ **                Linking                   **
+ **********************************************/
+/* Objects, libraries and options are given to system linker
+   driver in order of command line, sources are replaced with
+   their objects. */
+static void link_program(str_vector_t *objects)
+{
+    str_vector_t cmd    = {0};
+    const char  *ld     = getenv("FCC_LD");
+    size_t       next_o = 0;
+
+    vector_push_back(cmd, strdup(ld && *ld ? ld : "cc"));
+
+    vector_foreach(opts.inputs, i) {
+        struct input *in = &vector_at(opts.inputs, i);
+
+        if (in->kind == INPUT_LINK)
+            vector_push_back(cmd, strdup(in->path));
+        else
+            vector_push_back(cmd, strdup(vector_at(*objects, next_o++)));
+    }
+
+    vector_push_back(cmd, strdup("-o"));
+    vector_push_back(cmd, strdup(opts.output ? opts.output : "a.out"));
+
+    int rc = run(&cmd);
+
+    vector_foreach(cmd, i)
+        free(vector_at(cmd, i));
+    vector_free(cmd);
+
+    if (rc != 0)
+        exit(1);
+}
+
+static int driver(int argc, char *argv[])
+{
+    str_vector_t objects = {0};
+    size_t       sources = 0;
+
+    parse_options(argc, argv);
+    configure_diag();
+    atexit(remove_temp_files);
+
+    vector_foreach(opts.inputs, i) {
+        enum input_kind k = vector_at(opts.inputs, i).kind;
+        sources += k == INPUT_C || k == INPUT_PREPROCESSED;
+    }
+
+    if (sources == 0 && (opts.mode != MODE_LINK || opts.inputs.count == 0))
+        fatal("no input files");
+
+    if (opts.output && opts.mode != MODE_LINK && sources > 1)
+        fatal("cannot specify '-o' with '-c', '-S' or '-E' with multiple files");
+
+    vector_foreach(opts.inputs, i) {
+        struct input *in = &vector_at(opts.inputs, i);
+
+        if (in->kind == INPUT_LINK) {
+            if (opts.mode != MODE_LINK && in->path[0] != '-')
+                warning("%s: linker input file unused because linking not done", in->name);
+            continue;
+        }
+
+        char *object = compile(in);
+        if (object)
+            vector_push_back(objects, object);
+    }
+
+    if (opts.mode == MODE_LINK)
+        link_program(&objects);
+
+    return 0;
+}
+
+
+
+/**********************************************
+ **         Compiler developer tools         **
+ **********************************************/
+static void tokens_cleanup(tok_array_t *toks)
 {
     for (uint64_t i = 0; i < toks->count; ++i) {
         struct token *t = &toks->data[i];
@@ -41,11 +737,7 @@ void tokens_cleanup(tok_array_t *toks)
     vector_free(*toks);
 }
 
-
-/**********************************************
- **             Generators                   **
- **********************************************/
-tok_array_t *gen_tokens(const char *filename)
+static tok_array_t *gen_tokens(const char *filename)
 {
     lex_reset_state();
     lex_init_state();
@@ -66,17 +758,13 @@ tok_array_t *gen_tokens(const char *filename)
     return lex_consumed_tokens();
 }
 
-struct ir_unit gen_ir(const char *filename)
+static struct ir_unit gen_ir(const char *filename)
 {
     struct ast_node *ast = front_end_pipeline(filename);
     return ir_gen(ast);
 }
 
-
-/**********************************************
- **              Stringify                   **
- **********************************************/
-void dump_tokens(tok_array_t *toks)
+static void dump_tokens(tok_array_t *toks)
 {
     printf(
         "|             |               |                 \n"
@@ -96,21 +784,7 @@ void dump_tokens(tok_array_t *toks)
     }
 }
 
-void dump_ast(struct ast_node *ast)
-{
-    ast_dump(stdout, ast);
-}
-
-void dump_ir(struct ir_unit *ir)
-{
-    ir_dump_unit(stdout, ir);
-}
-
-
-/**********************************************
- **             Interpreter                  **
- **********************************************/
-void opt(struct ir_unit *ir)
+static void opt(struct ir_unit *ir)
 {
     ir_cfg_build(ir);
     ir_type_pass(ir);
@@ -118,7 +792,7 @@ void opt(struct ir_unit *ir)
 }
 
 #ifdef CONFIG_USE_BACKEND_EVAL
-void run_backend(const char *filename, unused const char *output)
+static void run_backend(const char *filename, unused const char *output)
 {
     struct ir_unit unit = gen_ir(filename);
     opt(&unit);
@@ -129,7 +803,7 @@ void run_backend(const char *filename, unused const char *output)
 #endif /* CONFIG_USE_BACKEND_EVAL */
 
 #if defined CONFIG_USE_BACKEND_RISC_V || defined CONFIG_USE_BACKEND_X86_64
-void run_backend(const char *filename, const char *elf)
+static void run_backend(const char *filename, const char *elf)
 {
     struct codegen_output output = {0};
     back_end_init(&output);
@@ -141,8 +815,7 @@ void run_backend(const char *filename, const char *elf)
 }
 #endif /* CONFIG_USE_BACKEND_RISC_V || CONFIG_USE_BACKEND_X86_64 */
 
-
-void configure_ast(bool simple)
+static void configure_ast(bool simple)
 {
     struct ast_dump_config ast_config = {
         .omit_pos = simple,
@@ -151,10 +824,10 @@ void configure_ast(bool simple)
     ast_dump_set_config(&ast_config);
 }
 
-/**********************************************
- **             Driver code                  **
- **********************************************/
-void parse_cmdline(int argc, char *argv[])
+/* Compiler stages of single not preprocessed file. Program,
+   which is produced, writes result of `main` to stdout, as
+   test programs do. */
+static void dev_tools(int argc, char *argv[])
 {
     bool  tokens      = 0;
     bool  ast         = 0;
@@ -167,11 +840,6 @@ void parse_cmdline(int argc, char *argv[])
     char *input       = NULL;
     char *output      = NULL;
 
-    /* This simple algorithm allows us to have
-       command line args of type:
-
-         1) <filename> --args...
-         2) --args...  <filename> */
     for (int i = 1; i < argc; ++i)
         if      (!strcmp(argv[i], "--dump-tokens"))     tokens      = 1;
         else if (!strcmp(argv[i], "--dump-ast"))        ast         = 1;
@@ -182,13 +850,13 @@ void parse_cmdline(int argc, char *argv[])
         else if (!strcmp(argv[i], "--output"))          output_i    = i + 1;
         else if (!strcmp(argv[i], "--input"))           input_i     = i + 1;
 
-    if (input_i == -1) {
+    if (input_i == -1 || input_i >= argc) {
         puts("No input file was given.");
         return;
     }
 
     input = argv[input_i];
-    output = argv[output_i];
+    output = output_i > 0 && output_i < argc ? argv[output_i] : "a.out";
 
     if (tokens) {
         tok_array_t *t = gen_tokens(input);
@@ -204,7 +872,7 @@ void parse_cmdline(int argc, char *argv[])
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
         struct ast_node *ast = front_end_pipeline(input);
-        dump_ast(ast);
+        ast_dump(stdout, ast);
         ast_node_cleanup(ast);
         exit(0);
     }
@@ -212,10 +880,10 @@ void parse_cmdline(int argc, char *argv[])
     if (ir) {
         struct ir_unit unit = gen_ir(input);
         printf("%sRaw IR:%s\n", color_light_yellow, color_end);
-        dump_ir(&unit);
+        ir_dump_unit(stdout, &unit);
         opt(&unit);
         printf("\n%sOptimized IR:%s\n", color_light_yellow, color_end);
-        dump_ir(&unit);
+        ir_dump_unit(stdout, &unit);
         ir_unit_cleanup(&unit);
         exit(0);
     }
@@ -229,11 +897,12 @@ void parse_cmdline(int argc, char *argv[])
         exit(0);
     }
 #else
+    (void) godbolt;
 #endif /* CONFIG_USE_BACKEND_X86_64 || CONFIG_USE_BACKEND_RISC_V */
 
     if (read_bin_ir) {
         struct ir_unit unit = ir_read_binary(input);
-        dump_ir(&unit);
+        ir_dump_unit(stdout, &unit);
         ir_unit_cleanup(&unit);
         exit(0);
     }
@@ -241,41 +910,62 @@ void parse_cmdline(int argc, char *argv[])
     run_backend(input, output);
 }
 
-void help();
 
-void configure_diag()
+
+/**********************************************
+ **             Driver code                  **
+ **********************************************/
+static void help()
 {
-    struct diag_config diag_config = {
-        .ignore_warns  = 0,
-        .show_location = 1
-    };
-    weak_diag_set_config(&diag_config);
+    printf(
+        "Usage: %s [options] file...\n"
+        "\n"
+        "Options compatible with GCC:\n"
+        "  -c                       Compile to object file\n"
+        "  -E                       Preprocess only\n"
+        "  -o <file>                Place the output into <file>\n"
+        "  -I <dir>, -D <macro>[=<val>], -U <macro>, -include <file>,\n"
+        "  -isystem <dir>, -iquote <dir>, -std=<std>, -nostdinc\n"
+        "                           Passed to preprocessor\n"
+        "  -M, -MM, -MD, -MMD, -MF <file>, -MT <target>, -MQ <target>, -MP\n"
+        "                           Generate dependencies\n"
+        "  -L <dir>, -l <library>, -Wl,<options>, -shared, -static, ...\n"
+        "                           Passed to linker\n"
+        "  -x <language>            Language of following inputs (c, cpp-output)\n"
+        "  -v, --version, -dumpversion, -dumpmachine\n"
+        "\n"
+        "  -O*, -W*, -w, -g*, -f*, -m*, -pedantic, -pipe, -static are ignored.\n"
+        "\n"
+        "Preprocessor is `cpp` and linker is `cc`, they can be changed with\n"
+        "FCC_CPP and FCC_LD environment variables.\n"
+        "\n"
+        "Compiler developer options (single file, no preprocessing):\n"
+        "  --input <file> [--output <file>]\n"
+        "  --dump-tokens, --dump-ast, --dump-ast-simple, --dump-ir,\n"
+        "  --read-ir, --godbolt\n",
+        prog
+    );
 }
 
 int main(int argc, char *argv[])
 {
+    prog = strrchr(argv[0], '/') ? strrchr(argv[0], '/') + 1 : argv[0];
+    tty  = isatty(STDERR_FILENO);
+
     if (argc < 2) {
-        help();
+        fatal("no input files");
     }
 
-    configure_diag();
-
-    if (!setjmp(weak_fatal_error_buf)) {
-        parse_cmdline(argc, argv);
+    for (int i = 1; i < argc; ++i) {
+        if (is_dev_option(argv[i])) {
+            configure_diag();
+            if (!setjmp(weak_fatal_error_buf)) {
+                dev_tools(argc, argv);
+                return 0;
+            }
+            return 1;
+        }
     }
-}
 
-void help()
-{
-    printf(
-        "Usage: weak_compiler <options...> | <input-file>\n"
-        "\n"
-        "\t--dump-tokens\n"
-        "\t--dump-ast\n"
-        "\t--dump-ast-simple\n"
-        "\t--dump-ir\n"
-        "\t--read-ir\n"
-        "\t--dump-compilation\n"
-    );
-    exit(0);
+    return driver(argc, argv);
 }

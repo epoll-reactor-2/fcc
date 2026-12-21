@@ -160,6 +160,9 @@ void elf_init_symtab(
 );
 
 void elf_init(struct elf_entry *e);
+
+/** Virtual address, where .text of program is loaded. */
+uint64_t elf_text_vaddr();
 void elf_exit(struct elf_entry *e);
 
 #endif // WEAK_COMPILER_BACKEND_ELF_H

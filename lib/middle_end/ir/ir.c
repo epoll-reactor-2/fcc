@@ -91,6 +91,21 @@ struct ir_node *ir_imm_int_init(uint64_t imm)
     return ir_node_init(IR_IMM, ir);
 }
 
+struct ir_node *ir_imm_long_init(int64_t imm)
+{
+    struct ir_imm *ir = weak_calloc(1, sizeof (struct ir_imm));
+    ir->imm.__long = imm;
+    ir->type = IMM_LONG;
+    return ir_node_init(IR_IMM, ir);
+}
+
+struct ir_node *ir_addr_init(char *name)
+{
+    struct ir_addr *ir = weak_calloc(1, sizeof (struct ir_addr));
+    ir->name = name;
+    return ir_node_init(IR_ADDR, ir);
+}
+
 struct ir_node *ir_string_init(uint64_t len, char *imm)
 {
     assert(imm);
@@ -412,6 +427,7 @@ void ir_node_cleanup(struct ir_node *ir)
         break;
     case IR_PHI:          weak_free(((struct ir_phi *) ir->ir)->args); break;
     case IR_STRING:       ir_string_cleanup(ir->ir); break;
+    case IR_ADDR:         weak_free(((struct ir_addr *) ir->ir)->name); break;
     case IR_STORE:        ir_store_cleanup(ir->ir); break;
     case IR_BIN:          ir_bin_cleanup(ir->ir); break;
     case IR_COND:         ir_cond_cleanup(ir->ir); break;
@@ -441,4 +457,24 @@ void ir_unit_cleanup(struct ir_unit *ir)
         ir_node_cleanup(it);
         it = next;
     }
+
+    it = ir->fn_protos;
+
+    while (it) {
+        struct ir_node *next = it->next;
+        ir_node_cleanup(it);
+        it = next;
+    }
+
+    for (uint64_t i = 0; i < ir->globals_count; ++i) {
+        struct ir_global *g = &ir->globals[i];
+        for (uint64_t j = 0; j < g->relocs_count; ++j)
+            weak_free(g->relocs[j].sym);
+        weak_free(g->relocs);
+        weak_free(g->data);
+        weak_free(g->name);
+    }
+    weak_free(ir->globals);
+    ir->globals = NULL;
+    ir->globals_count = 0;
 }

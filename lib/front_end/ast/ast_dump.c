@@ -170,7 +170,7 @@ static void visit_num(FILE *mem, struct ast_node *ast)
     struct ast_int *number = ast->ast;
 
     ast_print(mem, ast, "Number");
-    fprintf(mem, "%s%d%s\n", col_num, number->value, col_end);
+    fprintf(mem, "%s%ld%s\n", col_num, (long) number->value, col_end);
 }
 
 static void visit_compound(FILE *mem, struct ast_node *ast)
@@ -392,6 +392,8 @@ static void visit_var_decl(FILE *mem, struct ast_node *ast)
     unsigned il = decl->ptr_depth;
 
     ast_print(mem, ast, "VarDecl");
+    if (decl->storage == AST_STORAGE_STATIC || decl->storage == AST_STORAGE_EXTERN)
+        fprintf(mem, "%s ", ast_storage_to_string(decl->storage));
     if (dt == D_T_STRUCT) {
         fprintf(mem, "%sstruct %s%s ", col_type, decl->type_name, col_end);
     } else {
@@ -419,6 +421,8 @@ static void visit_array_decl(FILE *mem, struct ast_node *ast)
     unsigned il = decl->ptr_depth;
 
     ast_print(mem, ast, "ArrayDecl");
+    if (decl->storage == AST_STORAGE_STATIC || decl->storage == AST_STORAGE_EXTERN)
+        fprintf(mem, "%s ", ast_storage_to_string(decl->storage));
 
     if (dt == D_T_STRUCT) {
         fprintf(mem, "%sstruct %s%s ", col_type, decl->type_name, col_end);
@@ -434,7 +438,7 @@ static void visit_array_decl(FILE *mem, struct ast_node *ast)
     struct ast_compound *dimensions = decl->arity->ast;
 
     for (uint64_t i = 0; i < dimensions->size; ++i)
-        fprintf(mem, "[%d]", ( (struct ast_int *)(dimensions->stmts[i]->ast) )->value);
+        fprintf(mem, "[%ld]", (long) ( (struct ast_int *)(dimensions->stmts[i]->ast) )->value);
 
     fprintf(mem, " %s`%s`%s\n", col_id, decl->name, col_end);
 
@@ -482,6 +486,8 @@ static void visit_fn_decl(FILE *mem, struct ast_node *ast)
 
     ast_indent += 2;
     ast_print(mem, ast, is_proto ? "FunctionProtoRetType" : "FunctionDeclRetType");
+    if (decl->storage == AST_STORAGE_STATIC)
+        fprintf(mem, "static ");
     fprintf(mem, "%s%s%s\n", col_type, data_type_to_string(decl->data_type), col_end);
 
     ast_print(mem, ast, is_proto ? "FunctionProtoName" : "FunctionDeclName");

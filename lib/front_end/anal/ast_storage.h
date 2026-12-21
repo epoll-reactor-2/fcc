@@ -21,6 +21,10 @@ struct ast_storage_decl {
     uint16_t         read_uses;  /** How many times variable was accessed. */
     uint16_t         write_uses; /** How many times value was written to variable. */
     uint16_t         depth;      /** How much variable is nested. */
+    /** Declaration of the same name in outer scope, which
+        is hidden by this one and visible again after this
+        scope ends. */
+    struct ast_storage_decl *shadowed;
 };
 
 struct ast_storage {

@@ -1,8 +1,10 @@
 ##################################
 # Compiler flags                 #
 ##################################
-CFLAGS  = -I../tests -I../lib
-LDFLAGS = -L../build/lib -lweak_compiler -lfl
+CFLAGS  = -I../tests -I../lib -Wall -Wextra
+# Driver is used as CC by build systems, so it finds the
+# library without LD_LIBRARY_PATH.
+LDFLAGS = -L../build/lib -lweak_compiler -lfl -Wl,-rpath,'$$ORIGIN/../lib'
 BIN     = weak_compiler
 SRC     = compiler.c
 OBJ     = $(SRC:.c=.o)
@@ -27,3 +29,4 @@ all: $(OBJ)
 $(OBJ): $(SRC)
 	@echo [CC] $(@F)
 	@$(CC) $(CFLAGS) $(@:.o=.c) -o ../build/bin/$(notdir $(@:.o=)) $(LDFLAGS)
+	@ln -sf $(notdir $(@:.o=)) ../build/bin/fcc

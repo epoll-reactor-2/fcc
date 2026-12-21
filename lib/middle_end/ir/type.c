@@ -25,6 +25,12 @@ uint64_t ir_type_size(enum data_type dt)
     case D_T_CHAR:  return 1;
     case D_T_INT:   return 4;
     case D_T_FLOAT: return 4;
+    case D_T_UCHAR:
+    case D_T_SHORT:
+    case D_T_USHORT:
+    case D_T_UINT:
+    case D_T_LONG:
+    case D_T_ULONG: return data_type_size[dt];
     case D_T_VOID:  return 0;
     default:
         weak_unreachable("Unknown data type: `%s`", data_type_to_string(dt));
@@ -37,6 +43,7 @@ static enum data_type imm_type_to_dt(enum ir_imm_type t)
     case IMM_BOOL:  return D_T_BOOL;
     case IMM_CHAR:  return D_T_CHAR;
     case IMM_INT:   return D_T_INT;
+    case IMM_LONG:  return D_T_LONG;
     case IMM_FLOAT: return D_T_FLOAT;
     default:
         weak_unreachable("Unknown data type (numeric: %d)", t);
@@ -234,6 +241,7 @@ static void type_pass(struct ir_node *ir)
     case IR_TYPE_DECL:
     case IR_FN_DECL:
     case IR_STRING:
+    case IR_ADDR:
     case IR_JUMP:
     case IR_PHI:
         break;
@@ -262,7 +270,14 @@ void ir_type_pass(struct ir_unit *unit)
 {
     init_fn_map();
 
-    struct ir_node *it = unit->fn_decls;
+    /* Functions, defined elsewhere, are called as well. */
+    struct ir_node *it = unit->fn_protos;
+    while (it) {
+        fn_type_save(it->ir);
+        it = it->next;
+    }
+
+    it = unit->fn_decls;
     while (it) {
         fn_type_save(it->ir);
         it = it->next;

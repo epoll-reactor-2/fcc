@@ -17,6 +17,9 @@ struct token {
     enum token_type  type;
     uint16_t         line_no;
     uint16_t         col_no;
+    /** Source file of preprocessed input, see lex_file_name().
+        0 is the lexed file itself. */
+    uint16_t         file_idx;
 };
 
 wur bool tok_is(const struct token *tok, char symbol);

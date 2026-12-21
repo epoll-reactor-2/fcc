@@ -59,6 +59,12 @@ enum token_type {
     TOK_STATIC_ASSERT,       // _Static_assert
     TOK_THREAD_LOCAL,        // _Thread_local
 
+    /** GNU extensions. */
+    TOK_ATTRIBUTE,           // __attribute__
+    TOK_ASM,                 // __asm__
+    TOK_EXTENSION,           // __extension__
+    TOK_BUILTIN_VA_LIST,     // __builtin_va_list
+
     /** Literals. */
     TOK_CHAR_LITERAL,
     TOK_INT_LITERAL,

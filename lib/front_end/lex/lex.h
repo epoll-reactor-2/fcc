@@ -36,4 +36,17 @@ void lex_init_state();
 /** Cleanup all internal resources. */
 void lex_reset_state();
 
+/** Handle preprocessor line marker
+     # <line> "<file>" <flags>
+   or #line directive. Following line gets number <line> and
+   following tokens are marked as coming from <file>.
+
+   \return Line number, which should be assigned to the line
+           of marker itself. */
+wur int lex_line_marker(const char *text);
+
+/** Name of file with given index, or NULL for the lexed
+    file itself (index 0). */
+wur const char *lex_file_name(uint16_t file_idx);
+
 #endif // WEAK_COMPILER_FRONTEND_LEX_LEX_H

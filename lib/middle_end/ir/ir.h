@@ -52,7 +52,10 @@ enum ir_type {
     IR_TYPE_DECL,
     IR_FN_DECL,
     IR_FN_CALL,
-    IR_PHI
+    IR_PHI,
+    /** Address of global object. Used only as value
+        of store to a pointer: `t0 = &name`. */
+    IR_ADDR
 };
 
 /** Represents control flow graph (CFG) edges.
@@ -147,6 +150,13 @@ struct ir_node {
 struct ir_unit {
     /** Linked list of function declarations. */
     struct ir_node *fn_decls;
+    /** Linked list of functions, which are declared, but
+        defined elsewhere (prototypes). They have no
+        arguments and body, only type of result is used. */
+    struct ir_node *fn_protos;
+    /** Objects with static storage. */
+    struct ir_global *globals;
+    uint64_t          globals_count;
 };
 
 struct ir_alloca {
@@ -170,7 +180,8 @@ enum ir_imm_type {
     IMM_BOOL,  /**< Size = 1 byte. */
     IMM_CHAR,  /**< Size = 1 byte. */
     IMM_FLOAT, /**< Size = 4 bytes. */
-    IMM_INT    /**< Size = 4 bytes. */
+    IMM_INT,   /**< Size = 4 bytes. */
+    IMM_LONG   /**< Size = 8 bytes. Value, which does not fit into int. */
 };
 
 union ir_imm_val {
@@ -178,6 +189,7 @@ union ir_imm_val {
     char    __char;
     float   __float;
     int32_t __int;
+    int64_t __long;
 };
 
 struct ir_imm {
@@ -186,6 +198,37 @@ struct ir_imm {
         store or binary instructions. */
     union  ir_imm_val imm;
     struct type       type_info;
+};
+
+struct ir_addr {
+    /** Name of global object. */
+    char *name;
+};
+
+/** Pointer in initial data of global object, which is
+    resolved during linking: *(data + off) = &sym + addend. */
+struct ir_global_reloc {
+    uint64_t  off;
+    char     *sym;
+    int64_t   addend;
+};
+
+/** Object with static storage: global variable, static
+    local or string literal. */
+struct ir_global {
+    char                   *name;
+    uint64_t                size;
+    uint64_t                align;
+    /** Initial value of `size` bytes, NULL if zeroed. */
+    uint8_t                *data;
+    struct ir_global_reloc *relocs;
+    uint64_t                relocs_count;
+    /** Internal linkage. */
+    bool                    is_static;
+    /** Declared only, defined elsewhere. Has no data. */
+    bool                    is_extern;
+    /** Placed to read-only memory. */
+    bool                    is_const;
 };
 
 struct ir_string {
@@ -315,6 +358,8 @@ struct ir_fn_decl {
         - struct ir_type_decl_t (compound type, nested). */
     struct ir_node  *args;
     struct ir_node  *body;
+    /** Internal linkage. */
+    bool             is_static;
 };
 
 struct ir_fn_call {
@@ -365,7 +410,9 @@ wur struct ir_node *ir_imm_bool_init(bool imm);
 wur struct ir_node *ir_imm_char_init(char imm);
 wur struct ir_node *ir_imm_float_init(float imm);
 wur struct ir_node *ir_imm_int_init(uint64_t imm);
+wur struct ir_node *ir_imm_long_init(int64_t imm);
 wur struct ir_node *ir_string_init(uint64_t len, char *imm);
+wur struct ir_node *ir_addr_init(char *name);
 
 wur struct ir_node *ir_sym_init(uint64_t idx);
 wur struct ir_node *ir_sym_ptr_init(uint64_t idx);

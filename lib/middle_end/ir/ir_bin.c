@@ -130,6 +130,25 @@ static void read_string(unused FILE *mem, unused struct ir_node *ir)
     ir_fread_bytes(s->imm, s->len);
 }
 
+static void write_addr(FILE *mem, struct ir_node *ir)
+{
+    struct ir_addr *a   = ir->ir;
+    uint64_t        len = strlen(a->name);
+    ir_fwrite(len);
+    ir_fwrite_bytes(a->name, len);
+}
+
+static void read_addr(FILE *mem, struct ir_node *ir)
+{
+    struct ir_addr *a   = weak_new(struct ir_addr);
+    uint64_t        len = 0;
+    ir->ir = a;
+
+    ir_fread(len);
+    a->name = weak_calloc(1, len + 1);
+    ir_fread_bytes(a->name, len);
+}
+
 /**********************************************
  **                 Symbol                   **
  **********************************************/
@@ -489,6 +508,7 @@ static void write_node(FILE *mem, struct ir_node *ir)
     case IR_ALLOCA_ARRAY: write_alloca_array(mem, ir); break;
     case IR_IMM:          write_imm(mem, ir); break;
     case IR_STRING:       write_string(mem, ir); break;
+    case IR_ADDR:         write_addr(mem, ir); break;
     case IR_SYM:          write_sym(mem, ir); break;
     case IR_STORE:        write_store(mem, ir); break;
     case IR_BIN:          write_bin(mem, ir); break;
@@ -517,6 +537,7 @@ static struct ir_node *read_node(FILE *mem)
     case IR_ALLOCA_ARRAY: read_alloca_array(mem, ir); break;
     case IR_IMM:          read_imm(mem, ir); break;
     case IR_STRING:       read_string(mem, ir); break;
+    case IR_ADDR:         read_addr(mem, ir); break;
     case IR_SYM:          read_sym(mem, ir); break;
     case IR_STORE:        read_store(mem, ir); break;
     case IR_BIN:          read_bin(mem, ir); break;

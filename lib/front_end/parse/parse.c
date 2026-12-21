@@ -31,6 +31,7 @@
 
 #include "front_end/ast/ast.h"
 #include "front_end/lex/data_type.h"
+#include "front_end/lex/lex.h"
 #include "front_end/parse/parse.h"
 #include "util/alloc.h"
 #include "util/diagnostic.h"
@@ -58,15 +59,25 @@ static uint32_t      switch_depth;
 /* Counters of the generated names. Reset for each translation unit. */
 static uint32_t      anon_struct_idx;
 static uint32_t      init_idx;
+/* __builtin_trap() is call of abort(), which is declared then. */
+static bool          need_abort;
+/* Source file of the last consumed token. Differs from
+   the lexed one only for preprocessed input. */
+static uint16_t      file_idx;
+static char          file_name[4096];
 
 
 
 /**********************************************
  **              Tokens                      **
  **********************************************/
+static void track_file(struct token *t);
+
 static struct token *peek_current()
 {
-    return tok_begin < tok_end ? tok_begin : &tok_eof;
+    struct token *t = tok_begin < tok_end ? tok_begin : &tok_eof;
+    track_file(t);
+    return t;
 }
 
 static struct token *peek_ahead(uint32_t n)
@@ -74,9 +85,30 @@ static struct token *peek_ahead(uint32_t n)
     return tok_begin + n < tok_end ? tok_begin + n : &tok_eof;
 }
 
+/* Diagnostics refer to the file, which token came
+   from according to preprocessor line markers. */
+static void track_file(struct token *t)
+{
+    if (t->file_idx == file_idx || t->type == TOK_EOF)
+        return;
+
+    const char *name = lex_file_name(t->file_idx);
+
+    file_idx = t->file_idx;
+    if (!name)
+        return;
+
+    snprintf(file_name, sizeof (file_name), "%s", name);
+    weak_set_source_filename(file_name);
+    /* Source lines of preprocessed input don't match
+       the original file. */
+    weak_set_source_stream(NULL);
+}
+
 static struct token *peek_next()
 {
     struct token *t = peek_current();
+    track_file(t);
     if (tok_begin < tok_end)
         ++tok_begin;
     return t;
@@ -165,7 +197,13 @@ static int32_t type_size(struct type *t, struct token *loc)
     case D_T_INT:
     case D_T_CHAR:
     case D_T_FLOAT:
-    case D_T_BOOL: /* Fall through. */
+    case D_T_BOOL:
+    case D_T_UCHAR:
+    case D_T_SHORT:
+    case D_T_USHORT:
+    case D_T_UINT:
+    case D_T_LONG:
+    case D_T_ULONG: /* Fall through. */
         size = data_type_size[t->dt];
         break;
     case D_T_STRUCT:
@@ -208,6 +246,8 @@ enum ident_kind {
 struct ident {
     char            *name;
     enum ident_kind  kind;
+    /** Function has internal linkage. */
+    bool             is_static;
     struct type      type;  /** Of typedef or object. */
     int32_t          value; /** Of enumeration constant. */
     uint32_t         depth;
@@ -339,7 +379,18 @@ static uint64_t unescape(struct token *t, char *out)
     return len;
 }
 
-static int32_t parse_int_literal(struct token *t)
+/* Integer constant has the first type of the list, which can
+   represent its value (C11, 6.4.4.1):
+
+     no suffix, decimal       int, long
+     no suffix, hex or octal  int, unsigned, long, unsigned long
+     u                        unsigned, unsigned long
+     l, ll, decimal           long
+     l, ll, hex or octal      long, unsigned long
+     ul, ull                  unsigned long
+
+   Literal of other type than `int` is converted to its type. */
+static struct ast_node *parse_int_literal(struct token *t)
 {
     char *end = NULL;
 
@@ -350,10 +401,29 @@ static int32_t parse_int_literal(struct token *t)
     if (end == t->data || (*end != '\0' && strchr("uUlL", *end) == NULL))
         weak_compile_error(t->line_no, t->col_no, "Invalid integer literal `%s`", t->data);
 
-    if (errno == ERANGE || value > 0xFFFFFFFFULL)
+    if (errno == ERANGE)
         weak_compile_error(t->line_no, t->col_no, "Integer literal `%s` is too large", t->data);
 
-    return (int32_t) (uint32_t) value;
+    bool           is_unsigned = strchr(end, 'u') || strchr(end, 'U');
+    bool           is_long     = strchr(end, 'l') || strchr(end, 'L');
+    bool           decimal     = t->data[0] != '0' || t->data[1] == '\0';
+    enum data_type dt          = D_T_ULONG;
+
+    if (!is_unsigned && !is_long && value <= INT32_MAX)
+        dt = D_T_INT;
+    else if (is_unsigned && !is_long && value <= UINT32_MAX)
+        dt = D_T_UINT;
+    else if (!is_unsigned && !decimal && !is_long && value <= UINT32_MAX)
+        dt = D_T_UINT;
+    else if (!is_unsigned && value <= INT64_MAX)
+        dt = D_T_LONG;
+
+    struct ast_node *num = ast_int_init((int64_t) value, t->line_no, t->col_no);
+
+    if (dt == D_T_INT)
+        return num;
+
+    return ast_implicit_cast_init(dt, num, t->line_no, t->col_no);
 }
 
 static struct ast_node *parse_string_literal()
@@ -421,12 +491,23 @@ static bool const_eval(struct ast_node *ast, int64_t *out)
         struct ast_implicit_cast *cast = ast->ast;
         if (!const_eval(cast->body, &l))
             return 0;
-        switch (cast->to) {
-        case D_T_INT:  *out = (int32_t) l; return 1;
-        case D_T_CHAR: *out = (char) l;    return 1;
-        case D_T_BOOL: *out = l != 0;      return 1;
-        default:       return 0;
+        if (cast->to == D_T_BOOL) {
+            *out = l != 0;
+            return 1;
         }
+        if (!data_type_is_integral(cast->to))
+            return 0;
+        /* Truncation to size of type. */
+        int bits = data_type_size[cast->to] * 8;
+        if (bits < 64) {
+            uint64_t mask = (1ULL << bits) - 1;
+            uint64_t v    = (uint64_t) l & mask;
+            if (!data_type_is_unsigned(cast->to) && (v >> (bits - 1)))
+                v |= ~mask;
+            l = (int64_t) v;
+        }
+        *out = l;
+        return 1;
     }
     case AST_PREFIX_UNARY: {
         struct ast_unary *unary = ast->ast;
@@ -593,6 +674,9 @@ static bool is_decl_start(struct token *t)
     case TOK_INLINE:
     case TOK_NORETURN:
     case TOK_ALIGNAS:
+    case TOK_ATTRIBUTE:
+    case TOK_EXTENSION:
+    case TOK_BUILTIN_VA_LIST:
         return 1;
     case TOK_SYMBOL:
         return is_typedef_name(t);
@@ -614,6 +698,19 @@ static void skip_parenthesized()
         peek_next();
     }
     require_char(')');
+}
+
+/* GNU attributes and asm labels, which have no effect:
+
+     __attribute__ ((unused)) int x __asm__ ("y"); */
+static void skip_gnu_attributes()
+{
+    while (is(TOK_ATTRIBUTE) || is(TOK_ASM)) {
+        peek_next();
+        while (is_type_qualifier(peek_current()->type))
+            peek_next();
+        skip_parenthesized();
+    }
 }
 
 static void parse_declarator(struct declarator *d, bool abstract);
@@ -696,6 +793,8 @@ static void parse_struct_spec(struct decl_spec *spec)
     if (start->type == TOK_UNION)
         unsupported(start, "Unions");
 
+    skip_gnu_attributes();
+
     char *name = NULL;
 
     if (is(TOK_SYMBOL))
@@ -708,6 +807,7 @@ static void parse_struct_spec(struct decl_spec *spec)
             name = strdup(buf);
         }
         struct ast_node *decls = parse_struct_body(start);
+        skip_gnu_attributes();
         spec->struct_decl = ast_struct_decl_init(strdup(name), decls, start->line_no, start->col_no);
     } else if (!name) {
         weak_compile_error(start->line_no, start->col_no, "Structure name or body expected");
@@ -754,8 +854,10 @@ static void parse_enum_spec(struct decl_spec *spec)
    Supported types and their representation:
      void                              -> void
      char, signed char                 -> char
-     short, int, long, long long
-     and signed versions of them       -> int
+     unsigned char                     -> unsigned char
+     short, unsigned short             -> short, unsigned short
+     int, signed, unsigned             -> int, unsigned int
+     long, long long and unsigned ones -> long, unsigned long
      float, double, long double        -> float
      _Bool                             -> bool
      struct                            -> struct
@@ -773,6 +875,7 @@ static void parse_decl_spec(struct decl_spec *spec)
     uint32_t n_double   = 0;
     uint32_t n_signed   = 0;
     uint32_t n_bool     = 0;
+    uint32_t n_unsigned = 0;
     uint32_t n_tagged   = 0; /* struct, enum or typedef name. */
 
     memset(spec, 0, sizeof (*spec));
@@ -792,7 +895,7 @@ static void parse_decl_spec(struct decl_spec *spec)
         case TOK_DOUBLE:   ++n_double; peek_next(); break;
         case TOK_SIGNED:   ++n_signed; peek_next(); break;
         case TOK_BOOL:     ++n_bool;   peek_next(); break;
-        case TOK_UNSIGNED: unsupported(t, "Unsigned types");
+        case TOK_UNSIGNED: ++n_unsigned; peek_next(); break;
         case TOK_COMPLEX:
         case TOK_IMAGINARY: unsupported(t, "Complex types");
         case TOK_STRUCT:
@@ -809,7 +912,7 @@ static void parse_decl_spec(struct decl_spec *spec)
                other type in specifiers, otherwise this is
                declared name: `typedef int T; { float T; }`. */
             bool any = n_void || n_char || n_short || n_int || n_long
-                    || n_float || n_double || n_signed || n_bool || n_tagged;
+                    || n_float || n_double || n_signed || n_unsigned || n_bool || n_tagged;
             if (any || !is_typedef_name(t))
                 goto out;
             ++n_tagged;
@@ -836,6 +939,21 @@ static void parse_decl_spec(struct decl_spec *spec)
             peek_next();
             skip_parenthesized();
             break;
+        case TOK_ATTRIBUTE:
+        case TOK_ASM:
+            skip_gnu_attributes();
+            break;
+        case TOK_EXTENSION:
+            peek_next();
+            break;
+        case TOK_BUILTIN_VA_LIST:
+            /* \todo Object of va_list type is not supported yet,
+                     but parameters are pointers anyway. */
+            ++n_tagged;
+            spec->type.dt = D_T_VOID;
+            spec->type.ptr_depth = 1;
+            peek_next();
+            break;
         case TOK_TYPEDEF:      spec->is_typedef      = 1; peek_next(); break;
         case TOK_STATIC:       spec->is_static       = 1; peek_next(); break;
         case TOK_EXTERN:       spec->is_extern       = 1; peek_next(); break;
@@ -846,15 +964,19 @@ static void parse_decl_spec(struct decl_spec *spec)
     }
 
 out:;
-    uint32_t n_kinds = !!n_void + !!(n_char || n_short || n_int || n_long || n_signed)
+    /* `long double` is floating point type. */
+    bool     long_double = n_double && n_long == 1;
+    uint32_t n_kinds = !!n_void + !!(n_char || n_short || n_int || (n_long && !long_double) || n_signed || n_unsigned)
                      + !!(n_float || n_double) + !!n_bool + n_tagged;
     bool invalid = n_kinds > 1;
 
     invalid |= n_void > 1 || n_char > 1 || n_short > 1 || n_int > 1 || n_long > 2;
     invalid |= n_float > 1 || n_double > 1 || n_signed > 1 || n_bool > 1;
+    invalid |= n_unsigned > 1 || (n_unsigned && n_signed);
     invalid |= n_char && (n_short || n_long || n_int);
     invalid |= n_short && n_long;
     invalid |= n_float && (n_double || n_long);
+    invalid |= long_double && (n_short || n_int || n_signed || n_unsigned);
 
     if (invalid)
         weak_compile_error(start->line_no, start->col_no, "Invalid combination of type specifiers");
@@ -864,8 +986,10 @@ out:;
             tok_to_string(peek_current()->type));
 
     if (n_void)                                         spec->type.dt = D_T_VOID;
-    if (n_char)                                         spec->type.dt = D_T_CHAR;
-    else if (n_short || n_int || n_long || n_signed)    spec->type.dt = D_T_INT;
+    if (n_char)                                         spec->type.dt = n_unsigned ? D_T_UCHAR  : D_T_CHAR;
+    else if (n_short)                                   spec->type.dt = n_unsigned ? D_T_USHORT : D_T_SHORT;
+    else if (n_long && !long_double)                    spec->type.dt = n_unsigned ? D_T_ULONG  : D_T_LONG;
+    else if (n_int || n_signed || n_unsigned)           spec->type.dt = n_unsigned ? D_T_UINT   : D_T_INT;
     if (n_float || n_double)                            spec->type.dt = D_T_FLOAT;
     if (n_bool)                                         spec->type.dt = D_T_BOOL;
 }
@@ -884,10 +1008,16 @@ static void parse_declarator(struct declarator *d, bool abstract)
 {
     memset(d, 0, sizeof (*d));
 
+    skip_gnu_attributes();
+
     while (accept(TOK_STAR)) {
         ++d->ptr_depth;
-        while (is_type_qualifier(peek_current()->type) || is(TOK_ATOMIC))
-            peek_next();
+        while (is_type_qualifier(peek_current()->type) || is(TOK_ATOMIC) || is(TOK_ATTRIBUTE)) {
+            if (is(TOK_ATTRIBUTE))
+                skip_gnu_attributes();
+            else
+                peek_next();
+        }
     }
 
     struct token *t = peek_current();
@@ -940,6 +1070,11 @@ static void parse_declarator(struct declarator *d, bool abstract)
             d->is_fn = 1;
             d->params = parse_params();
             require_char(')');
+            continue;
+        }
+
+        if (is(TOK_ATTRIBUTE) || is(TOK_ASM)) {
+            skip_gnu_attributes();
             continue;
         }
 
@@ -1256,14 +1391,10 @@ static struct ast_node *make_zero_loop(
      a[1] = 2;
      a[2] = 0;
      a[3] = 0;                                                     */
-static void parse_array_init(
-    ast_array_t     *out,
-    struct type     *t,
-    struct token    *name,
-    struct token   **dims_loc,
-    uint16_t         line_no,
-    uint16_t         col_no
-) {
+/* Values of array initializer, size of array of unknown
+   size is set according to it. */
+static void parse_array_init_values(struct type *t, init_list_t *out)
+{
     struct token *start = peek_current();
     init_list_t   list  = {0};
     uint64_t      count = 0;
@@ -1299,6 +1430,22 @@ static void parse_array_init(
     } else {
         weak_compile_error(start->line_no, start->col_no, "Array initializer must be an initializer list");
     }
+
+    *out = list;
+}
+
+static void parse_array_init(
+    ast_array_t     *out,
+    struct type     *t,
+    struct token    *name,
+    struct token   **dims_loc,
+    uint16_t         line_no,
+    uint16_t         col_no
+) {
+    struct token *start = peek_current();
+    init_list_t   list  = {0};
+
+    parse_array_init_values(t, &list);
 
     uint64_t total = elements_count(t, 0);
 
@@ -1339,6 +1486,86 @@ static void parse_array_init(
 
     weak_free(inited);
     vector_free(list);
+}
+
+/* Elements of array with static storage, in row-major order
+   up to the last initialized one. Not initialized elements
+   are zero. */
+static struct ast_node *make_static_array_body(struct type *t, init_list_t *list, struct token *loc)
+{
+    uint64_t size = 0;
+
+    vector_foreach(*list, i)
+        if (vector_at(*list, i).idx + 1 > size)
+            size = vector_at(*list, i).idx + 1;
+
+    struct ast_node **elems = weak_calloc(size ? size : 1, sizeof (struct ast_node *));
+
+    vector_foreach(*list, i)
+        elems[vector_at(*list, i).idx] = vector_at(*list, i).value;
+
+    for (uint64_t i = 0; i < size; ++i)
+        if (!elems[i])
+            elems[i] = zero_of(t->ptr_depth ? D_T_INT : t->dt, loc->line_no, loc->col_no);
+
+    vector_free(*list);
+    return ast_compound_init(size, elems, loc->line_no, loc->col_no);
+}
+
+static struct ast_node *parse_scalar_init();
+
+static void set_storage(struct ast_node *decl, enum ast_storage_class storage)
+{
+    if (decl->type == AST_VAR_DECL)
+        ((struct ast_var_decl *) decl->ast)->storage = storage;
+    else
+        ((struct ast_array_decl *) decl->ast)->storage = storage;
+}
+
+/* Object with static storage: file scope object, static local
+   or declaration of object defined elsewhere. Initializer is
+   kept in the declaration, see make_static_array_body(). */
+static struct ast_node *parse_static_object(
+    struct decl_spec       *spec,
+    struct declarator      *d,
+    struct type            *t,
+    enum ast_storage_class  storage,
+    bool                    file_scope
+) {
+    struct ast_node *body = NULL;
+
+    if (t->dt == D_T_VOID && t->ptr_depth == 0)
+        weak_compile_error(d->name->line_no, d->name->col_no, "Variable `%s` has incomplete type `void`", d->name->data);
+    if (t->dt == D_T_STRUCT && t->ptr_depth == 0)
+        unsupported(d->name, "Structure objects with static storage");
+
+    if (accept(TOK_ASSIGN)) {
+        if (storage == AST_STORAGE_EXTERN && !file_scope)
+            weak_compile_error(d->name->line_no, d->name->col_no, "Block scope extern declaration with initializer");
+        /* extern int x = 1; is a definition. */
+        if (storage == AST_STORAGE_EXTERN)
+            storage = AST_STORAGE_GLOBAL;
+
+        struct token *loc = peek_current();
+        if (t->dims_count > 0) {
+            init_list_t list = {0};
+            parse_array_init_values(t, &list);
+            body = make_static_array_body(t, &list, loc);
+        } else {
+            body = parse_scalar_init();
+        }
+    }
+
+    /* Declaration of array of unknown size, defined elsewhere. */
+    if (t->dims_count > 0 && t->dims[0] < 0) {
+        if (storage != AST_STORAGE_EXTERN)
+            weak_compile_error(d->name->line_no, d->name->col_no, "Array `%s` has unknown size", d->name->data);
+        t->dims[0] = 1;
+    }
+
+    struct ast_node *decl = make_decl(t, d->name, body, d->dims_loc, spec->line_no, spec->col_no);
+    set_storage(decl, storage);
+    return decl;
 }
 
 /* Initializer of scalar: `= expr` or `= { expr }`. */
@@ -1400,10 +1627,22 @@ static void parse_local_decl(ast_array_t *out)
             unsupported(d.name, "Nested functions");
         if (d.is_fn)
             unsupported(d.name, "Block scope function declarations");
-        if (spec.is_static || spec.is_thread_local)
-            unsupported(d.name, "Static local variables");
-        if (spec.is_extern)
-            unsupported(d.name, "Block scope extern declarations");
+        if (spec.is_thread_local)
+            unsupported(d.name, "Thread-local variables");
+
+        if (spec.is_static || spec.is_extern) {
+            ident_put_typed(d.name->data, IDENT_OBJECT, &t);
+            vector_push_back(*out, parse_static_object(
+                &spec, &d, &t,
+                spec.is_static ? AST_STORAGE_STATIC : AST_STORAGE_EXTERN,
+                /*file_scope=*/0
+            ));
+            struct ident *id = ident_lookup(d.name->data);
+            type_free(&id->type);
+            type_copy(&id->type, &t);
+            type_free(&t);
+            continue;
+        }
         if (t.dt == D_T_VOID && t.ptr_depth == 0)
             weak_compile_error(d.name->line_no, d.name->col_no, "Variable `%s` has incomplete type `void`", d.name->data);
 
@@ -1607,7 +1846,7 @@ static struct ast_node *parse_primary()
     }
     case TOK_INT_LITERAL:
         peek_next();
-        return ast_int_init(parse_int_literal(t), t->line_no, t->col_no);
+        return parse_int_literal(t);
     case TOK_FLOAT_LITERAL:
         peek_next();
         return ast_float_init(strtod(t->data, NULL), t->line_no, t->col_no);
@@ -1654,6 +1893,22 @@ static struct ast_node *parse_fn_call(struct ast_node *callee)
     }
 
     require_char(')');
+
+    /* __builtin_expect(x, c) is x. */
+    if (!strcmp(sym->value, "__builtin_expect") && args.count == 2) {
+        struct ast_node *value = vector_at(args, 0);
+        ast_node_cleanup(vector_at(args, 1));
+        vector_free(args);
+        ast_node_cleanup(callee);
+        return value;
+    }
+
+    /* Program is terminated abnormally. */
+    if (!strcmp(sym->value, "__builtin_trap") || !strcmp(sym->value, "__builtin_unreachable")) {
+        weak_free(sym->value);
+        sym->value = strdup("abort");
+        need_abort = 1;
+    }
 
     struct ast_node *call = ast_fn_call_init(
         strdup(sym->value),
@@ -1806,7 +2061,8 @@ static struct ast_node *parse_unary()
         /* Negative literal. */
         if (operand->type == AST_INT) {
             struct ast_int *i = operand->ast;
-            i->value = (int32_t) (0U - (uint32_t) i->value);
+            /* Value of `int` literal is not more than INT32_MAX. */
+            i->value = -i->value;
             operand->line_no = t->line_no;
             operand->col_no  = t->col_no;
             return operand;
@@ -1824,6 +2080,9 @@ static struct ast_node *parse_unary()
     case TOK_SIZEOF:
     case TOK_ALIGNOF: /* Fall through. */
         return parse_sizeof();
+    case TOK_EXTENSION:
+        peek_next();
+        return parse_cast();
     default:
         return parse_postfix();
     }
@@ -2316,6 +2575,22 @@ static void parse_stmt(ast_array_t *out)
         unsupported(t, "Case labels inside nested statements");
     case TOK_GOTO:
         unsupported(t, "Goto statements");
+    case TOK_ASM:
+        unsupported(t, "Inline assembly statements");
+    case TOK_ATTRIBUTE:
+        /* __attribute__((fallthrough)); */
+        if (!is_decl_start(peek_ahead(1)) || tok_is(peek_ahead(1), '(')) {
+            skip_gnu_attributes();
+            if (accept(TOK_SEMICOLON))
+                return;
+            parse_stmt(out);
+            return;
+        }
+        break;
+    case TOK_EXTENSION:
+        peek_next();
+        parse_stmt(out);
+        return;
     case TOK_STATIC_ASSERT:
         parse_static_assert();
         return;
@@ -2429,8 +2704,25 @@ static void parse_external_decl(ast_array_t *out)
             continue;
         }
 
-        if (!d.is_fn)
-            unsupported(d.name, "Global variables");
+        if (!d.is_fn) {
+            if (spec.is_thread_local)
+                unsupported(d.name, "Thread-local variables");
+
+            ident_put_typed(d.name->data, IDENT_OBJECT, &t);
+            vector_push_back(*out, parse_static_object(
+                &spec, &d, &t,
+                spec.is_static ? AST_STORAGE_STATIC
+                    : spec.is_extern ? AST_STORAGE_EXTERN
+                    : AST_STORAGE_GLOBAL,
+                /*file_scope=*/1
+            ));
+            struct ident *id = ident_lookup(d.name->data);
+            type_free(&id->type);
+            type_copy(&id->type, &t);
+            type_free(&t);
+            first = 0;
+            continue;
+        }
 
         if (t.dims_count > 0)
             weak_compile_error(d.name->line_no, d.name->col_no, "Function cannot return array");
@@ -2438,10 +2730,18 @@ static void parse_external_decl(ast_array_t *out)
         if (spec.is_thread_local)
             weak_compile_error(d.name->line_no, d.name->col_no, "Function declared _Thread_local");
 
+        /* Internal linkage is kept by later declarations. */
+        struct ident *prev      = ident_lookup(d.name->data);
+        bool          is_static = spec.is_static || (prev && prev->kind == IDENT_FUNCTION && prev->is_static);
+
         ident_put_typed(d.name->data, IDENT_FUNCTION, &t);
+        ident_lookup(d.name->data)->is_static = is_static;
 
         if (first && is_char('{')) {
-            vector_push_back(*out, parse_fn_def(&spec, &d, &t));
+            struct ast_node *fn = parse_fn_def(&spec, &d, &t);
+            if (is_static)
+                ((struct ast_fn_decl *) fn->ast)->storage = AST_STORAGE_STATIC;
+            vector_push_back(*out, fn);
             type_free(&t);
             decl_spec_free(&spec);
             return;
@@ -2457,6 +2757,8 @@ static void parse_external_decl(ast_array_t *out)
             spec.line_no,
             spec.col_no
         ));
+        if (is_static)
+            ((struct ast_fn_decl *) vector_back(*out)->ast)->storage = AST_STORAGE_STATIC;
 
         type_free(&t);
         first = 0;
@@ -2475,6 +2777,8 @@ static void reset_state(const struct token *begin, const struct token *end)
     scope_depth     = 0;
     anon_struct_idx = 0;
     init_idx        = 0;
+    file_idx        = 0;
+    need_abort      = 0;
 
     memset(&tok_eof, 0, sizeof (tok_eof));
     tok_eof.type = TOK_EOF;
@@ -2494,6 +2798,15 @@ struct ast_node *parse(const struct token *begin, const struct token *end)
 
     while (!is(TOK_EOF))
         parse_external_decl(&global_stmts);
+
+    /* void abort(void); for __builtin_trap(). */
+    if (need_abort) {
+        vector_push_back(global_stmts, NULL);
+        memmove(global_stmts.data + 1, global_stmts.data, (global_stmts.count - 1) * sizeof (struct ast_node *));
+        vector_at(global_stmts, 0) = ast_fn_decl_init(
+            D_T_VOID, 0, strdup("abort"), ast_compound_init(0, NULL, 0, 0), NULL, 0, 0
+        );
+    }
 
     /* Global scope. */
     vector_foreach(idents, i) {

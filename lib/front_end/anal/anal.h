@@ -41,6 +41,13 @@ void ana_var_usage(struct ast_node *root);
     </table> */
 void ana_fn(struct ast_node *root);
 
+/** Whether translation unit is the whole program (default),
+    or it is linked with others. In the latter case
+    - ana_fn() does not require `main` function,
+    - ana_var_usage() does not report unused functions,
+      since they may be called from other units. */
+void ana_set_whole_program(bool whole);
+
 /** \brief Type checker.
    
     Asserts listed below conditions.

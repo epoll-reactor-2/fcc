@@ -25,6 +25,8 @@ static struct {
 } last_ret = {0};
 
 static fn_storage_t fn_storage;
+/* Translation unit, which is a part of program, may have no main(). */
+extern bool         ana_whole_program;
 
 static void fn_anal_storage_init()
 {
@@ -226,7 +228,7 @@ void visit(struct ast_node *ast)
 
 static void ana_fn_post()
 {
-    if (fn_storage_lookup(&fn_storage, "main") == NULL) {
+    if (ana_whole_program && fn_storage_lookup(&fn_storage, "main") == NULL) {
         fn_anal_storage_reset();
         weak_compile_error(0, 0, "No 'main()' function");
     }

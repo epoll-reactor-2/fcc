@@ -103,7 +103,70 @@ void ir_opt_loops(struct ir_unit *ir)
     local_arrays_cleanup();
 }
 
+static bool ir_opt_type_supported(struct ir_node *it)
+{
+    for (; it; it = it->next) {
+        enum data_type dt = D_T_UNKNOWN;
+
+        if (it->type == IR_ALLOCA)
+            dt = ((struct ir_alloca *) it->ir)->dt;
+        if (it->type == IR_ALLOCA_ARRAY)
+            dt = ((struct ir_alloca_array *) it->ir)->dt;
+
+        if (data_type_is_extended(dt))
+            return 0;
+
+        /* Objects with static storage are not optimized yet. */
+        if (it->type == IR_STORE && ((struct ir_store *) it->ir)->body->type == IR_ADDR)
+            return 0;
+    }
+    return 1;
+}
+
+/* Optimizations compute values as `char` and `int` do, so
+   functions, which use other integer types (`long`, `unsigned`,
+   ...) or objects with static storage, are not optimized yet. */
+static bool ir_opt_supported(struct ir_fn_decl *decl)
+{
+    return ir_opt_type_supported(decl->args) && ir_opt_type_supported(decl->body);
+}
+
+static void ir_opt_unit(struct ir_unit *ir);
+
 void ir_opt(struct ir_unit *ir)
+{
+    vector_t(struct ir_node *) all = {0};
+    struct ir_unit             opt = { .fn_protos = ir->fn_protos };
+    struct ir_node            *last = NULL;
+
+    for (struct ir_node *it = ir->fn_decls; it; it = it->next)
+        vector_push_back(all, it);
+
+    /* Unit of supported functions only. */
+    vector_foreach(all, i) {
+        struct ir_node *fn = vector_at(all, i);
+        if (!ir_opt_supported(fn->ir))
+            continue;
+        if (last)
+            last->next = fn;
+        else
+            opt.fn_decls = fn;
+        last = fn;
+    }
+    if (last)
+        last->next = NULL;
+
+    if (opt.fn_decls)
+        ir_opt_unit(&opt);
+
+    /* Original order of functions. */
+    vector_foreach(all, i)
+        vector_at(all, i)->next = i + 1 < all.count ? vector_at(all, i + 1) : NULL;
+
+    vector_free(all);
+}
+
+static void ir_opt_unit(struct ir_unit *ir)
 {
     uint32_t prev = 0;
 

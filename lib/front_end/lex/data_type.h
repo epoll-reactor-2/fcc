@@ -8,6 +8,7 @@
 #define WEAK_COMPILER_FRONTEND_LEX_DATA_TYPE_H
 
 #include "util/compiler.h"
+#include <stdbool.h>
 
 enum data_type {
     D_T_UNKNOWN = 0,
@@ -19,6 +20,13 @@ enum data_type {
     D_T_STRING,
     D_T_FLOAT,
     D_T_BOOL,
+    /** Integer types of C beyond `char` and `int`. */
+    D_T_UCHAR,
+    D_T_SHORT,
+    D_T_USHORT,
+    D_T_UINT,
+    D_T_LONG,
+    D_T_ULONG,
     D_T_TOTAL
 };
 
@@ -29,5 +37,16 @@ extern int data_type_size[D_T_TOTAL];
    
     \note   weak_unreachable() called on unknown integer value of dt. */
 wur const char *data_type_to_string(enum data_type dt);
+
+/** Integer type (`bool` is not included). */
+wur bool data_type_is_integral(enum data_type dt);
+
+/** Unsigned integer type (`bool` is not included). */
+wur bool data_type_is_unsigned(enum data_type dt);
+
+/** Integer type, which is not `char` or `int`, like `long`
+    or `unsigned`. Code handling them is separated, since
+    rest of compiler originally had only `char` and `int`. */
+wur bool data_type_is_extended(enum data_type dt);
 
 #endif // WEAK_COMPILER_FRONTEND_LEX_DATA_TYPE_H

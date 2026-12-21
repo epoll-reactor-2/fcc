@@ -48,6 +48,25 @@ struct back_end_call_fixup {
     char     name[128];
 };
 
+static bool back_end_relocatable;
+static vector_t(struct back_end_reloc) back_end_relocations;
+
+/* Loads of address of objects with static storage, whose
+   displacement is resolved after all code is laid out. */
+static vector_t(struct back_end_data_ref) back_end_addr_fixups;
+static struct ir_unit                      *back_end_unit;
+
+const struct back_end_data_ref *back_end_data_refs(uint64_t *count)
+{
+    *count = back_end_addr_fixups.count;
+    return back_end_addr_fixups.data;
+}
+
+const struct ir_unit *back_end_last_unit()
+{
+    return back_end_unit;
+}
+
 typedef vector_t(struct back_end_jmp_fixup)  jmp_fixup_vector_t;
 typedef vector_t(struct back_end_call_fixup) call_fixup_vector_t;
 /* .text offsets of the jumps to the epilogue of the current
@@ -87,6 +106,7 @@ static int     back_end_fsave_off[back_end_freg_pool_size];
 static int     back_end_save_area;
 static int64_t back_end_sym_off  [back_end_max_symbols]; /* Stack offset relative to sp. */
 static int     back_end_sym_bytes[back_end_max_symbols]; /* Size of stored symbols. */
+static bool    back_end_sym_unsigned[back_end_max_symbols]; /* Value is zero-extended. */
 static int     back_end_sym_elem [back_end_max_symbols]; /* Element size of array symbols. */
 static int64_t back_end_sym_array_bytes[back_end_max_symbols]; /* Total size of array symbols. */
 /* Variables whose slot the generated code accesses, collected by
@@ -293,14 +313,58 @@ static void back_end_put_array_base(struct ir_node *node, int dst)
     back_end_native_addi(dst, back_end_reg_sp, (int) back_end_offset_of(sym->idx));
 }
 
-static void back_end_load_scalar(int dst, int base, int off, int bytes)
+/* Loaded value is extended to register size according to its
+   signedness, see back_end_put_extend(). */
+static void back_end_load_scalar(int dst, int base, int off, int bytes, bool is_unsigned)
 {
     switch (bytes) {
-    case 1:  back_end_native_lb(dst, base, off); break;
-    case 2:  back_end_native_lh(dst, base, off); break;
-    case 4:  back_end_native_lw(dst, base, off); break;
+    case 1:  is_unsigned ? back_end_native_lbu(dst, base, off) : back_end_native_lb(dst, base, off); break;
+    case 2:  is_unsigned ? back_end_native_lhu(dst, base, off) : back_end_native_lh(dst, base, off); break;
+    case 4:  is_unsigned ? back_end_native_lwu(dst, base, off) : back_end_native_lw(dst, base, off); break;
     default: back_end_native_ld(dst, base, off); break;
     }
+}
+
+/* Register holds integer extended to its full size: signed
+   value is sign-extended, unsigned one is zero-extended. */
+static void back_end_put_extend(int reg, enum data_type dt)
+{
+    switch (dt) {
+    case D_T_INT:    back_end_native_sext_w(reg, reg); break;
+    case D_T_UINT:   back_end_native_zext_w(reg, reg); break;
+    case D_T_SHORT:  back_end_native_sext_h(reg, reg); break;
+    case D_T_USHORT: back_end_native_zext_h(reg, reg); break;
+    case D_T_CHAR:   back_end_native_sext_b(reg, reg); break;
+    case D_T_UCHAR:
+    case D_T_BOOL: /* Fall through. */
+        back_end_native_zext_b(reg, reg);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Pointee of dereferenced symbol is unsigned integer. */
+static bool back_end_deref_unsigned(struct ir_sym *sym)
+{
+    return sym->type_info.ptr_depth <= 1 && data_type_is_unsigned(sym->type_info.dt);
+}
+
+static bool back_end_is_unsigned_expr(struct ir_node *ir)
+{
+    if (ir->type != IR_SYM) {
+        return 0;
+    }
+
+    struct ir_sym *sym = ir->ir;
+
+    if (sym->addr_of) {
+        return 0;
+    }
+    if (sym->deref) {
+        return back_end_deref_unsigned(sym);
+    }
+    return sym->type_info.ptr_depth == 0 && data_type_is_unsigned(sym->type_info.dt);
 }
 
 static void back_end_store_scalar(int src, int base, int off, int bytes)
@@ -537,6 +601,7 @@ static uint64_t back_end_assign_slots(struct ir_fn_decl *fn)
         }
         struct ir_alloca *a = it->ir;
         back_end_reserve_slot(a->idx, back_end_alloca_bytes(a), &off);
+        back_end_sym_unsigned[a->idx] = a->ptr_depth == 0 && data_type_is_unsigned(a->dt);
     }
 
     for (struct ir_node *it = fn->body; it; it = it->next) {
@@ -544,6 +609,7 @@ static uint64_t back_end_assign_slots(struct ir_fn_decl *fn)
         case IR_ALLOCA: {
             struct ir_alloca *a = it->ir;
             back_end_reserve_slot(a->idx, back_end_alloca_bytes(a), &off);
+            back_end_sym_unsigned[a->idx] = a->ptr_depth == 0 && data_type_is_unsigned(a->dt);
             break;
         }
         case IR_ALLOCA_ARRAY: {
@@ -623,6 +689,7 @@ static void back_end_put_imm(struct ir_imm *imm, int dst)
     case IMM_BOOL: back_end_native_li(dst, imm->imm.__bool); break;
     case IMM_CHAR: back_end_native_li(dst, imm->imm.__char); break;
     case IMM_INT:  back_end_native_li(dst, imm->imm.__int);  break;
+    case IMM_LONG: back_end_native_li64(dst, imm->imm.__long); break;
     case IMM_FLOAT:
         weak_fatal_error("Floating point immediate in integer context");
     default:
@@ -643,6 +710,7 @@ static int32_t back_end_fimm_bits(struct ir_imm *imm)
     case IMM_BOOL:  u.f = (float) imm->imm.__bool; break;
     case IMM_CHAR:  u.f = (float) imm->imm.__char; break;
     case IMM_INT:   u.f = (float) imm->imm.__int;  break;
+    case IMM_LONG:  u.f = (float) imm->imm.__long; break;
     default:
         weak_fatal_error("Unknown immediate type (numeric: %d)", imm->type);
     }
@@ -682,7 +750,7 @@ static void back_end_put_sym(struct ir_node *node, int dst)
                 ? 8
                 : ir_type_size(sym->type_info.dt);
 
-            back_end_load_scalar(dst, reg, 0, (int) bytes);
+            back_end_load_scalar(dst, reg, 0, (int) bytes, back_end_deref_unsigned(sym));
         } else {
             back_end_mv(dst, reg);
         }
@@ -703,11 +771,12 @@ static void back_end_put_sym(struct ir_node *node, int dst)
 
         /* Load the pointer itself, then the pointee. */
         back_end_native_ld(dst, back_end_reg_sp, (int) off);
-        back_end_load_scalar(dst, dst, 0, (int) bytes);
+        back_end_load_scalar(dst, dst, 0, (int) bytes, back_end_deref_unsigned(sym));
         return;
     }
 
-    back_end_load_scalar(dst, back_end_reg_sp, (int) off, back_end_bytes_of(sym->idx));
+    back_end_load_scalar(dst, back_end_reg_sp, (int) off, back_end_bytes_of(sym->idx),
+                         back_end_sym_unsigned[sym->idx]);
 }
 
 static void back_end_put_fsym(struct ir_node *node, int fdst)
@@ -740,8 +809,21 @@ static void back_end_put_fsym(struct ir_node *node, int fdst)
 /* `dst` may be the same register as `l` or `r` (the home
    register of a variable being assigned to), so no operand is
    read after `dst` has been written. */
-static void back_end_put_bin_op(enum token_type op, int dst, int l, int r)
+static void back_end_put_bin_op(enum token_type op, int dst, int l, int r, bool is_unsigned)
 {
+    if (is_unsigned) {
+        switch (op) {
+        case TOK_SLASH: back_end_native_divu(dst, l, r); return;
+        case TOK_MOD:   back_end_native_modu(dst, l, r); return;
+        case TOK_SHR:   back_end_native_srl (dst, l, r); return;
+        case TOK_LT:    back_end_native_sltu(dst, l, r); return;
+        case TOK_GT:    back_end_native_sgtu(dst, l, r); return;
+        case TOK_LE:    back_end_native_sleu(dst, l, r); return;
+        case TOK_GE:    back_end_native_sgeu(dst, l, r); return;
+        default:        break;
+        }
+    }
+
     switch (op) {
     case TOK_PLUS:    back_end_native_add (dst, l, r); break;
     case TOK_MINUS:   back_end_native_sub (dst, l, r); break;
@@ -1006,7 +1088,10 @@ static void back_end_put_bin_integral(struct ir_bin *bin, int dst, int depth)
         }
     }
 
-    back_end_put_bin_op(bin->op, dst, lhs, rhs);
+    back_end_put_bin_op(
+        bin->op, dst, lhs, rhs,
+        back_end_is_unsigned_expr(bin->lhs) || back_end_is_unsigned_expr(bin->rhs)
+    );
 }
 
 static void back_end_put_array_addr(struct ir_bin *bin, int dst, int depth, int elem)
@@ -1141,6 +1226,37 @@ static void back_end_put_call(struct ir_fn_call *call)
     back_end_reload_pool(/*callee_saved=*/0, back_end_fn_call_live);
 }
 
+/* Object with static storage, which is not visible
+   outside of the unit. */
+static bool back_end_global_is_local(const char *name)
+{
+    for (uint64_t i = 0; back_end_unit && i < back_end_unit->globals_count; ++i) {
+        struct ir_global *g = &back_end_unit->globals[i];
+        if (!strcmp(g->name, name))
+            return g->is_static;
+    }
+    return 0;
+}
+
+static void back_end_put_addr(struct ir_addr *addr, int dst)
+{
+    /* Object, which may be defined in other module, is
+       accessed through global offset table. */
+    bool got = back_end_relocatable && !back_end_global_is_local(addr->name);
+
+    if (got)
+        back_end_native_ld_pcrel(dst);
+    else
+        back_end_native_lea_pcrel(dst);
+
+    struct back_end_data_ref f = {
+        .off = back_end_seek() - 4,
+        .got = got
+    };
+    strncpy(f.sym, addr->name, sizeof (f.sym) - 1);
+    vector_push_back(back_end_addr_fixups, f);
+}
+
 static void back_end_put_expr(struct ir_node *ir, int dst, int depth)
 {
     if (ir->type != IR_BIN && back_end_is_float_expr(ir)) {
@@ -1155,6 +1271,7 @@ static void back_end_put_expr(struct ir_node *ir, int dst, int depth)
     case IR_IMM: back_end_put_imm(ir->ir, dst); break;
     case IR_SYM: back_end_put_sym(ir, dst); break;
     case IR_BIN: back_end_put_bin(ir->ir, dst, depth); break;
+    case IR_ADDR: back_end_put_addr(ir->ir, dst); break;
     case IR_FN_CALL:
         back_end_put_call(ir->ir);
         if (dst != back_end_return_reg()) {
@@ -1245,7 +1362,7 @@ static void back_end_put_store_static_string(struct ir_sym *to, struct ir_string
 
 /* The value is already what a load of a `bytes` wide slot would
    give back, so the register needs no narrowing. */
-static bool back_end_is_narrowed(struct ir_node *body, int bytes)
+static bool back_end_is_narrowed(struct ir_node *body, int bytes, bool to_unsigned)
 {
     int imm = 0;
 
@@ -1253,6 +1370,9 @@ static bool back_end_is_narrowed(struct ir_node *body, int bytes)
         return 1;
     }
     if (back_end_get_int_imm(body, &imm)) {
+        if (to_unsigned && bytes < 8) {
+            return imm >= 0 && (bytes >= 4 || imm <= (bytes == 2 ? UINT16_MAX : UINT8_MAX));
+        }
         return bytes >= 4 || (imm >= INT8_MIN && imm <= INT8_MAX);
     }
     if (body->type != IR_SYM) {
@@ -1267,6 +1387,15 @@ static bool back_end_is_narrowed(struct ir_node *body, int bytes)
     int from = sym->deref
         ? (sym->type_info.ptr_depth > 1 ? 8 : (int) ir_type_size(sym->type_info.dt))
         : back_end_bytes_of(sym->idx);
+
+    /* Signed value of the same size or narrower has to be
+       zero-extended for unsigned destination, and vice versa. */
+    if (to_unsigned != back_end_is_unsigned_expr(body) && from >= bytes && bytes < 8) {
+        return 0;
+    }
+    if (to_unsigned && !back_end_is_unsigned_expr(body) && bytes < 8) {
+        return 0;
+    }
 
     /* 2 byte registers are never narrowed, see below. */
     return from != 2 && from <= bytes;
@@ -1290,15 +1419,20 @@ static void back_end_put_store_reg(struct ir_store *store, int to_reg, bool to_f
 
     /* Memory keeps a 4 byte integer, so the register has to
        hold what a load of that slot would give back. */
-    int bytes = back_end_bytes_of(to->idx);
+    int  bytes       = back_end_bytes_of(to->idx);
+    bool to_unsigned = back_end_sym_unsigned[to->idx];
 
-    if (back_end_is_narrowed(store->body, bytes)) {
+    if (back_end_is_narrowed(store->body, bytes, to_unsigned)) {
         return;
     }
     if (bytes == 4) {
-        back_end_native_sext_w(to_reg, to_reg);
+        to_unsigned ? back_end_native_zext_w(to_reg, to_reg) : back_end_native_sext_w(to_reg, to_reg);
+    } else if (bytes == 2) {
+        to_unsigned ? back_end_native_zext_h(to_reg, to_reg) : back_end_native_sext_h(to_reg, to_reg);
     } else if (bytes == 1 && to->type_info.dt == D_T_CHAR) {
         back_end_native_sext_b(to_reg, to_reg);
+    } else if (bytes == 1 && to->type_info.dt == D_T_UCHAR) {
+        back_end_native_zext_b(to_reg, to_reg);
     }
 }
 
@@ -1426,7 +1560,8 @@ static void back_end_put_reload(struct ir_pop *pop)
     } else {
         back_end_load_scalar(
             back_end_hw_reg(pop->reg), back_end_reg_sp, off,
-            back_end_bytes_of(pop->sym_idx)
+            back_end_bytes_of(pop->sym_idx),
+            back_end_sym_unsigned[pop->sym_idx]
         );
     }
 }
@@ -2134,6 +2269,9 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
                     back_end_hw_reg(it->claimed_reg),
                     back_end_arg_reg(argc)
                 );
+                /* Caller may leave upper bits undefined. */
+                if (a->ptr_depth == 0 && (data_type_is_integral(a->dt) || a->dt == D_T_BOOL))
+                    back_end_put_extend(back_end_hw_reg(it->claimed_reg), a->dt);
                 ++argc;
             }
             continue;
@@ -2225,6 +2363,7 @@ static void back_end_gen_pass(struct ir_fn_decl *fn)
     back_end_save_area = back_end_assign_saves();
     memset(back_end_sym_off,         0xFF, sizeof (back_end_sym_off));
     memset(back_end_sym_bytes,       0,    sizeof (back_end_sym_bytes));
+    memset(back_end_sym_unsigned,    0,    sizeof (back_end_sym_unsigned));
     memset(back_end_sym_elem,        0,    sizeof (back_end_sym_elem));
     memset(back_end_sym_array_bytes, 0,    sizeof (back_end_sym_array_bytes));
     memset(back_end_instr_off,       0xFF, sizeof (back_end_instr_off));
@@ -2241,6 +2380,7 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     uint64_t off       = back_end_seek();
     uint64_t jmps      = back_end_jmp_fixups.count;
     uint64_t calls     = back_end_call_fixups.count;
+    uint64_t addrs     = back_end_addr_fixups.count;
     uint64_t maps      = back_end_map_entries.count;
     back_end_fn_name = fn->name;
     back_end_fn_body = fn->body;
@@ -2264,6 +2404,7 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_seek_set(off);
     back_end_jmp_fixups.count = jmps;
     back_end_call_fixups.count = calls;
+    back_end_addr_fixups.count = addrs;
     back_end_map_entries.count = maps;
     back_end_gen_pass(fn);
 
@@ -2271,6 +2412,7 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_seek_set(off);
     back_end_jmp_fixups.count = jmps;
     back_end_call_fixups.count = calls;
+    back_end_addr_fixups.count = addrs;
     back_end_map_entries.count = maps;
     hashmap_put(&back_end_mapping_fn, crc32_string(fn->name), off);
     back_end_emit_sym(fn->name, off);
@@ -2282,6 +2424,18 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_apply_jmp_fixups();
 }
 
+
+void back_end_set_relocatable(bool relocatable)
+{
+    back_end_relocatable = relocatable;
+}
+
+const struct back_end_reloc *back_end_relocs(uint64_t *count)
+{
+    *count = back_end_relocations.count;
+    return back_end_relocations.data;
+}
+
 static void back_end_apply_call_fixups()
 {
     uint64_t end = back_end_seek();
@@ -2291,15 +2445,101 @@ static void back_end_apply_call_fixups()
         bool               ok = 0;
         uint64_t           to = hashmap_get(&back_end_mapping_fn, f->crc, &ok);
 
+        back_end_seek_set(f->seek);
+
+        if (!ok && back_end_relocatable) {
+            /* Linker puts there the offset of function from
+               the end of instruction: S + A - P, A = -4. */
+            struct back_end_reloc r = {
+                .off    = f->seek + back_end_call_rel_off,
+                .addend = -4
+            };
+            strncpy(r.sym, f->name, sizeof (r.sym) - 1);
+            vector_push_back(back_end_relocations, r);
+            back_end_native_call(back_end_call_rel_off + 4);
+            continue;
+        }
+
         if (!ok) {
             weak_fatal_error("Cannot find `%s` function", f->name);
         }
-        back_end_seek_set(f->seek);
         back_end_native_call((int) ((int64_t) to - (int64_t) f->seek));
     }
 
     back_end_seek_set(end);
     vector_clear(back_end_call_fixups);
+}
+
+static void back_end_put_le(uint64_t off, uint64_t value, int bytes)
+{
+    uint8_t buf[8];
+    for (int i = 0; i < bytes; ++i)
+        buf[i] = (uint8_t) (value >> (i * 8));
+    back_end_seek_set(off);
+    back_end_put(buf, bytes);
+}
+
+/* Self-contained program keeps objects with static storage
+   right after the code, in the same loadable segment, so
+   all addresses are known. */
+static void back_end_put_data(struct ir_unit *unit)
+{
+    uint64_t  end  = back_end_seek();
+    uint64_t *offs = calloc(unit->globals_count + 1, sizeof (uint64_t));
+
+    for (uint64_t i = 0; i < unit->globals_count; ++i) {
+        struct ir_global *g = &unit->globals[i];
+
+        if (g->is_extern)
+            weak_fatal_error("Undefined reference to `%s`", g->name);
+
+        uint64_t align = g->align > 0 ? g->align : 1;
+        end = (end + align - 1) / align * align;
+        offs[i] = end;
+
+        back_end_seek_set(end);
+        for (uint64_t b = 0; b < g->size; ++b) {
+            uint8_t byte = g->data ? g->data[b] : 0;
+            back_end_put(&byte, 1);
+        }
+        end += g->size;
+    }
+
+    /* Offset of object or function. */
+#define BACK_END_SYM_OFF(sym_, out_)                                         \
+    do {                                                                     \
+        bool found = 0;                                                      \
+        for (uint64_t j = 0; j < unit->globals_count && !found; ++j)         \
+            if (!strcmp(unit->globals[j].name, (sym_))) {                    \
+                (out_) = offs[j];                                            \
+                found = 1;                                                   \
+            }                                                                \
+        if (!found)                                                          \
+            (out_) = hashmap_get(&back_end_mapping_fn, crc32_string(sym_), &found); \
+        if (!found)                                                          \
+            weak_fatal_error("Undefined reference to `%s`", (sym_));         \
+    } while (0)
+
+    for (uint64_t i = 0; i < unit->globals_count; ++i) {
+        struct ir_global *g = &unit->globals[i];
+        for (uint64_t r = 0; r < g->relocs_count; ++r) {
+            uint64_t to = 0;
+            BACK_END_SYM_OFF(g->relocs[r].sym, to);
+            back_end_put_le(offs[i] + g->relocs[r].off, elf_text_vaddr() + to + g->relocs[r].addend, 8);
+        }
+    }
+
+    vector_foreach(back_end_addr_fixups, i) {
+        struct back_end_data_ref *f  = &vector_at(back_end_addr_fixups, i);
+        uint64_t                    to = 0;
+        BACK_END_SYM_OFF(f->sym, to);
+        back_end_put_le(f->off, (uint64_t) (int64_t) (to - (f->off + 4)), 4);
+    }
+
+#undef BACK_END_SYM_OFF
+
+    free(offs);
+    back_end_seek_set(end);
 }
 
 void back_end_gen(struct ir_unit *unit)
@@ -2318,10 +2558,15 @@ void back_end_gen(struct ir_unit *unit)
     // ir_dump_unit(stdout, unit);
 
     back_end_seek_set(0);
-    back_end_emit_sym("_start", 0);
+    vector_clear(back_end_relocations);
+    vector_clear(back_end_addr_fixups);
+    back_end_unit = unit;
 
-    /* Reserve the stub, `main` is not laid out yet. */
-    back_end_native_start(0);
+    if (!back_end_relocatable) {
+        back_end_emit_sym("_start", 0);
+        /* Reserve the stub, `main` is not laid out yet. */
+        back_end_native_start(0);
+    }
 
     for (struct ir_node *it = unit->fn_decls; it; it = it->next) {
         back_end_put_fn(it->ir);
@@ -2329,10 +2574,18 @@ void back_end_gen(struct ir_unit *unit)
 
     back_end_apply_call_fixups();
 
+    if (back_end_relocatable) {
+        back_end_fn_regs = NULL;
+        ir_reg_alloc_reset();
+        return;
+    }
+
     main_off = hashmap_get(&back_end_mapping_fn, crc32_string("main"), &ok);
     if (!ok) {
         weak_fatal_error("No `main` function");
     }
+
+    back_end_put_data(unit);
 
     end = back_end_seek();
     back_end_seek_set(0);

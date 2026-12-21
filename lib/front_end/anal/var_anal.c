@@ -158,11 +158,25 @@ static void assert_is_declared(const char *name, struct ast_node *loc)
     );
 }
 
+static enum ast_storage_class decl_storage(struct ast_node *ast)
+{
+    switch (ast->type) {
+    case AST_VAR_DECL:      return ((struct ast_var_decl *) ast->ast)->storage;
+    case AST_ARRAY_DECL:    return ((struct ast_array_decl *) ast->ast)->storage;
+    case AST_FUNCTION_DECL: return ((struct ast_fn_decl *) ast->ast)->storage;
+    default:                return AST_STORAGE_AUTO;
+    }
+}
+
 static void assert_is_not_declared(const char *name, struct ast_node *loc)
 {
     struct ast_storage_decl *decl = ast_storage_lookup(&storage, name);
 
     if (!decl) return;
+    /* Declaration of outer scope is hidden. */
+    if (decl->depth != storage.scope_depth) return;
+    /* Object, which is defined elsewhere, may be declared again. */
+    if (decl_storage(decl->ast) == AST_STORAGE_EXTERN || decl_storage(loc) == AST_STORAGE_EXTERN) return;
     weak_compile_error(
         loc->line_no,
         loc->col_no,
@@ -195,6 +209,14 @@ void make_unused_var_analysis()
     vector_free(set);
 }
 
+/* See ana_set_whole_program(). */
+bool ana_whole_program = true;
+
+void ana_set_whole_program(bool whole)
+{
+    ana_whole_program = whole;
+}
+
 void make_unused_var_and_func_analysis()
 {
     ast_storage_decl_array_t set = {0};
@@ -207,7 +229,16 @@ void make_unused_var_and_func_analysis()
         if (is_func) {
             struct ast_fn_decl *decl = use->ast->ast;
             is_main_func = !strcmp(decl->name, "main");
+            /* Prototype is just a declaration, function may
+               be used in other translation unit. */
+            if (!decl->body || (!ana_whole_program && decl->storage != AST_STORAGE_STATIC))
+                continue;
         }
+        /* Object may be used in other translation unit. */
+        if (decl_storage(use->ast) == AST_STORAGE_EXTERN)
+            continue;
+        if (decl_storage(use->ast) == AST_STORAGE_GLOBAL && !ana_whole_program)
+            continue;
         if (!is_main_func && use->read_uses == 0)
             weak_compile_warn(
                 use->ast->line_no,
@@ -488,8 +519,14 @@ void visit(struct ast_node *ast)
     case AST_STRUCT_DECL: /* Unused. */
     case AST_BREAK_STMT: /* Unused. */
     case AST_CONTINUE_STMT: /* Unused. */
-    case AST_IMPLICIT_CAST: /* Unused. */
         break;
+    case AST_IMPLICIT_CAST: {
+        /* Converted value is read. */
+        struct ast_implicit_cast *cast = ast->ast;
+        visit(cast->body);
+        use_add_read(cast->body);
+        break;
+    }
     case AST_SYMBOL:
         visit_symbol(ast);
         break;

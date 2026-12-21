@@ -9,6 +9,7 @@
 
 #include "back_end/back_end.h"
 #include "util/compiler.h"
+#include "util/diagnostic.h"
 #include "util/mem.h"
 #include <asm-generic/unistd.h>
 #include <stdbool.h>
@@ -75,6 +76,8 @@
 #define risc_v_M_mul                (0b0110011 + (1 << 25)     )
 #define risc_v_M_div                (0b0110011 + (1 << 25) + (4 << 12))
 #define risc_v_M_mod                (0b0110011 + (1 << 25) + (6 << 12))
+#define risc_v_M_divu               (0b0110011 + (1 << 25) + (5 << 12))
+#define risc_v_M_modu               (0b0110011 + (1 << 25) + (7 << 12))
 
 #define risc_v_F_flw                (0b0000111 + (2 << 12))
 #define risc_v_F_fsw                (0b0100111 + (2 << 12))
@@ -202,6 +205,9 @@ static const int back_end_freg_pool[] = {
 #define back_end_freg_save_bytes        4
 
 #define back_end_max_call_args          8
+/* Relocatable code is not supported for RISC-V, calls are
+   resolved inside of program only. */
+#define back_end_call_rel_off           0
 #define back_end_max_float_call_args    8
 #define back_end_max_symbols            4096
 #define back_end_max_instrs             8192
@@ -498,6 +504,33 @@ static inline void back_end_native_mod(int dst, int src1, int src2)
     risc_v_r_op(risc_v_M_mod, dst, src1, src2);
 }
 
+static inline void back_end_native_divu(int dst, int src1, int src2)
+{
+    risc_v_r_op(risc_v_M_divu, dst, src1, src2);
+}
+
+static inline void back_end_native_modu(int dst, int src1, int src2)
+{
+    risc_v_r_op(risc_v_M_modu, dst, src1, src2);
+}
+
+static inline void back_end_native_sgtu(int dst, int src1, int src2)
+{
+    risc_v_r_op(risc_v_R_sltu, dst, src2, src1);
+}
+
+static inline void back_end_native_sleu(int dst, int src1, int src2)
+{
+    risc_v_r_op(risc_v_R_sltu, dst, src2, src1);
+    risc_v_i_op_internal(risc_v_I_xori, dst, dst, 1);
+}
+
+static inline void back_end_native_sgeu(int dst, int src1, int src2)
+{
+    risc_v_r_op(risc_v_R_sltu, dst, src1, src2);
+    risc_v_i_op_internal(risc_v_I_xori, dst, dst, 1);
+}
+
 static inline void back_end_native_slt(int dst, int src1, int src2)
 {
     risc_v_r_op(risc_v_R_slt, dst, src1, src2);
@@ -591,6 +624,29 @@ static inline void back_end_native_sext_b(int dst, int src1)
     risc_v_i_op_internal(risc_v_I_srai, dst, dst, 56);
 }
 
+static inline void back_end_native_sext_h(int dst, int src1)
+{
+    risc_v_i_op_internal(risc_v_I_slli, dst, src1, 48);
+    risc_v_i_op_internal(risc_v_I_srai, dst, dst, 48);
+}
+
+static inline void back_end_native_zext_w(int dst, int src1)
+{
+    risc_v_i_op_internal(risc_v_I_slli, dst, src1, 32);
+    risc_v_i_op_internal(risc_v_I_srli, dst, dst, 32);
+}
+
+static inline void back_end_native_zext_h(int dst, int src1)
+{
+    risc_v_i_op_internal(risc_v_I_slli, dst, src1, 48);
+    risc_v_i_op_internal(risc_v_I_srli, dst, dst, 48);
+}
+
+static inline void back_end_native_zext_b(int dst, int src1)
+{
+    risc_v_i_op_internal(risc_v_I_andi, dst, src1, 0xFF);
+}
+
 #define risc_v_instr_size           4
 
 static inline int back_end_jmp_size()
@@ -612,6 +668,37 @@ static inline int back_end_branch_far_size()
 static inline void back_end_native_li(int dst, int imm)
 {
     risc_v_native_setreg32s(dst, imm);
+}
+
+/* Upper 32 bits are built in dst, the lower ones are added
+   in 11 + 11 + 10 bits portions, so `addi` immediate is
+   never negative. */
+static inline void back_end_native_lea_pcrel(unused int dst)
+{
+    weak_fatal_error("Objects with static storage are not supported for RISC-V");
+}
+
+static inline void back_end_native_ld_pcrel(unused int dst)
+{
+    weak_fatal_error("Objects with static storage are not supported for RISC-V");
+}
+
+static inline void back_end_native_li64(int dst, int64_t imm)
+{
+    if (imm >= INT32_MIN && imm <= INT32_MAX) {
+        risc_v_native_setreg32s(dst, (int32_t) imm);
+        return;
+    }
+
+    uint64_t u = (uint64_t) imm;
+
+    risc_v_native_setreg32s(dst, (int32_t) (u >> 32));
+    risc_v_i_op_internal(risc_v_I_slli, dst, dst, 11);
+    risc_v_i_op_internal(risc_v_I_ori,  dst, dst, (u >> 21) & 0x7FF);
+    risc_v_i_op_internal(risc_v_I_slli, dst, dst, 11);
+    risc_v_i_op_internal(risc_v_I_ori,  dst, dst, (u >> 10) & 0x7FF);
+    risc_v_i_op_internal(risc_v_I_slli, dst, dst, 10);
+    risc_v_i_op_internal(risc_v_I_ori,  dst, dst, u & 0x3FF);
 }
 
 static inline int back_end_float_return_reg()

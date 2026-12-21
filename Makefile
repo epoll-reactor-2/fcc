@@ -9,8 +9,8 @@ override MAKEFLAGS  += -j $(NR_CPUS)
 
 REDIRECT_STDERR     := 2> /dev/null
 
-CC                   = gcc
-LD                   = ld
+CC                  ?= gcc
+LD                  ?= ld
 \t                  := $(info)	$(info)
 
 DEBUG_BUILD          := 1

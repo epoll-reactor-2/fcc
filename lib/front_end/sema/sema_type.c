@@ -123,6 +123,52 @@ static enum data_type type_select_equal_size(enum data_type l, enum data_type r)
     );
 }
 
+/* Integer promotion (C11, 6.3.1.1). */
+static enum data_type type_promoted(enum data_type dt)
+{
+    switch (dt) {
+    case D_T_BOOL:
+    case D_T_CHAR:
+    case D_T_UCHAR:
+    case D_T_SHORT:
+    case D_T_USHORT:
+        return D_T_INT;
+    default:
+        return dt;
+    }
+}
+
+static int type_rank(enum data_type dt)
+{
+    return dt == D_T_LONG || dt == D_T_ULONG ? 2 : 1;
+}
+
+/* Usual arithmetic conversions (C11, 6.3.1.8). Used when one
+   of operands is integer type other than `char` and `int`. */
+static enum data_type type_common(enum data_type l, enum data_type r)
+{
+    if (l == D_T_FLOAT || r == D_T_FLOAT)
+        return D_T_FLOAT;
+
+    l = type_promoted(l);
+    r = type_promoted(r);
+
+    if (l == r)
+        return l;
+
+    bool lu = data_type_is_unsigned(l);
+    bool ru = data_type_is_unsigned(r);
+
+    if (lu == ru)
+        return type_rank(l) > type_rank(r) ? l : r;
+
+    enum data_type u = lu ? l : r;
+    enum data_type s = lu ? r : l;
+
+    /* `long` can represent all values of `unsigned int`. */
+    return type_rank(u) >= type_rank(s) ? u : s;
+}
+
 static enum data_type type_select(enum data_type l, enum data_type r)
 {
     if (data_type_size[l] ==
@@ -141,7 +187,7 @@ static enum data_type type_select(enum data_type l, enum data_type r)
  **********************************************/
 static bool type_is_integral(enum data_type dt)
 {
-    return dt == D_T_CHAR || dt == D_T_INT;
+    return data_type_is_integral(dt);
 }
 
 static bool type_is_arithmetic(enum data_type dt)
@@ -153,8 +199,19 @@ static bool type_is_arithmetic(enum data_type dt)
     case D_T_BOOL:
         return 1;
     default:
-        return 0;
+        return data_type_is_extended(dt);
     }
+}
+
+/* Integer type other than `char` and `int` is involved, which
+   are converted as C requires. */
+static bool type_is_extended_pair(
+    enum data_type l, uint16_t lptr,
+    enum data_type r, uint16_t rptr
+) {
+    return lptr == 0 && rptr == 0
+        && type_is_arithmetic(l) && type_is_arithmetic(r)
+        && (data_type_is_extended(l) || data_type_is_extended(r));
 }
 
 static bool type_is_assign_op(enum token_type op)
@@ -199,6 +256,9 @@ static bool type_integral_convertible(
     enum data_type from, uint16_t from_ptr,
     enum data_type to,   uint16_t to_ptr
 ) {
+    if (from != to && type_is_extended_pair(from, from_ptr, to, to_ptr))
+        return 1;
+
     return from_ptr == 0 && to_ptr == 0 && from != to
         && type_is_integral(from)
         && type_is_integral(to);
@@ -215,7 +275,10 @@ static void type_cast_to(struct ast_node **ast, enum data_type to)
    directly, so promote it to `int`. */
 static void type_promote_char(struct ast_node **ast)
 {
-    if (last_ptr_depth == 0 && last_type == D_T_CHAR) {
+    bool narrow = last_type == D_T_CHAR || last_type == D_T_UCHAR
+               || last_type == D_T_SHORT || last_type == D_T_USHORT;
+
+    if (last_ptr_depth == 0 && narrow) {
         type_cast_to(ast, D_T_INT);
         last_type = D_T_INT;
     }
@@ -262,7 +325,7 @@ static void visit_unary(struct ast_node *ast)
     case TOK_MINUS:
     case TOK_TILDE: /* Fall through. */
         /* Integral promotion of operand. */
-        if (last_ptr_depth == 0 && (last_type == D_T_CHAR || last_type == D_T_BOOL)) {
+        if (last_ptr_depth == 0 && type_promoted(last_type) != last_type) {
             type_cast_to(&unary->operand, D_T_INT);
             last_type = D_T_INT;
         }
@@ -297,7 +360,9 @@ static void visit_conditional(struct ast_node *ast)
     if (l == r || lptr || rptr || !type_is_arithmetic(l) || !type_is_arithmetic(r))
         return;
 
-    last_type = type_select(l, r);
+    last_type = type_is_extended_pair(l, lptr, r, rptr)
+        ? type_common(l, r)
+        : type_select(l, r);
 
     if (l != last_type)
         type_cast_to(&cond->lhs, last_type);
@@ -311,7 +376,7 @@ static void visit_switch(struct ast_node *ast)
 
     visit(&stmt->condition);
     /* Case values are int, condition is promoted as well. */
-    if (last_ptr_depth == 0 && (last_type == D_T_CHAR || last_type == D_T_BOOL))
+    if (last_ptr_depth == 0 && type_promoted(last_type) != last_type)
         type_cast_to(&stmt->condition, D_T_INT);
 
     visit(&stmt->cases);
@@ -349,6 +414,22 @@ static void visit_bin(struct ast_node **ast)
             type_cast_to(&bin->rhs, l);
         last_type = l;
         last_ptr_depth = lptr;
+        return;
+    }
+
+    if (type_is_extended_pair(l, lptr, r, rptr)) {
+        /* Result of shift has type of promoted left operand. */
+        enum data_type c = bin->op == TOK_SHL || bin->op == TOK_SHR
+            ? type_promoted(l)
+            : type_common(l, r);
+
+        if (l != c)
+            type_cast_to(&bin->lhs, c);
+        if (r != c)
+            type_cast_to(&bin->rhs, c);
+
+        last_type = type_is_cmp_op(bin->op) ? D_T_INT : c;
+        last_ptr_depth = 0;
         return;
     }
 
@@ -437,6 +518,10 @@ static void visit_fn_call(struct ast_node *ast)
         enum data_type r = decl->dt;
 
         if (l == r)
+            continue;
+
+        /* String literal is converted to `char *`. */
+        if (l == D_T_STRING && r == D_T_CHAR && decl->ptr_depth == 1)
             continue;
 
         struct ast_node **a = &call_args->stmts[i];

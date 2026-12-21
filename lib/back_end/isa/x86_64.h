@@ -106,6 +106,7 @@
 #define x86_64_i_neg            0xD8
 #define x86_64_i_not            0xD0
 #define x86_64_i_idiv           0xF8
+#define x86_64_i_div            0xF0
 #define x86_64_i_cqo            0x99
 
 #define x86_64_i_ret            0xC3
@@ -121,6 +122,7 @@
 #define x86_64_cc_ae            0x03
 #define x86_64_cc_e             0x04
 #define x86_64_cc_ne            0x05
+#define x86_64_cc_be            0x06
 #define x86_64_cc_a             0x07
 #define x86_64_cc_p             0x0A
 #define x86_64_cc_np            0x0B
@@ -554,6 +556,17 @@ static inline void x86_64_div_rem(bool rem, int32_t dst, int32_t src1, int32_t s
     x86_64_mov(dst, rem ? x86_64_reg_rdx : x86_64_reg_rax);
 }
 
+/* Unsigned division: rdx is zero instead of sign of rax,
+   no overflow is possible. */
+static inline void x86_64_udiv_rem(bool rem, int32_t dst, int32_t src1, int32_t src2)
+{
+    x86_64_mov(x86_64_reg_tmp, src2);
+    x86_64_mov(x86_64_reg_rax, src1);
+    x86_64_zero_reg(x86_64_reg_rdx);
+    x86_64_1reg_op(x86_64_i_div, x86_64_reg_tmp);
+    x86_64_mov(dst, rem ? x86_64_reg_rdx : x86_64_reg_rax);
+}
+
 static inline void x86_64_rel32_op(uint32_t op, int32_t off)
 {
     uint64_t at = back_end_seek();
@@ -640,6 +653,8 @@ static const int x86_64_arg_regs[] = {
 #define back_end_freg_save_bytes        4
 
 #define back_end_max_call_args          6
+/* Offset of 32-bit relative address in call instruction. */
+#define back_end_call_rel_off           1
 #define back_end_max_float_call_args    8
 #define back_end_max_symbols            4096
 #define back_end_max_instrs             8192
@@ -732,6 +747,16 @@ static inline void back_end_native_mod(int dst, int src1, int src2)
     x86_64_div_rem(1, dst, src1, src2);
 }
 
+static inline void back_end_native_divu(int dst, int src1, int src2)
+{
+    x86_64_udiv_rem(0, dst, src1, src2);
+}
+
+static inline void back_end_native_modu(int dst, int src1, int src2)
+{
+    x86_64_udiv_rem(1, dst, src1, src2);
+}
+
 static inline void back_end_native_slt(int dst, int src1, int src2)
 {
     x86_64_3reg_slt_op(x86_64_cc_l, dst, src1, src2);
@@ -797,6 +822,21 @@ static inline void back_end_native_sge(int dst, int src1, int src2)
     x86_64_3reg_slt_op(x86_64_cc_ge, dst, src1, src2);
 }
 
+static inline void back_end_native_sgtu(int dst, int src1, int src2)
+{
+    x86_64_3reg_slt_op(x86_64_cc_a, dst, src1, src2);
+}
+
+static inline void back_end_native_sleu(int dst, int src1, int src2)
+{
+    x86_64_3reg_slt_op(x86_64_cc_be, dst, src1, src2);
+}
+
+static inline void back_end_native_sgeu(int dst, int src1, int src2)
+{
+    x86_64_3reg_slt_op(x86_64_cc_ae, dst, src1, src2);
+}
+
 static inline void back_end_native_seq(int dst, int src1, int src2)
 {
     x86_64_3reg_slt_op(x86_64_cc_e, dst, src1, src2);
@@ -817,6 +857,27 @@ static inline void back_end_native_sext_b(int dst, int src1)
     x86_64_movsxb(dst, src1);
 }
 
+static inline void back_end_native_sext_h(int dst, int src1)
+{
+    x86_64_rr_op(1, 0, x86_64_i_movsxw, dst, src1);
+}
+
+/* Zero-extend the lowest 32 bits: `mov r32, r32` clears the upper half. */
+static inline void back_end_native_zext_w(int dst, int src1)
+{
+    x86_64_rr_op(0, 0, x86_64_i_mov_m_r, dst, src1);
+}
+
+static inline void back_end_native_zext_h(int dst, int src1)
+{
+    x86_64_rr_op(1, 0, x86_64_i_movzxw, dst, src1);
+}
+
+static inline void back_end_native_zext_b(int dst, int src1)
+{
+    x86_64_rr_op(1, 1, x86_64_i_movzxb, dst, src1);
+}
+
 static inline int back_end_jmp_size()
 {
     return x86_64_jmp_size;
@@ -835,6 +896,43 @@ static inline int back_end_branch_far_size()
 static inline void back_end_native_li(int dst, int imm)
 {
     x86_64_setreg32s(dst, imm);
+}
+
+/* `lea dst, [rip + disp32]` and `mov dst, [rip + disp32]`. The
+   displacement is the last 4 bytes of instruction, it is patched
+   or relocated later. */
+static inline void x86_64_pcrel_op(uint8_t op, int dst)
+{
+    uint8_t code[7] = {
+        x86_64_rex_w | (dst >= x86_64_reg_r8 ? 0x04 : 0x00),
+        op,
+        (uint8_t) (0x05 | ((dst & 0x7) << 3)),
+        0, 0, 0, 0
+    };
+    back_end_put(code, sizeof (code));
+}
+
+/* Address of object, which is placed at the known offset
+   from the instruction. */
+static inline void back_end_native_lea_pcrel(int dst)
+{
+    x86_64_pcrel_op(0x8D, dst);
+}
+
+/* Address of object, which is read from global offset
+   table. Used for objects, which may be defined in other
+   module. */
+static inline void back_end_native_ld_pcrel(int dst)
+{
+    x86_64_pcrel_op(0x8B, dst);
+}
+
+static inline void back_end_native_li64(int dst, int64_t imm)
+{
+    if (imm >= INT32_MIN && imm <= INT32_MAX)
+        x86_64_setreg32s(dst, (int32_t) imm);
+    else
+        x86_64_setregw(dst, (uintptr_t) imm);
 }
 
 static inline int back_end_float_return_reg()

@@ -39,6 +39,25 @@ void ir_storage_push(
     hashmap_put(&storage, crc32_string(name), (uint64_t) record);
 }
 
+void ir_storage_push_global(
+    const char     *name,
+    const char     *global,
+    enum data_type  dt,
+    uint64_t        ptr_depth,
+    bool            is_array
+) {
+    struct ir_storage_record *record =
+        weak_calloc(1, sizeof (struct ir_storage_record));
+
+    record->sym_idx = -1;
+    record->dt = dt;
+    record->ptr_depth = ptr_depth;
+    record->global = global;
+    record->is_array = is_array;
+
+    hashmap_put(&storage, crc32_string(name), (uint64_t) record);
+}
+
 struct ir_storage_record *ir_storage_get(const char *name)
 {
     bool ok = 0;

@@ -56,6 +56,10 @@ const char *tok_to_string(enum token_type t)
     case TOK_NORETURN:               return "_Noreturn";
     case TOK_STATIC_ASSERT:          return "_Static_assert";
     case TOK_THREAD_LOCAL:           return "_Thread_local";
+    case TOK_ATTRIBUTE:              return "__attribute__";
+    case TOK_ASM:                    return "__asm__";
+    case TOK_EXTENSION:              return "__extension__";
+    case TOK_BUILTIN_VA_LIST:        return "__builtin_va_list";
     case TOK_CHAR_LITERAL:           return "char literal";
     case TOK_INT_LITERAL:            return "int literal";
     case TOK_FLOAT_LITERAL:          return "float literal";

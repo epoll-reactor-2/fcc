@@ -32,7 +32,21 @@ struct ir_storage_record {
     uint64_t        ptr_depth;
     /** Allocated inside internal hashmap. Not needed to free. */
     struct ir_node *ir;
+    /** Name of object with static storage, which is visible
+        under this name inside function (static local or
+        extern declaration), NULL for local variables. */
+    const char     *global;
+    bool            is_array;
 };
+
+/** Name inside function refers to object with static storage. */
+void ir_storage_push_global(
+    const char     *name,
+    const char     *global,
+    enum data_type  dt,
+    uint64_t        ptr_depth,
+    bool            is_array
+);
 
 void ir_storage_push(
     const char     *name,

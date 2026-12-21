@@ -39,6 +39,24 @@ static void visit_float () { last_indir_lvl = 0; last_dt = D_T_FLOAT; }
 static void visit_string() { last_indir_lvl = 0; last_dt = D_T_STRING; }
 static void visit_bool  () { last_indir_lvl = 0; last_dt = D_T_BOOL; }
 
+static bool is_null_pointer_constant(struct ast_node *ast)
+{
+    while (ast->type == AST_IMPLICIT_CAST)
+        ast = ((struct ast_implicit_cast *) ast->ast)->body;
+
+    return ast->type == AST_INT && ((struct ast_int *) ast->ast)->value == 0;
+}
+
+/* String literal is array of `char`, which is converted
+   to `char *`, when used as value. */
+static void string_as_char_ptr(enum data_type *dt, uint64_t *indir)
+{
+    if (*dt == D_T_STRING) {
+        *dt = D_T_CHAR;
+        *indir = 1;
+    }
+}
+
 static void visit_implicit_cast(struct ast_node *ast)
 {
     struct ast_implicit_cast *cast = ast->ast;
@@ -69,7 +87,11 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
         case D_T_CHAR:
         case D_T_FLOAT: /* Fall through. */
             last_dt = D_T_INT;
-        default: break;
+            break;
+        default:
+            if (data_type_is_extended(t))
+                last_dt = D_T_INT;
+            break;
         }
         /* Fall through. */
     case TOK_PLUS:
@@ -80,8 +102,7 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
     case TOK_DIV_ASSIGN:
     case TOK_PLUS_ASSIGN:
     case TOK_MINUS_ASSIGN: /* Fall through. */
-        are_correct |= t == D_T_INT;
-        are_correct |= t == D_T_CHAR;
+        are_correct |= data_type_is_integral(t);
         are_correct |= t == D_T_BOOL;
         are_correct |= t == D_T_FLOAT;
         break;
@@ -98,8 +119,7 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
     case TOK_XOR_ASSIGN:
     case TOK_SHL_ASSIGN:
     case TOK_SHR_ASSIGN: /* Fall through. */
-        are_correct |= t == D_T_INT;
-        are_correct |= t == D_T_CHAR;
+        are_correct |= data_type_is_integral(t);
         are_correct |= t == D_T_BOOL;
         break;
     default:
@@ -115,17 +135,31 @@ static void visit_binary(struct ast_node *ast)
 
     visit(stmt->lhs);
     enum data_type l_dt = last_dt;
-    uint16_t l_indir_lvl = last_indir_lvl;
+    uint64_t l_indir_lvl = last_indir_lvl;
 
     visit(stmt->rhs);
     enum data_type r_dt = last_dt;
-    uint16_t r_indir_lvl = last_indir_lvl;
+    uint64_t r_indir_lvl = last_indir_lvl;
+
+    string_as_char_ptr(&l_dt, &l_indir_lvl);
+    string_as_char_ptr(&r_dt, &r_indir_lvl);
+
+    /* Integer constant 0 is null pointer (C11, 6.3.2.3). */
+    if (l_indir_lvl > 0 && r_indir_lvl == 0 && is_null_pointer_constant(stmt->rhs)) {
+        r_dt = l_dt;
+        r_indir_lvl = l_indir_lvl;
+    }
+    if (r_indir_lvl > 0 && l_indir_lvl == 0 && is_null_pointer_constant(stmt->lhs)) {
+        l_dt = r_dt;
+        l_indir_lvl = r_indir_lvl;
+    }
 
     bool are_same = false;
     are_same |= l_dt == D_T_BOOL  && r_dt == D_T_BOOL;
     are_same |= l_dt == D_T_CHAR  && r_dt == D_T_CHAR;
     are_same |= l_dt == D_T_FLOAT && r_dt == D_T_FLOAT;
     are_same |= l_dt == D_T_INT   && r_dt == D_T_INT;
+    are_same |= l_dt == r_dt && data_type_is_extended(l_dt);
 
     if (l_indir_lvl == 0 && r_indir_lvl == 0) {
         bool correct_ops = correct_bin_ops(stmt->op, l_dt);
@@ -160,7 +194,7 @@ static void visit_unary(struct ast_node *ast)
     switch (stmt->op) {
     case TOK_INC:
     case TOK_DEC: /* Fall through. */
-        if (dt != D_T_CHAR && dt != D_T_INT)
+        if (!data_type_is_integral(dt))
             weak_compile_error(
                 ast->line_no,
                 ast->col_no,
@@ -184,7 +218,7 @@ static void visit_unary(struct ast_node *ast)
     case TOK_MINUS:
     case TOK_TILDE: /* Fall through. */
         if (last_indir_lvl > 0 || !(
-            dt == D_T_INT || dt == D_T_CHAR || dt == D_T_BOOL ||
+            data_type_is_integral(dt) || dt == D_T_BOOL ||
             (dt == D_T_FLOAT && stmt->op == TOK_MINUS)
         ))
             weak_compile_error(
@@ -250,9 +284,11 @@ static void visit_array_decl(struct ast_node *ast)
             );
     }
 
-    ast_storage_push_typed(&storage, decl->name, decl->dt, decl->ptr_depth, ast);
+    /* Array is converted to pointer to its first element,
+       when used as value (C11, 6.3.2.1). */
+    ast_storage_push_typed(&storage, decl->name, decl->dt, decl->ptr_depth + dimensions->size, ast);
     last_dt = decl->dt;
-    last_indir_lvl = decl->ptr_depth;
+    last_indir_lvl = decl->ptr_depth + dimensions->size;
 }
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -325,7 +361,7 @@ static void visit_array_access(struct ast_node *ast)
     struct ast_compound *enclosure = stmt->indices->ast;
     for (uint64_t i = 0; i < enclosure->size; ++i) {
         visit(enclosure->stmts[i]);
-        if (last_dt != D_T_INT)
+        if (!data_type_is_integral(last_dt))
             weak_compile_error(
                 enclosure->stmts[i]->line_no,
                 enclosure->stmts[i]->col_no,
@@ -334,7 +370,12 @@ static void visit_array_access(struct ast_node *ast)
             );
     }
 
+    /* Each subscript removes one level of indirection of array
+       or pointer, element of `char *a[2]` is `char *`. */
+    uint16_t depth = ast_storage_lookup(&storage, stmt->name)->ptr_depth;
+
     last_dt = decl_dt;
+    last_indir_lvl = depth >= enclosure->size ? depth - enclosure->size : 0;
 }
 
 static void require_last_dt_convertible_to_bool(struct ast_node *location)
@@ -346,6 +387,8 @@ static void require_last_dt_convertible_to_bool(struct ast_node *location)
     case D_T_FLOAT:
         break;
     default:
+        if (data_type_is_extended(dt))
+            break;
         weak_compile_error(
             location->line_no,
             location->col_no,
@@ -408,7 +451,7 @@ static void visit_switch(struct ast_node *ast)
 {
     struct ast_switch *stmt = ast->ast;
     visit(stmt->condition);
-    if (last_indir_lvl > 0 || last_dt != D_T_INT)
+    if (last_indir_lvl > 0 || !data_type_is_integral(last_dt))
         weak_compile_error(
             ast->line_no,
             ast->col_no,
@@ -489,13 +532,25 @@ static void visit_fn_call(struct ast_node *ast)
     );
 
     for (uint64_t i = 0; i < call_args->size; ++i) {
-        visit(fun_args->stmts[i]);
-        enum data_type l_dt = last_dt;
-        uint64_t l_indir_lvl = last_indir_lvl;
+        /* Type of parameter. It is not visited as declaration,
+           since it would hide variable of the same name in
+           current scope. */
+        struct ast_node *param = fun_args->stmts[i];
+        enum data_type l_dt = D_T_UNKNOWN;
+        uint64_t l_indir_lvl = 0;
+        if (param->type == AST_VAR_DECL) {
+            l_dt = ((struct ast_var_decl *) param->ast)->dt;
+            l_indir_lvl = ((struct ast_var_decl *) param->ast)->ptr_depth;
+        } else {
+            l_dt = ((struct ast_array_decl *) param->ast)->dt;
+            l_indir_lvl = ((struct ast_array_decl *) param->ast)->ptr_depth;
+        }
 
         visit(call_args->stmts[i]);
         enum data_type r_dt = last_dt;
         uint64_t r_indir_lvl = last_indir_lvl;
+
+        string_as_char_ptr(&r_dt, &r_indir_lvl);
 
         if (l_dt != r_dt)
             weak_compile_error(
@@ -537,7 +592,9 @@ static void visit_fn_decl(struct ast_node *ast)
         visit(args->stmts[i]);
 
     visit(decl->body);
-    if (dt != D_T_VOID && dt != last_return_dt)
+    bool string_ret = last_return_dt == D_T_STRING && dt == D_T_CHAR && decl->ptr_depth == 1;
+
+    if (dt != D_T_VOID && dt != last_return_dt && !string_ret)
         weak_compile_error(
             ast->line_no,
             ast->col_no,

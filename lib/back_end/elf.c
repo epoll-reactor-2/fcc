@@ -190,7 +190,8 @@ static uint16_t emit_phdrs(uint64_t text_size)
 
     struct elf_phdr phdr = {
         .type   = PT_LOAD,
-        .flags  = PF_R | PF_X,
+        /* Objects with static storage follow the code. */
+        .flags  = PF_R | PF_W | PF_X,
         .off    = ELF_PHDR_ALIGN,
         .vaddr  = ELF_ENTRY_ADDR,
         .paddr  = ELF_ENTRY_ADDR,
@@ -382,6 +383,11 @@ static void emit_fhdr(
     };
 
     emit_bytes(0x00, &fhdr);
+}
+
+uint64_t elf_text_vaddr()
+{
+    return ELF_ENTRY_ADDR;
 }
 
 void elf_init(struct elf_entry *e)

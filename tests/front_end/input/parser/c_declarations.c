@@ -8,7 +8,7 @@
 //      VarDecl <line:115, col:5> float `re`
 //      VarDecl <line:116, col:5> float `im`
 //  FunctionProtoDecl <line:121, col:1>
-//    FunctionProtoRetType <line:121, col:1> int
+//    FunctionProtoRetType <line:121, col:1> static int
 //    FunctionProtoName <line:121, col:1> `f`
 //    FunctionProtoArgs <line:121, col:1>
 //  FunctionProtoDecl <line:122, col:1>
@@ -19,7 +19,7 @@
 //        VarDecl <line:122, col:14> int ``
 //        VarDecl <line:122, col:19> char * ``
 //  FunctionDecl <line:124, col:1>
-//    FunctionDeclRetType <line:124, col:1> int
+//    FunctionDeclRetType <line:124, col:1> static int
 //    FunctionDeclName <line:124, col:1> `f`
 //    FunctionDeclArgs <line:124, col:1>
 //    FunctionDeclBody <line:124, col:1>
@@ -30,7 +30,7 @@
 //          Prefix UnaryOperator <line:125, col:29> &
 //            Symbol <line:125, col:30> `a`
 //        ArrayDecl <line:125, col:5> int [2][3] `c`
-//        VarDecl <line:126, col:5> int `ll`
+//        VarDecl <line:126, col:5> long `ll`
 //          Number <line:126, col:20> 1
 //        VarDecl <line:127, col:5> char `sc`
 //          CharLiteral <line:127, col:22> 'c'
