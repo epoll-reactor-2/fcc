@@ -13,7 +13,6 @@
 #include "util/hashmap.h"
 #include "util/vector.h"
 #include <assert.h>
-#include <stdio.h>
 #include <string.h>
 
 static void assigns_collect(struct ir_fn_decl *decl, hashmap_t *out)
@@ -70,8 +69,9 @@ static uint64_t ir_max_instr_idx(struct ir_fn_decl *decl)
     uint64_t        max = 0;
 
     while (it) {
-        if (it->instr_idx > max)
+        if (it->instr_idx > max) {
             max = it->instr_idx;
+        }
         it = it->next;
     }
 
@@ -85,8 +85,9 @@ static uint64_t ir_max_instr_idx(struct ir_fn_decl *decl)
    join point. */
 static struct ir_node *ir_phi_chain_head(struct ir_node *join)
 {
-    while (join->prev && join->prev->type == IR_PHI)
+    while (join->prev && join->prev->type == IR_PHI) {
         join = join->prev;
+    }
 
     return join;
 }
@@ -119,10 +120,11 @@ static void ir_insert_before(
     new->next = curr;
     curr->prev = new;
 
-    if (prev)
+    if (prev) {
         prev->next = new;
-    else
+    } else {
         decl->body = new;
+    }
 
     /* 2. CFG. `new` steals predecessors of `curr`. */
     vector_foreach(curr->cfg.preds, i) {
@@ -146,8 +148,9 @@ static void ir_insert_before(
 
     if (idom && idom != curr) {
         vector_foreach(idom->idom_back, i) {
-            if (vector_at(idom->idom_back, i) == curr)
+            if (vector_at(idom->idom_back, i) == curr) {
                 idom->idom_back.data[i] = new;
+            }
         }
         new->idom = idom;
     } else {
@@ -160,46 +163,42 @@ static void ir_insert_before(
 }
 
 /* This function implements algorithm given in
-   https://c9x.me/compile/bib/ssa.pdf */
+   https://c9x.me/compile/bib/ssa.pdf
+
+   DomFrontPlus and Work of the paper are arrays indexed by
+   instruction index, which keep the number of the symbol iteration
+   (`iter`), when node was put there. So they are not cleared for
+   each symbol, which would cost O(symbols * instructions). Nodes,
+   which are indexed, are statements of the function before phi
+   insertion: assignments and their dominance frontiers. */
 static void phi_insert(
     struct ir_fn_decl *decl,
     /* Key:   sym_idx
        Value: array of ir's */
     hashmap_t *assigns
 ) {
-    /* Key:   ir
-       Value: 1 | 0 */
-    hashmap_t       dom_fron_plus = {0};
-    /* Key:   ir
-       Value: 1 | 0 */
-    hashmap_t       work          = {0};
     ir_vector_t     w             = {0};
     /* Phi nodes are not produced by the IR generator, so they have no
        instruction index yet. Hand out indices which do not collide
        with the existing ones. */
     uint64_t        phi_instr_idx = ir_max_instr_idx(decl);
+    uint64_t        instrs        = phi_instr_idx + 1;
+    uint64_t       *has_phi       = weak_calloc(instrs, sizeof (uint64_t));
+    uint64_t       *work          = weak_calloc(instrs, sizeof (uint64_t));
+    uint64_t        iter          = 0;
 
     hashmap_foreach(assigns, sym_idx, __list) {
-        hashmap_reset(&dom_fron_plus, 256);
-        hashmap_reset(&work, 256);
         /* `w` vector generally can be left uncleared, since algorithm
            assumes that we do something while it not empty. So now it
            guaranteed to be empty. */
-
         ir_vector_t *assign_list = (ir_vector_t *) __list;
 
-        struct ir_node *it = decl->body;
-        while (it) {
-            hashmap_put(&dom_fron_plus, (uint64_t) it, 0);
-            hashmap_put(&work, (uint64_t) it, 0);
-            it = it->next;
-        }
+        ++iter;
 
         vector_foreach(*assign_list, i) {
             struct ir_node *x = vector_at(*assign_list, i);
-            uint64_t x_addr = (uint64_t) x;
 
-            hashmap_put(&work, x_addr, 1);
+            work[x->instr_idx] = iter;
             vector_push_back(w, x);
         }
 
@@ -209,62 +208,76 @@ static void phi_insert(
 
             vector_foreach(x->df, i) {
                 struct ir_node *y = vector_at(x->df, i);
-                uint64_t y_addr = (uint64_t) y;
 
-                bool ok = 0;
-                uint64_t got = hashmap_get(&dom_fron_plus, y_addr, &ok);
-                if (ok && got == 0) {
-                    /* Operands of the phi node are the control flow
-                       predecessors of the join point. */
-                    struct ir_node *head = ir_phi_chain_head(y);
-                    uint64_t       *preds = NULL;
-                    uint64_t        preds_cnt = head->cfg.preds.count;
+                assert(y->instr_idx < instrs);
+                if (has_phi[y->instr_idx] == iter)
+                    continue;
 
-                    if (preds_cnt < 2) {
-                        /* Not a join point (anymore): nothing to merge. */
-                        hashmap_put(&dom_fron_plus, y_addr, 1);
-                        continue;
-                    }
+                /* Operands of the phi node are the control flow
+                   predecessors of the join point. */
+                struct ir_node *head = ir_phi_chain_head(y);
+                uint64_t       *preds = NULL;
+                uint64_t        preds_cnt = head->cfg.preds.count;
 
-                    preds = weak_calloc(preds_cnt, sizeof (uint64_t));
+                has_phi[y->instr_idx] = iter;
 
-                    vector_foreach(head->cfg.preds, pred_i)
-                        preds[pred_i] = vector_at(head->cfg.preds, pred_i)->instr_idx;
+                if (preds_cnt < 2) {
+                    /* Not a join point (anymore): nothing to merge. */
+                    continue;
+                }
 
-                    struct ir_node *phi = ir_phi_init(sym_idx, preds, preds_cnt);
+                preds = weak_calloc(preds_cnt, sizeof (uint64_t));
 
-                    weak_free(preds);
+                vector_foreach(head->cfg.preds, pred_i)
+                    preds[pred_i] = vector_at(head->cfg.preds, pred_i)->instr_idx;
 
-                    phi->instr_idx = ++phi_instr_idx;
+                struct ir_node *phi = ir_phi_init(sym_idx, preds, preds_cnt);
 
-                    ir_insert_before(decl, head, phi);
-                    memcpy(&phi->meta, &y->meta, sizeof (struct meta));
-                    hashmap_put(&dom_fron_plus, y_addr, 1);
+                weak_free(preds);
 
-                    ok = 0;
-                    uint64_t val = hashmap_get(&work, y_addr, &ok);
-                    if (ok && val == 0) {
-                        hashmap_put(&work, y_addr, 1);
-                        vector_push_back(w, y);
-                    }
+                phi->instr_idx = ++phi_instr_idx;
+
+                ir_insert_before(decl, head, phi);
+                memcpy(&phi->meta, &y->meta, sizeof (struct meta));
+
+                if (work[y->instr_idx] != iter) {
+                    work[y->instr_idx] = iter;
+                    vector_push_back(w, y);
                 }
             }
         }
     }
 
     vector_free(w);
-    hashmap_destroy(&work);
-    hashmap_destroy(&dom_fron_plus);
+    weak_free(has_phi);
+    weak_free(work);
 }
 
-/* Stack of SSA indices of the symbol being renamed. Top of the stack
-   is the version which is live at the current point of the traversal. */
+/* Stack of SSA indices of a symbol. Top of the stack is the version
+   which is live at the current point of the traversal. */
 typedef vector_t(uint64_t) ssa_stack_t;
 
-static uint64_t ssa_idx;
+/* Renaming of all symbols of a function in one walk over the
+   dominator tree (Cytron et al., "Search"). Symbols are renamed
+   only if they are assigned in the function. */
+struct ssa_rename_state {
+    uint64_t      syms;
+    /** Symbol is assigned in the function, so it is renamed. */
+    bool         *renamed;
+    ssa_stack_t  *stacks;
+    /** Next SSA index of each symbol. */
+    uint64_t     *versions;
+};
 
-static uint64_t ssa_stack_top(ssa_stack_t *stack)
+static bool ssa_renamed(struct ssa_rename_state *st, uint64_t sym_idx)
 {
+    return sym_idx < st->syms && st->renamed[sym_idx];
+}
+
+static uint64_t ssa_stack_top(struct ssa_rename_state *st, uint64_t sym_idx)
+{
+    ssa_stack_t *stack = &st->stacks[sym_idx];
+
     /* Empty stack means a use of an uninitialized variable. Keep it
        deterministic instead of reading out of bounds. */
     if (stack->count == 0)
@@ -273,68 +286,77 @@ static uint64_t ssa_stack_top(ssa_stack_t *stack)
     return vector_back(*stack);
 }
 
-static void ssa_stack_push(ssa_stack_t *stack, uint64_t idx)
+/* New version of the symbol, defined by phi node or store. */
+static uint64_t ssa_define(struct ssa_rename_state *st, uint64_t sym_idx)
 {
-    vector_push_back(*stack, idx);
+    uint64_t idx = st->versions[sym_idx]++;
+    vector_push_back(st->stacks[sym_idx], idx);
+    return idx;
 }
 
-static void ssa_rename_sym(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+static void ssa_rename_sym(struct ir_node *ir, struct ssa_rename_state *st)
 {
     if (!ir || ir->type != IR_SYM)
         return;
 
     struct ir_sym *sym = ir->ir;
-    if (sym->idx == sym_idx)
-        sym->ssa_idx = ssa_stack_top(stack);
+    if (ssa_renamed(st, sym->idx))
+        sym->ssa_idx = ssa_stack_top(st, sym->idx);
 }
 
-static void ssa_rename_bin(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+static void ssa_rename_bin(struct ir_node *ir, struct ssa_rename_state *st)
 {
-    if (!ir)
-        return;
-
-    if (ir->type == IR_SYM) {
-        ssa_rename_sym(ir, sym_idx, stack);
+    if (!ir) {
         return;
     }
 
-    if (ir->type != IR_BIN)
+    if (ir->type == IR_SYM) {
+        ssa_rename_sym(ir, st);
         return;
+    }
+
+    if (ir->type != IR_BIN) {
+        return;
+    }
 
     struct ir_bin *bin = ir->ir;
-    ssa_rename_bin(bin->lhs, sym_idx, stack);
-    ssa_rename_bin(bin->rhs, sym_idx, stack);
+    ssa_rename_bin(bin->lhs, st);
+    ssa_rename_bin(bin->rhs, st);
 }
 
-static void ssa_rename_cond(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+static void ssa_rename_cond(struct ir_node *ir, struct ssa_rename_state *st)
 {
     struct ir_cond *cond = ir->ir;
-    ssa_rename_bin(cond->cond, sym_idx, stack);
+    ssa_rename_bin(cond->cond, st);
 }
 
-static void ssa_rename_fn_call(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+static void ssa_rename_fn_call(struct ir_node *ir, struct ssa_rename_state *st)
 {
     struct ir_fn_call *call = ir->ir;
     struct ir_node    *arg  = call->args;
 
     while (arg) {
-        ssa_rename_bin(arg, sym_idx, stack);
+        ssa_rename_bin(arg, st);
         arg = arg->next;
     }
 }
 
-static void ssa_rename_phi(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+/* Symbol, which is defined by phi node, or IR_NO_SSA_IDX. */
+static uint64_t ssa_rename_phi(struct ir_node *ir, struct ssa_rename_state *st)
 {
     struct ir_phi *phi = ir->ir;
 
     /* Phi node is a definition of the symbol, hence a new version. */
-    if (phi->sym_idx == sym_idx) {
-        phi->ssa_idx = ssa_idx++;
-        ssa_stack_push(stack, phi->ssa_idx);
+    if (!ssa_renamed(st, phi->sym_idx)) {
+        return IR_NO_SSA_IDX;
     }
+
+    phi->ssa_idx = ssa_define(st, phi->sym_idx);
+    return phi->sym_idx;
 }
 
-static void ssa_rename_store(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+/* Symbol, which is defined by store, or IR_NO_SSA_IDX. */
+static uint64_t ssa_rename_store(struct ir_node *ir, struct ssa_rename_state *st)
 {
     struct ir_store *store = ir->ir;
 
@@ -342,42 +364,47 @@ static void ssa_rename_store(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *
     switch (store->body->type) {
     case IR_BIN:
     case IR_SYM:
-        ssa_rename_bin(store->body, sym_idx, stack);
+        ssa_rename_bin(store->body, st);
         break;
     case IR_FN_CALL:
-        ssa_rename_fn_call(store->body, sym_idx, stack);
+        ssa_rename_fn_call(store->body, st);
         break;
     default:
         break;
     }
 
-    if (store->idx->type == IR_SYM) {
-        struct ir_sym *sym = store->idx->ir;
-
-        /* `*p = x` reads `p`, it does not define it. */
-        if (sym->deref) {
-            ssa_rename_sym(store->idx, sym_idx, stack);
-            return;
-        }
-
-        if (sym->idx == sym_idx) {
-            sym->ssa_idx = ssa_idx++;
-            ssa_stack_push(stack, sym->ssa_idx);
-        }
+    if (store->idx->type != IR_SYM) {
+        return IR_NO_SSA_IDX;
     }
+
+    struct ir_sym *sym = store->idx->ir;
+
+    /* `*p = x` reads `p`, it does not define it. */
+    if (sym->deref) {
+        ssa_rename_sym(store->idx, st);
+        return IR_NO_SSA_IDX;
+    }
+
+    if (!ssa_renamed(st, sym->idx)) {
+        return IR_NO_SSA_IDX;
+    }
+
+    sym->ssa_idx = ssa_define(st, sym->idx);
+    return sym->idx;
 }
 
-static void ssa_rename_ret(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+static void ssa_rename_ret(struct ir_node *ir, struct ssa_rename_state *st)
 {
     struct ir_ret *ret = ir->ir;
 
-    if (ret->body)
-        ssa_rename_bin(ret->body, sym_idx, stack);
+    if (ret->body) {
+        ssa_rename_bin(ret->body, st);
+    }
 }
 
 /* Fill the operand of each phi node of the join points reachable from
    `ir` with the version which is live at the end of `ir`. */
-static void ssa_rename_phi_operands(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack)
+static void ssa_rename_phi_operands(struct ir_node *ir, struct ssa_rename_state *st)
 {
     vector_foreach(ir->cfg.succs, i) {
         struct ir_node *it = vector_at(ir->cfg.succs, i);
@@ -385,10 +412,11 @@ static void ssa_rename_phi_operands(struct ir_node *ir, uint64_t sym_idx, ssa_st
         while (it && it->type == IR_PHI) {
             struct ir_phi *phi = it->ir;
 
-            if (phi->sym_idx == sym_idx) {
+            if (ssa_renamed(st, phi->sym_idx)) {
                 for (uint64_t j = 0; j < phi->args_count; ++j) {
-                    if (phi->args[j].instr_idx == ir->instr_idx)
-                        phi->args[j].ssa_idx = ssa_stack_top(stack);
+                    if (phi->args[j].instr_idx == ir->instr_idx) {
+                        phi->args[j].ssa_idx = ssa_stack_top(st, phi->sym_idx);
+                    }
                 }
             }
 
@@ -397,51 +425,91 @@ static void ssa_rename_phi_operands(struct ir_node *ir, uint64_t sym_idx, ssa_st
     }
 }
 
-static void ssa_rename(struct ir_node *ir, uint64_t sym_idx, ssa_stack_t *stack, bool *visited)
+/* Rename uses and definitions of a statement. Symbol, which it
+   defines, is returned, or IR_NO_SSA_IDX. */
+static uint64_t ssa_rename_stmt(struct ir_node *ir, struct ssa_rename_state *st)
 {
-    if (visited[ir->instr_idx])
-        return;
-
-    visited[ir->instr_idx] = 1;
-
-    /* Number of versions pushed by this statement. Everything pushed
-       here is live only inside the subtree of the dominator tree. */
-    uint64_t depth = stack->count;
+    uint64_t defined = IR_NO_SSA_IDX;
 
     switch (ir->type) {
     case IR_PHI:
-        ssa_rename_phi(ir, sym_idx, stack);
+        defined = ssa_rename_phi(ir, st);
         break;
     case IR_COND:
-        ssa_rename_cond(ir, sym_idx, stack);
+        ssa_rename_cond(ir, st);
         break;
     case IR_STORE:
-        ssa_rename_store(ir, sym_idx, stack);
+        defined = ssa_rename_store(ir, st);
         break;
     case IR_RET:
-        ssa_rename_ret(ir, sym_idx, stack);
+        ssa_rename_ret(ir, st);
         break;
     case IR_FN_CALL:
-        ssa_rename_fn_call(ir, sym_idx, stack);
+        ssa_rename_fn_call(ir, st);
         break;
     default:
         break;
     }
 
-    /* 1. Rename operands of the phi nodes of the successors. */
-    ssa_rename_phi_operands(ir, sym_idx, stack);
+    /* Operands of the phi nodes of the successors. */
+    ssa_rename_phi_operands(ir, st);
+    return defined;
+}
 
-    /* 2. Call recursive for dominator tree children. */
-    vector_foreach(ir->idom_back, i) {
-        struct ir_node *submissive = vector_at(ir->idom_back, i);
+/* Node of the dominator tree being walked. */
+struct ssa_frame {
+    struct ir_node *ir;
+    /** Next child in `idom_back`. */
+    uint64_t        child;
+    /** Symbol, which version is popped, when subtree is done. */
+    uint64_t        defined;
+};
 
-        if (submissive != ir)
-            ssa_rename(submissive, sym_idx, stack, visited);
+/* Preorder walk of the dominator tree. Dominator tree is built of
+   statements, so straight line code makes chain as deep as the
+   function is long. Walk is iterative, it would overflow stack
+   otherwise. Version, which a statement defines, is live only in
+   its subtree. */
+static void ssa_rename(struct ir_node *root, struct ssa_rename_state *st, bool *visited)
+{
+    vector_t(struct ssa_frame) frames = {0};
+
+    visited[root->instr_idx] = 1;
+    vector_push_back(frames, ((struct ssa_frame) {
+        .ir      = root,
+        .child   = 0,
+        .defined = ssa_rename_stmt(root, st)
+    }));
+
+    while (frames.count > 0) {
+        struct ssa_frame *f  = &vector_back(frames);
+        struct ir_node   *ir = f->ir;
+
+        if (f->child < ir->idom_back.count) {
+            struct ir_node *submissive = vector_at(ir->idom_back, f->child++);
+
+            if (submissive == ir || visited[submissive->instr_idx]) {
+                continue;
+            }
+
+            visited[submissive->instr_idx] = 1;
+            /* `f` is invalid after push. */
+            uint64_t defined = ssa_rename_stmt(submissive, st);
+            vector_push_back(frames, ((struct ssa_frame) {
+                .ir      = submissive,
+                .child   = 0,
+                .defined = defined
+            }));
+            continue;
+        }
+
+        if (f->defined != IR_NO_SSA_IDX) {
+            vector_pop_back(st->stacks[f->defined]);
+        }
+        vector_pop_back(frames);
     }
 
-    /* 3. Pop versions defined by this statement. */
-    while (stack->count > depth)
-        vector_pop_back(*stack);
+    vector_free(frames);
 }
 
 void ir_ssa_build(struct ir_unit *unit)
@@ -451,8 +519,7 @@ void ir_ssa_build(struct ir_unit *unit)
         struct ir_fn_decl *decl = it->ir;
         /* Key:   sym_idx
            Value: array of ir's */
-        hashmap_t assigns     = {0};
-        ssa_stack_t ssa_stack = {0};
+        hashmap_t assigns = {0};
 
         assigns_collect(decl, &assigns);
 
@@ -460,21 +527,37 @@ void ir_ssa_build(struct ir_unit *unit)
         ir_dominance_frontier(decl);
         phi_insert(decl, &assigns);
 
-        uint64_t  instrs  = ir_max_instr_idx(decl) + 1;
-        bool     *visited = weak_calloc(instrs, sizeof (bool));
+        struct ssa_rename_state st = {0};
 
         hashmap_foreach(&assigns, sym_idx, __) {
             (void) __;
-
-            memset(visited, 0, instrs * sizeof (bool));
-            vector_clear(ssa_stack);
-            ssa_idx = 0;
-
-            ssa_rename(decl->body, sym_idx, &ssa_stack, visited);
+            if (sym_idx + 1 > st.syms)
+                st.syms = sym_idx + 1;
         }
 
+        st.renamed  = weak_calloc(st.syms + 1, sizeof (bool));
+        st.stacks   = weak_calloc(st.syms + 1, sizeof (ssa_stack_t));
+        st.versions = weak_calloc(st.syms + 1, sizeof (uint64_t));
+
+        hashmap_foreach(&assigns, sym_idx, __) {
+            (void) __;
+            st.renamed[sym_idx] = 1;
+        }
+
+        uint64_t  instrs  = ir_max_instr_idx(decl) + 1;
+        bool     *visited = weak_calloc(instrs, sizeof (bool));
+
+        if (decl->body && st.syms > 0) {
+            ssa_rename(decl->body, &st, visited);
+        }
+
+        for (uint64_t i = 0; i < st.syms; ++i) {
+            vector_free(st.stacks[i]);
+        }
+        weak_free(st.stacks);
+        weak_free(st.renamed);
+        weak_free(st.versions);
         weak_free(visited);
-        vector_free(ssa_stack);
 
         it = it->next;
 
@@ -487,8 +570,9 @@ void ir_ssa_build(struct ir_unit *unit)
  **********************************************/
 static void ssa_reset_expr(struct ir_node *ir)
 {
-    if (!ir)
+    if (!ir) {
         return;
+    }
 
     switch (ir->type) {
     case IR_SYM: {
@@ -520,8 +604,9 @@ static void ssa_reset_expr(struct ir_node *ir)
     }
     case IR_FN_CALL: {
         struct ir_fn_call *call = ir->ir;
-        for (struct ir_node *arg = call->args; arg; arg = arg->next)
+        for (struct ir_node *arg = call->args; arg; arg = arg->next) {
             ssa_reset_expr(arg);
+        }
         break;
     }
     default:
@@ -559,15 +644,17 @@ static void ssa_destroy(struct ir_fn_decl *decl)
 static bool ssa_computed(struct ir_fn_decl *decl)
 {
     for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (it->type == IR_PHI)
+        if (it->type == IR_PHI) {
             return 1;
+        }
 
         if (it->type == IR_STORE) {
             struct ir_store *store = it->ir;
             struct ir_sym   *sym   = store->idx->ir;
 
-            if (!sym->deref && sym->ssa_idx != IR_NO_SSA_IDX)
+            if (!sym->deref && sym->ssa_idx != IR_NO_SSA_IDX) {
                 return 1;
+            }
         }
     }
 
@@ -576,8 +663,9 @@ static bool ssa_computed(struct ir_fn_decl *decl)
 
 void ir_ssa_destroy(struct ir_unit *unit)
 {
-    for (struct ir_node *it = unit->fn_decls; it; it = it->next)
+    for (struct ir_node *it = unit->fn_decls; it; it = it->next) {
         ssa_destroy(it->ir);
+    }
 
     ir_cfg_build(unit);
 }
@@ -586,13 +674,15 @@ void ir_ssa_restore(struct ir_unit *unit)
 {
     bool ssa = 0;
 
-    for (struct ir_node *it = unit->fn_decls; it; it = it->next)
+    for (struct ir_node *it = unit->fn_decls; it; it = it->next) {
         ssa |= ssa_computed(it->ir);
+    }
 
-    if (ssa)
+    if (ssa) {
         ir_ssa_rebuild(unit);
-    else
+    } else {
         ir_ssa_destroy(unit);
+    }
 }
 
 void ir_ssa_rebuild(struct ir_unit *unit)

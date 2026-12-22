@@ -369,8 +369,9 @@ static bool expr_invariant(
     case IR_SYM: {
         struct ir_node *def = def_of(defs, ir->ir);
 
-        if (!def)
+        if (!def) {
             return 1;
+        }
 
         return !in_loop[def->instr_idx];
     }
@@ -389,32 +390,37 @@ static bool expr_invariant(
 static bool stmt_movable(
     struct ir_node *ir,
     struct ir_node *latch,
-    bool           *in_loop
+    const bool     *in_loop
 ) {
     /* Hoist only what the loop executes on every iteration. A
        statement guarded by a condition inside the loop stays where it
        is: moving it would make it run on iterations which used to
        skip it. */
-    if (!ir_dominates(ir, latch))
+    if (!ir_dominates(ir, latch)) {
         return 0;
+    }
 
     /* Exactly one successor, the following statement. Holds for
        declarations and stores, not for jumps and conditions. */
-    if (ir->cfg.succs.count != 1)
+    if (ir->cfg.succs.count != 1) {
         return 0;
+    }
 
-    if (vector_at(ir->cfg.succs, 0) != ir->next)
+    if (vector_at(ir->cfg.succs, 0) != ir->next) {
         return 0;
+    }
 
     /* Every path into the statement must come from inside the loop.
        Otherwise it is a join of a path which bypasses the loop, and
        moving it would alter that path as well. */
-    if (ir->cfg.preds.count == 0)
+    if (ir->cfg.preds.count == 0) {
         return 0;
+    }
 
     vector_foreach(ir->cfg.preds, i) {
-        if (!in_loop[vector_at(ir->cfg.preds, i)->instr_idx])
+        if (!in_loop[vector_at(ir->cfg.preds, i)->instr_idx]) {
             return 0;
+        }
     }
 
     return 1;
@@ -425,8 +431,9 @@ static bool stmt_movable(
    which no back end of this compiler executes. */
 static bool expr_uses_sym(struct ir_node *ir, uint64_t sym_idx)
 {
-    if (!ir)
+    if (!ir) {
         return 0;
+    }
 
     switch (ir->type) {
     case IR_SYM: {
@@ -466,8 +473,9 @@ static bool stmt_uses_sym(struct ir_node *ir, uint64_t sym_idx)
         struct ir_node    *arg  = call->args;
 
         while (arg) {
-            if (expr_uses_sym(arg, sym_idx))
+            if (expr_uses_sym(arg, sym_idx)) {
                 return 1;
+            }
             arg = arg->next;
         }
 
