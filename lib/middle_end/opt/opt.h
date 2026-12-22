@@ -137,4 +137,6 @@ void ir_opt(struct ir_unit *ir);
          nothing is done. */
 void ir_opt_data_flow(struct ir_unit *ir);
 
+void ir_opt_coalesce(struct ir_unit *ir);
+
 #endif // WEAK_COMPILER_MIDDLE_END_OPT_H

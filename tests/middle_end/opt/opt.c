@@ -164,61 +164,47 @@ int run_combined(const char *dir)
 
 int main()
 {
-#if 1
     opt_fn = ir_opt_fold;
     if (run("fold") < 0)
         return -1;
-#endif
 
-#if 1
     /* Same as above, but facts are kept per SSA version and are
        valid across basic blocks. */
     opt_fn = ir_opt_fold;
     if (run_ssa("fold_ssa") < 0)
         return -1;
-#endif
 
-#if 1
     opt_fn = ir_opt_arith;
     if (run("arith") < 0)
         return -1;
-#endif
 
-#if 1
     opt_fn = ir_opt_reorder;
     if (run("reorder") < 0)
         return -1;
-#endif
 
-#if 1
     opt_fn = ir_opt_data_flow;
     if (run_ssa("data_flow") < 0)
         return -1;
-#endif
 
-#if 1
     opt_fn = ir_opt_motion;
     if (run_ssa("motion") < 0)
         return -1;
-#endif
 
-#if 1
     opt_fn = ir_opt_closed_form;
     if (run_ssa("closed_form") < 0)
         return -1;
-#endif
 
-#if 1
     /* Closed form and unrolling together, as in the pipeline. */
     opt_fn = ir_opt_loops;
     if (run_ssa("unroll") < 0)
         return -1;
-#endif
 
-#if 1
+    opt_fn = ir_opt_coalesce;
+    if (run_ssa("coalesce") < 0)
+        return -1;
+
     if (run_combined("opt_combine") < 0)
         return -1;
-#endif
 
     return 0;
 }

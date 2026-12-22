@@ -514,8 +514,8 @@ static void visit_fn_decl(FILE *mem, struct ast_node *ast)
     }
     ast_indent -= 2;
 
-    ast_indent -= 2;
     if (is_proto) {
+        ast_indent -= 2;
         return;
     }
 
