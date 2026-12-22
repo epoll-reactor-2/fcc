@@ -1,5 +1,6 @@
-//E<3:5>: Inline assembly `movl $1, %%eax` is not supported, only empty template, fences and `pause` are
+//E<3:5>: Labels of `asm goto` are not supported
 int main() {
-    __asm__ volatile ("movl $1, %%eax" : : : "eax");
+    __asm__ goto ("jmp %l0" : : : : out);
+out:
     return 0;
 }

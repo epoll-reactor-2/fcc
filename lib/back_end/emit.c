@@ -1293,16 +1293,22 @@ static void back_end_put_call(struct ir_fn_call *call)
     back_end_reload_pool(/*callee_saved=*/0, back_end_fn_call_live);
 }
 
-/* Object with static storage, which is not visible
-   outside of the unit. */
-static bool back_end_global_is_local(const char *name)
+static struct ir_global *back_end_global(const char *name)
 {
     for (uint64_t i = 0; back_end_unit && i < back_end_unit->globals_count; ++i) {
         struct ir_global *g = &back_end_unit->globals[i];
         if (!strcmp(g->name, name))
-            return g->is_static;
+            return g;
     }
-    return 0;
+    return NULL;
+}
+
+/* Object with static storage, which is not visible
+   outside of the unit. */
+static bool back_end_global_is_local(const char *name)
+{
+    struct ir_global *g = back_end_global(name);
+    return g && g->is_static;
 }
 
 bool back_end_is_va_object(const char *name)
@@ -1322,6 +1328,26 @@ static void back_end_put_addr(struct ir_addr *addr, int dst)
             dst, back_end_reg_sp,
             back_end_frame_size + back_end_incoming_args_off + back_end_va_named_stack
         );
+        return;
+    }
+
+    /* Thread-local object is at offset from thread pointer, which
+       is known to the dynamic linker (initial-exec TLS model). */
+    struct ir_global *g = back_end_global(addr->name);
+    if (g && g->is_tls) {
+        if (!back_end_relocatable)
+            weak_fatal_error("Thread-local `%s` needs object file output", addr->name);
+
+        back_end_native_ld_pcrel(dst);
+
+        struct back_end_data_ref f = {
+            .off = back_end_seek() - 4,
+            .tls = 1
+        };
+        strncpy(f.sym, addr->name, sizeof (f.sym) - 1);
+        vector_push_back(back_end_addr_fixups, f);
+
+        back_end_native_add_tp(dst);
         return;
     }
 

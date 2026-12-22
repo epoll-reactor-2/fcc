@@ -169,6 +169,7 @@ IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
 "_Noreturn"            LEX_CONSUME_WORD(TOK_NORETURN)
 "_Static_assert"       LEX_CONSUME_WORD(TOK_STATIC_ASSERT)
 "_Thread_local"        LEX_CONSUME_WORD(TOK_THREAD_LOCAL)
+"__thread"             LEX_CONSUME_WORD(TOK_THREAD_LOCAL)
 
  /* GNU extensions, which may be used by headers or programs
     regardless of whether compiler pretends to be GCC. */

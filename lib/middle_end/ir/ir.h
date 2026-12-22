@@ -240,6 +240,8 @@ struct ir_global {
     bool                    is_extern;
     /** Placed to read-only memory. */
     bool                    is_const;
+    /** Thread-local: each thread has own copy, see TLS of System V ABI. */
+    bool                    is_tls;
 };
 
 struct ir_string {

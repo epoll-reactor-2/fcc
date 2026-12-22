@@ -1,0 +1,528 @@
+/* asm.c - GNU asm statements with operands.
+ * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
+ *
+ * This file is distributed under the MIT license.
+ */
+
+#include "front_end/parse/asm.h"
+#include "util/alloc.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* General purpose registers of x86-64 by their sizes. */
+struct asm_reg {
+    const char *n64;
+    const char *n32;
+    const char *n16;
+    const char *n8;
+    /** High byte, or NULL. */
+    const char *h8;
+};
+
+enum {
+    REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI,
+    REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13,
+    REG_R14, REG_R15, REG_RBP, REG_RSP, REG_COUNT, REG_NONE = -1
+};
+
+static const struct asm_reg regs[REG_COUNT] = {
+    { "rax", "eax",  "ax",   "al",   "ah" },
+    { "rbx", "ebx",  "bx",   "bl",   "bh" },
+    { "rcx", "ecx",  "cx",   "cl",   "ch" },
+    { "rdx", "edx",  "dx",   "dl",   "dh" },
+    { "rsi", "esi",  "si",   "sil",  NULL },
+    { "rdi", "edi",  "di",   "dil",  NULL },
+    { "r8",  "r8d",  "r8w",  "r8b",  NULL },
+    { "r9",  "r9d",  "r9w",  "r9b",  NULL },
+    { "r10", "r10d", "r10w", "r10b", NULL },
+    { "r11", "r11d", "r11w", "r11b", NULL },
+    { "r12", "r12d", "r12w", "r12b", NULL },
+    { "r13", "r13d", "r13w", "r13b", NULL },
+    { "r14", "r14d", "r14w", "r14b", NULL },
+    { "r15", "r15d", "r15w", "r15b", NULL },
+    { "rbp", "ebp",  "bp",   "bpl",  NULL },
+    { "rsp", "esp",  "sp",   "spl",  NULL },
+};
+
+/* Registers for `r` constraint, in order of choice. %r11 keeps
+   address of slots, %rbp and %rsp are frame. */
+static const int pool[] = {
+    REG_RAX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_R8, REG_R9,
+    REG_R10, REG_RBX, REG_R12, REG_R13, REG_R14, REG_R15
+};
+
+/* Registers for `q` constraint: ones with byte registers in
+   any mode. */
+static const int pool_q[] = { REG_RAX, REG_RBX, REG_RCX, REG_RDX };
+
+static char    *text;
+static uint64_t text_len;
+static uint64_t text_cap;
+
+static void emit(const char *fmt, ...)
+{
+    va_list args;
+    char    buf[1024];
+    int     n = 0;
+
+    va_start(args, fmt);
+    n = vsnprintf(buf, sizeof (buf), fmt, args);
+    va_end(args);
+
+    if (n < 0)
+        return;
+    if ((uint64_t) n >= sizeof (buf))
+        n = sizeof (buf) - 1;
+
+    if (text_len + (uint64_t) n + 1 > text_cap) {
+        text_cap = (text_len + (uint64_t) n + 1) * 2;
+        text = weak_realloc(text, text_cap);
+    }
+    memcpy(text + text_len, buf, (size_t) n);
+    text_len += (uint64_t) n;
+    text[text_len] = '\0';
+}
+
+const char *asm_thunks_text()
+{
+    return text ? text : "";
+}
+
+void asm_thunks_reset()
+{
+    if (text)
+        weak_free(text);
+    text = NULL;
+    text_len = 0;
+    text_cap = 0;
+}
+
+/* Constraint without modifiers =, +, &, %. */
+static const char *constraint_letters(const char *c)
+{
+    while (*c == '=' || *c == '+' || *c == '&' || *c == '%')
+        ++c;
+    return c;
+}
+
+static int specific_reg(char c)
+{
+    switch (c) {
+    case 'a': return REG_RAX;
+    case 'b': return REG_RBX;
+    case 'c': return REG_RCX;
+    case 'd': return REG_RDX;
+    case 'S': return REG_RSI;
+    case 'D': return REG_RDI;
+    default:  return REG_NONE;
+    }
+}
+
+static bool is_reg_letter(char c)
+{
+    return specific_reg(c) != REG_NONE || c == 'r' || c == 'q' ||
+           c == 'R' || c == 'Q' || c == 'g' || (c >= '0' && c <= '9');
+}
+
+static bool is_imm_letter(char c)
+{
+    return strchr("inIJKLMNeEFsXZ", c) != NULL;
+}
+
+enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const)
+{
+    const char *c = constraint_letters(constraint);
+    bool        reg = 0;
+    bool        mem = 0;
+    bool        imm = 0;
+
+    for (; *c; ++c) {
+        reg |= is_reg_letter(*c);
+        mem |= *c == 'm' || *c == 'o' || *c == 'V';
+        imm |= is_imm_letter(*c);
+    }
+
+    if (imm && is_const && !reg)
+        return ASM_OPERAND_IMM;
+    if (reg)
+        return ASM_OPERAND_REG;
+    if (mem)
+        return ASM_OPERAND_MEM;
+    if (imm && is_const)
+        return ASM_OPERAND_IMM;
+    return ASM_OPERAND_REG;
+}
+
+/* Register of clobber name, like "rax", "eax", "%al", or REG_NONE. */
+static int clobber_reg(const char *name)
+{
+    if (*name == '%')
+        ++name;
+    for (int i = 0; i < REG_COUNT; ++i) {
+        const struct asm_reg *r = &regs[i];
+        if (!strcmp(name, r->n64) || !strcmp(name, r->n32) ||
+            !strcmp(name, r->n16) || !strcmp(name, r->n8) ||
+            (r->h8 && !strcmp(name, r->h8)))
+            return i;
+    }
+    return REG_NONE;
+}
+
+static const char *reg_name(int reg, uint64_t size)
+{
+    switch (size) {
+    case 1:  return regs[reg].n8;
+    case 2:  return regs[reg].n16;
+    case 4:  return regs[reg].n32;
+    default: return regs[reg].n64;
+    }
+}
+
+static char size_suffix(uint64_t size)
+{
+    switch (size) {
+    case 1:  return 'b';
+    case 2:  return 'w';
+    case 4:  return 'l';
+    default: return 'q';
+    }
+}
+
+/* Operand of statement with its location in the function. */
+struct thunk_op {
+    struct asm_operand   *op;
+    enum asm_operand_kind kind;
+    /** Register of value, or base register of memory operand. */
+    int                   reg;
+    bool                  rw;
+};
+
+static int pick(const int *candidates, size_t count, bool *used)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (!used[candidates[i]])
+            return candidates[i];
+    return REG_NONE;
+}
+
+static bool fail(char *err, size_t err_size, const char *fmt, const char *arg)
+{
+    snprintf(err, err_size, fmt, arg);
+    return 0;
+}
+
+static bool emit_template(
+    const char      *templ,
+    struct thunk_op *ops,
+    uint64_t         count,
+    unsigned         uid,
+    char            *err,
+    size_t           err_size
+) {
+    char line[1024];
+    int  n = 0;
+
+#define PUT(s_) do { const char *s__ = (s_); size_t l__ = strlen(s__); \
+                     if (n + l__ + 1 >= sizeof (line)) return fail(err, err_size, "%s", "Too long inline assembly"); \
+                     memcpy(line + n, s__, l__); n += (int) l__; } while (0)
+
+    for (const char *c = templ; ; ++c) {
+        if (*c == '\0' || *c == '\n' || *c == ';') {
+            line[n] = '\0';
+            emit("\t%s\n", line);
+            n = 0;
+            if (*c == '\0')
+                break;
+            continue;
+        }
+
+        if (*c != '%') {
+            char s[2] = { *c, '\0' };
+            PUT(s);
+            continue;
+        }
+
+        ++c;
+        if (*c == '%') { PUT("%"); continue; }
+        if (*c == '=') { char u[32]; snprintf(u, sizeof (u), "%u", uid); PUT(u); continue; }
+
+        char mod = 0;
+        if (strchr("kqwbhcnaP", *c) && (c[1] == '[' || (c[1] >= '0' && c[1] <= '9')))
+            mod = *c++;
+        if (*c == 'l' && (c[1] == '[' || (c[1] >= '0' && c[1] <= '9')))
+            return fail(err, err_size, "%s", "Labels of `asm goto` are not supported");
+
+        int idx = -1;
+        if (*c == '[') {
+            const char *end = strchr(c, ']');
+            if (!end)
+                return fail(err, err_size, "%s", "Unterminated operand name in inline assembly");
+            for (uint64_t i = 0; i < count; ++i)
+                if (strlen(ops[i].op->name) == (size_t) (end - c - 1) &&
+                    !strncmp(ops[i].op->name, c + 1, (size_t) (end - c - 1)))
+                    idx = (int) i;
+            if (idx < 0)
+                return fail(err, err_size, "%s", "Unknown operand name in inline assembly");
+            c = end;
+        } else if (*c >= '0' && *c <= '9') {
+            idx = *c - '0';
+            if (c[1] >= '0' && c[1] <= '9')
+                idx = idx * 10 + (*++c - '0');
+        } else {
+            char what[2] = { *c, '\0' };
+            return fail(err, err_size, "Unknown `%%%s` in inline assembly", what);
+        }
+
+        if ((uint64_t) idx >= count)
+            return fail(err, err_size, "%s", "Operand number out of range in inline assembly");
+
+        struct thunk_op *o = &ops[idx];
+        char             s[64];
+
+        switch (o->kind) {
+        case ASM_OPERAND_IMM:
+            if (mod == 'c' || mod == 'P')
+                snprintf(s, sizeof (s), "%lld", (long long) o->op->imm);
+            else if (mod == 'n')
+                snprintf(s, sizeof (s), "%lld", -(long long) o->op->imm);
+            else
+                snprintf(s, sizeof (s), "$%lld", (long long) o->op->imm);
+            break;
+        case ASM_OPERAND_MEM:
+            snprintf(s, sizeof (s), "(%%%s)", regs[o->reg].n64);
+            break;
+        case ASM_OPERAND_REG: {
+            uint64_t size = o->op->size;
+            if (mod == 'k') size = 4;
+            if (mod == 'q') size = 8;
+            if (mod == 'w') size = 2;
+            if (mod == 'b') size = 1;
+            if (mod == 'h') {
+                if (!regs[o->reg].h8)
+                    return fail(err, err_size, "%s", "No high byte register for `%h` operand");
+                snprintf(s, sizeof (s), "%%%s", regs[o->reg].h8);
+            } else if (mod == 'a') {
+                snprintf(s, sizeof (s), "(%%%s)", regs[o->reg].n64);
+            } else {
+                snprintf(s, sizeof (s), "%%%s", reg_name(o->reg, size));
+            }
+            break;
+        }
+        }
+        PUT(s);
+    }
+
+#undef PUT
+    return 1;
+}
+
+bool asm_thunk_add(
+    const char         *name,
+    const char         *templ,
+    struct asm_operand *ops,
+    uint64_t            count,
+    const char         *clobbers,
+    char               *err,
+    size_t              err_size
+) {
+    static unsigned  uid = 0;
+    bool             used[REG_COUNT] = {0};
+    struct thunk_op *t = weak_calloc(count + 1, sizeof (struct thunk_op));
+    uint64_t         outs = 0;
+    uint64_t         start = text_len;
+    bool             ok = 0;
+
+    used[REG_R11] = 1;
+    used[REG_RSP] = 1;
+    used[REG_RBP] = 1;
+
+    /* Clobbered registers keep no operands. */
+    for (const char *c = clobbers; c && *c; ) {
+        const char *end = strchr(c, ',');
+        char        reg[32] = {0};
+        size_t      len = end ? (size_t) (end - c) : strlen(c);
+        if (len < sizeof (reg)) {
+            memcpy(reg, c, len);
+            int r = clobber_reg(reg);
+            if (r != REG_NONE)
+                used[r] = 1;
+        }
+        c = end ? end + 1 : c + len;
+    }
+
+    for (uint64_t i = 0; i < count; ++i) {
+        t[i].op   = &ops[i];
+        t[i].reg  = REG_NONE;
+        t[i].rw   = strchr(ops[i].constraint, '+') != NULL;
+        t[i].kind = ops[i].output
+            ? asm_operand_kind(ops[i].constraint, 0)
+            : asm_operand_kind(ops[i].constraint, 1);
+        if (!ops[i].output && t[i].kind == ASM_OPERAND_IMM)
+            continue;
+        if (ops[i].output && t[i].kind == ASM_OPERAND_IMM) {
+            fail(err, err_size, "Output operand `%s` cannot be immediate", ops[i].constraint);
+            goto out;
+        }
+        /* Input operands, which are passed as immediate by parser,
+           are already decided by asm_operand_kind(). */
+    }
+
+    /* 1. Specific registers, they cannot be given to others. Input
+          may share register with output, which is not early clobber
+          (`&`), as `"=a" (x) : "a" (y)` of cpuid. */
+    {
+        bool in_regs[REG_COUNT]  = {0};
+        bool out_regs[REG_COUNT] = {0};
+        bool early[REG_COUNT]    = {0};
+
+        for (uint64_t i = 0; i < count; ++i) {
+            if (t[i].kind != ASM_OPERAND_REG)
+                continue;
+            for (const char *c = constraint_letters(ops[i].constraint); *c; ++c) {
+                int r = specific_reg(*c);
+                if (r == REG_NONE)
+                    continue;
+
+                bool clash = ops[i].output
+                    ? out_regs[r] || (in_regs[r] && strchr(ops[i].constraint, '&'))
+                    : in_regs[r] || early[r];
+                if (clash || (used[r] && !in_regs[r] && !out_regs[r])) {
+                    fail(err, err_size, "Register of constraint `%s` is used twice", ops[i].constraint);
+                    goto out;
+                }
+
+                if (ops[i].output) {
+                    out_regs[r] = 1;
+                    early[r] = strchr(ops[i].constraint, '&') != NULL;
+                } else {
+                    in_regs[r] = 1;
+                }
+                used[r] = 1;
+                t[i].reg = r;
+                break;
+            }
+        }
+    }
+
+    /* 2. Any register, or base register of memory operand. */
+    for (uint64_t i = 0; i < count; ++i) {
+        const char *c = constraint_letters(ops[i].constraint);
+
+        if (t[i].kind == ASM_OPERAND_IMM || t[i].reg != REG_NONE)
+            continue;
+        /* Matching constraint is assigned below. */
+        if (t[i].kind == ASM_OPERAND_REG && *c >= '0' && *c <= '9')
+            continue;
+
+        bool q = t[i].kind == ASM_OPERAND_REG && (strchr(c, 'q') || strchr(c, 'Q'));
+        int  r = q ? pick(pool_q, sizeof (pool_q) / sizeof (*pool_q), used)
+                   : pick(pool, sizeof (pool) / sizeof (*pool), used);
+        if (r == REG_NONE) {
+            fail(err, err_size, "No register is left for constraint `%s`", ops[i].constraint);
+            goto out;
+        }
+        used[r] = 1;
+        t[i].reg = r;
+    }
+
+    /* 3. Input, which matches output operand, is in its register. */
+    for (uint64_t i = 0; i < count; ++i) {
+        const char *c = constraint_letters(ops[i].constraint);
+        if (t[i].kind != ASM_OPERAND_REG || t[i].reg != REG_NONE)
+            continue;
+        uint64_t m = (uint64_t) (*c - '0');
+        if (m >= count || !ops[m].output || t[m].kind != ASM_OPERAND_REG) {
+            fail(err, err_size, "Matching constraint `%s` refers to no output register", ops[i].constraint);
+            goto out;
+        }
+        t[i].reg = t[m].reg;
+    }
+
+    for (uint64_t i = 0; i < count; ++i)
+        outs += ops[i].output && t[i].kind == ASM_OPERAND_REG;
+
+    /* Stack is aligned to 16 bytes inside the function: return
+       address, 6 saved registers and the frame. */
+    uint64_t frame = 8 + outs * 8;
+    if (frame % 16 != 8)
+        frame += 8;
+
+    emit("\t.text\n");
+    emit("\t.globl %s\n", name);
+    emit("\t.hidden %s\n", name);
+    emit("\t.type %s, @function\n", name);
+    emit("\t.p2align 4\n");
+    emit("%s:\n", name);
+    emit("\tpushq %%rbx\n\tpushq %%rbp\n\tpushq %%r12\n\tpushq %%r13\n\tpushq %%r14\n\tpushq %%r15\n");
+    emit("\tsubq $%llu, %%rsp\n", (unsigned long long) frame);
+    emit("\tmovq %%rdi, 0(%%rsp)\n");
+
+    /* Operands. Matching inputs are loaded last, they overwrite
+       their output registers. */
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint64_t i = 0; i < count; ++i) {
+            const char *c        = constraint_letters(ops[i].constraint);
+            bool        matching = !ops[i].output && *c >= '0' && *c <= '9';
+
+            if (t[i].kind == ASM_OPERAND_IMM || matching != (pass == 1))
+                continue;
+
+            emit("\tmovq 0(%%rsp), %%r11\n");
+
+            if (t[i].kind == ASM_OPERAND_MEM) {
+                emit("\tmovq %llu(%%r11), %%%s\n", (unsigned long long) i * 8, regs[t[i].reg].n64);
+                continue;
+            }
+
+            if (ops[i].output) {
+                if (!t[i].rw)
+                    continue;
+                emit("\tmovq %llu(%%r11), %%r11\n", (unsigned long long) i * 8);
+                emit("\tmov%c (%%r11), %%%s\n", size_suffix(ops[i].size), reg_name(t[i].reg, ops[i].size));
+                continue;
+            }
+
+            emit("\tmovq %llu(%%r11), %%%s\n", (unsigned long long) i * 8, regs[t[i].reg].n64);
+        }
+    }
+
+    if (!emit_template(templ, t, count, ++uid, err, err_size))
+        goto out;
+
+    /* Values of output registers, then stores through addresses. */
+    uint64_t k = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (!ops[i].output || t[i].kind != ASM_OPERAND_REG)
+            continue;
+        emit("\tmovq %%%s, %llu(%%rsp)\n", regs[t[i].reg].n64, (unsigned long long) (8 + k * 8));
+        ++k;
+    }
+
+    k = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (!ops[i].output || t[i].kind != ASM_OPERAND_REG)
+            continue;
+        emit("\tmovq 0(%%rsp), %%r11\n");
+        emit("\tmovq %llu(%%r11), %%r11\n", (unsigned long long) i * 8);
+        emit("\tmovq %llu(%%rsp), %%rax\n", (unsigned long long) (8 + k * 8));
+        emit("\tmov%c %%%s, (%%r11)\n", size_suffix(ops[i].size), reg_name(REG_RAX, ops[i].size));
+        ++k;
+    }
+
+    emit("\taddq $%llu, %%rsp\n", (unsigned long long) frame);
+    emit("\tpopq %%r15\n\tpopq %%r14\n\tpopq %%r13\n\tpopq %%r12\n\tpopq %%rbp\n\tpopq %%rbx\n");
+    emit("\tret\n");
+    emit("\t.size %s, .-%s\n", name, name);
+    emit("\t.section .note.GNU-stack,\"\",@progbits\n");
+    ok = 1;
+
+out:
+    /* Function is not complete. */
+    if (!ok && text) {
+        text_len = start;
+        text[start] = '\0';
+    }
+    weak_free(t);
+    return ok;
+}

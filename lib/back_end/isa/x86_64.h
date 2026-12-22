@@ -934,6 +934,22 @@ static inline void back_end_native_ld_pcrel(int dst)
     x86_64_pcrel_op(0x8B, dst);
 }
 
+/* dst += %fs:0. %fs:0 is the thread pointer, offset of thread-local
+   object from it is read by back_end_native_ld_pcrel() (initial-exec
+   TLS model of System V ABI). */
+static inline void back_end_native_add_tp(int dst)
+{
+    uint8_t code[9] = {
+        0x64,
+        x86_64_rex_w | (dst >= x86_64_reg_r8 ? 0x04 : 0x00),
+        0x03,
+        (uint8_t) (0x04 | ((dst & 0x7) << 3)),
+        0x25,
+        0, 0, 0, 0
+    };
+    back_end_put(code, sizeof (code));
+}
+
 static inline void back_end_native_li64(int dst, int64_t imm)
 {
     if (imm >= INT32_MIN && imm <= INT32_MAX)

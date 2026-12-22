@@ -37,6 +37,9 @@ struct back_end_data_ref {
     uint64_t off;
     /** Address is read from global offset table. */
     bool     got;
+    /** Offset of thread-local object from thread pointer is read
+        from global offset table (R_X86_64_GOTTPOFF). */
+    bool     tls;
     char     sym[128];
 };
 

@@ -2,243 +2,240 @@
  * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
  *
  * This file is distributed under the MIT license.
- *
- * Compiler driver includes it before every translation unit
- * (`cpp -include`), it is installed as lib/fcc/prelude.h next
- * to the compiler library. It defines what GCC has built in:
- *
- *   - va_list with layout of System V x86_64 ABI, so it can be
- *     passed to library functions like vfprintf(). Its fields
- *     are initialized from saved argument registers and from
- *     arguments on stack, which addresses are known only to
- *     code generator (__fcc_va_regs and __fcc_va_stack);
- *   - bit operations;
- *   - alloca(), which is malloc(), so memory is not released
- *     when function returns: stack frame of fcc has fixed size;
- *   - atof(), since `double` is single precision float, which
- *     is returned by strtof() (strtod() calls become strtof());
- *   - __REDIRECT of glibc, which declares function under the name
- *     of other symbol, like mmap() of mmap64 for 64-bit file
- *     offsets. Otherwise glibc defines `mmap` macro, which renames
- *     every identifier `mmap`;
- *   - _FloatN types, math classification, __atomic, __sync,
- *     integer overflow and library builtins (see below).
  */
 
 #ifndef FCC_PRELUDE_H
 #define FCC_PRELUDE_H
 
 typedef struct __fcc_va_list_tag {
-  unsigned int gp_offset;
-  unsigned int fp_offset;
-  void *overflow_arg_area;
-  void *reg_save_area;
+    unsigned int  gp_offset;
+    unsigned int  fp_offset;
+    void         *overflow_arg_area;
+    void         *reg_save_area;
 } __fcc_va_list[1];
 
 extern char __fcc_va_regs[48];
 extern char __fcc_va_stack[8];
 
 static inline void __fcc_va_start(struct __fcc_va_list_tag *ap, unsigned int gp,
-                                  void *regs, void *stack) {
-  ap->gp_offset = gp;
-  ap->fp_offset = 176;
-  ap->overflow_arg_area = stack;
-  ap->reg_save_area = regs;
+                                  void *regs, void *stack)
+{
+    ap->gp_offset = gp;
+    ap->fp_offset = 176;
+    ap->overflow_arg_area = stack;
+    ap->reg_save_area = regs;
 }
 
-static inline void *__fcc_va_arg(struct __fcc_va_list_tag *ap) {
-  char *p = 0;
-  if (ap->gp_offset < 48) {
-    p = (char *)ap->reg_save_area + ap->gp_offset;
-    ap->gp_offset = ap->gp_offset + 8;
-  } else {
-    p = (char *)ap->overflow_arg_area;
-    ap->overflow_arg_area = p + 8;
-  }
-  return p;
+static inline void *__fcc_va_arg(struct __fcc_va_list_tag *ap)
+{
+    char *p = 0;
+    if (ap->gp_offset < 48) {
+        p = (char *) ap->reg_save_area + ap->gp_offset;
+        ap->gp_offset = ap->gp_offset + 8;
+    } else {
+        p = (char *) ap->overflow_arg_area;
+        ap->overflow_arg_area = p + 8;
+    }
+    return p;
 }
 
 static inline void __fcc_va_copy(struct __fcc_va_list_tag *dst,
-                                 struct __fcc_va_list_tag *src) {
-  *dst = *src;
+                                 struct __fcc_va_list_tag *src)
+{
+    *dst = *src;
 }
 
-#define __ASMNAME(cname) __ASMNAME2(__USER_LABEL_PREFIX__, cname)
-#define __ASMNAME2(prefix, cname) __STRING(prefix) cname
-#define __REDIRECT(name, proto, alias) name proto __asm__(__ASMNAME(#alias))
-#define __REDIRECT_NTH(name, proto, alias) name proto __asm__(__ASMNAME(#alias))
-#define __REDIRECT_NTHNL(name, proto, alias)                                   \
-  name proto __asm__(__ASMNAME(#alias))
+#define __ASMNAME(cname)                     __ASMNAME2(__USER_LABEL_PREFIX__, cname)
+#define __ASMNAME2(prefix, cname)            __STRING(prefix) cname
+#define __REDIRECT(name, proto, alias)       name proto __asm__(__ASMNAME(#alias))
+#define __REDIRECT_NTH(name, proto, alias)   name proto __asm__(__ASMNAME(#alias))
+#define __REDIRECT_NTHNL(name, proto, alias) name proto __asm__(__ASMNAME(#alias))
 
 void *malloc(unsigned long);
 
-static inline void *__fcc_alloca(unsigned long n) { return malloc(n); }
+static inline void *__fcc_alloca(unsigned long n)
+{
+    return malloc(n);
+}
 
 float strtof(const char *s, char **end);
 
-static inline float __fcc_atof(const char *s) { return strtof(s, 0); }
-
-static inline int __builtin_ctz(unsigned int x) {
-  int n = 0;
-  while (n < 32 && !(x & 1)) {
-    x = x >> 1;
-    ++n;
-  }
-  return n;
+static inline float __fcc_atof(const char *s)
+{
+    return strtof(s, 0);
 }
 
-static inline int __builtin_ctzl(unsigned long x) {
-  int n = 0;
-  while (n < 64 && !(x & 1)) {
-    x = x >> 1;
-    ++n;
-  }
-  return n;
+static inline int __builtin_ctz(unsigned int x)
+{
+    int n = 0;
+    while (n < 32 && !(x & 1)) {
+        x = x >> 1;
+        ++n;
+    }
+    return n;
 }
 
-static inline int __builtin_clz(unsigned int x) {
-  int n = 0;
-  while (n < 32 && !(x & 0x80000000u)) {
-    x = x << 1;
-    ++n;
-  }
-  return n;
+static inline int __builtin_ctzl(unsigned long x)
+{
+    int n = 0;
+    while (n < 64 && !(x & 1)) {
+        x = x >> 1;
+        ++n;
+    }
+    return n;
 }
+
+static inline int __builtin_clz(unsigned int x)
+{
+    int n = 0;
+    while (n < 32 && !(x & 0x80000000u)) {
+        x = x << 1;
+        ++n;
+    }
+    return n;
+}
+
 /* GCC >= 7 has _FloatN types built in, glibc headers use them
    in prototypes. There is no binary128 support, so _Float128
    is just named. */
-typedef float _Float32;
-typedef double _Float64;
-typedef double _Float32x;
-typedef long double _Float64x;
-typedef long double _Float128;
+typedef float           _Float32;
+typedef double          _Float64;
+typedef double          _Float32x;
+typedef long double     _Float64x;
+typedef long double     _Float128;
 
-static inline unsigned short __builtin_bswap16(unsigned short x) {
-  return (unsigned short)((x >> 8) | (x << 8));
+static inline unsigned short __builtin_bswap16(unsigned short x)
+{
+    return (unsigned short)((x >> 8) | (x << 8));
 }
 
-static inline unsigned int __builtin_bswap32(unsigned int x) {
-  return (x >> 24) | ((x >> 8) & 0xff00u) | ((x << 8) & 0xff0000u) | (x << 24);
+static inline unsigned int __builtin_bswap32(unsigned int x)
+{
+    return (x >> 24) | ((x >> 8) & 0xff00u) | ((x << 8) & 0xff0000u) | (x << 24);
 }
 
-static inline unsigned long __builtin_bswap64(unsigned long x) {
-  return ((unsigned long)__builtin_bswap32((unsigned int)x) << 32) |
-         __builtin_bswap32((unsigned int)(x >> 32));
+static inline unsigned long __builtin_bswap64(unsigned long x)
+{
+    return ((unsigned long)__builtin_bswap32((unsigned int) x) << 32) |
+                           __builtin_bswap32((unsigned int)(x  >> 32));
 }
 
 /* Type generic classification builtins of GCC <math.h>. Value
    is converted to double, its IEEE 754 bits are examined. */
-static inline int __fcc_dclass(double x) {
-  /* 0 zero, 1 subnormal, 2 normal, 3 infinity, 4 NaN. Layout
-     of double is binary32 or binary64. */
-  unsigned long e = 0;
-  unsigned long m = 0;
-  if (sizeof(double) == 4) {
-    unsigned int b = *(unsigned int *)&x;
-    e = (b >> 23) & 0xff;
-    m = b & 0x7fffff;
-    if (e == 0xff) {
-      return m ? 4 : 3;
+static inline int __fcc_dclass(double x)
+{
+    /* 0 zero, 1 subnormal, 2 normal, 3 infinity, 4 NaN. Layout
+       of double is binary32 or binary64. */
+    unsigned long e = 0;
+    unsigned long m = 0;
+    if (sizeof(double) == 4) {
+        unsigned int b = *(unsigned int *)&x;
+        e = (b >> 23) & 0xff;
+        m = b & 0x7fffff;
+        if (e == 0xff) {
+            return m ? 4 : 3;
+        }
+    } else {
+        unsigned long b = *(unsigned long *)&x;
+        e = (b >> 52) & 0x7ff;
+        m = b & 0xfffffffffffffUL;
+        if (e == 0x7ff) {
+            return m ? 4 : 3;
+        }
     }
-  } else {
-    unsigned long b = *(unsigned long *)&x;
-    e = (b >> 52) & 0x7ff;
-    m = b & 0xfffffffffffffUL;
-    if (e == 0x7ff) {
-      return m ? 4 : 3;
+    if (e == 0) {
+        return m ? 1 : 0;
     }
-  }
-  if (e == 0) {
-    return m ? 1 : 0;
-  }
-  return 2;
+    return 2;
 }
 
-static inline int __fcc_signbit(double x) {
-  if (sizeof(double) == 4) {
-    return (int)(*(unsigned int *)&x >> 31);
-  }
-  return (int)(*(unsigned long *)&x >> 63);
+static inline int __fcc_signbit(double x)
+{
+    if (sizeof(double) == 4) {
+        return (int)(*(unsigned int *)&x >> 31);
+    }
+    return (int)(*(unsigned long *)&x >> 63);
 }
 
-static inline double __fcc_special(int nan) {
-  unsigned long b = 0;
-  if (sizeof(double) == 4) {
-    unsigned int f = nan ? 0x7fc00000u : 0x7f800000u;
-    return *(double *)&f;
-  }
-  b = nan ? 0x7ff8000000000000UL : 0x7ff0000000000000UL;
-  return *(double *)&b;
+static inline double __fcc_special(int nan)
+{
+    unsigned long b = 0;
+    if (sizeof(double) == 4) {
+        unsigned int f = nan ? 0x7fc00000u : 0x7f800000u;
+        return *(double *)&f;
+    }
+    b = nan ? 0x7ff8000000000000UL : 0x7ff0000000000000UL;
+    return *(double *) &b;
 }
 
-static inline int __fcc_isnan(double x) { return __fcc_dclass(x) == 4; }
-static inline int __fcc_isinf_sign(double x) {
-  if (__fcc_dclass(x) != 3) {
-    return 0;
-  }
-  return __fcc_signbit(x) ? -1 : 1;
+static inline int __fcc_isnan(double x)
+{
+    return __fcc_dclass(x) == 4;
 }
 
-static inline int __fcc_fpclassify(int nan, int inf, int norm, int sub,
-                                   int zero, double x) {
-  int c = __fcc_dclass(x);
-  return c == 4 ? nan : c == 3 ? inf : c == 2 ? norm : c == 1 ? sub : zero;
+static inline int __fcc_isinf_sign(double x)
+{
+    if (__fcc_dclass(x) != 3) {
+          return 0;
+    }
+    return __fcc_signbit(x) ? -1 : 1;
 }
 
-#define __builtin_isnan(x) __fcc_isnan((double)(x))
-#define __builtin_isinf_sign(x) __fcc_isinf_sign((double)(x))
-#define __builtin_isinf(x) (__fcc_isinf_sign((double)(x)) != 0)
-#define __builtin_isfinite(x) (__fcc_dclass((double)(x)) < 3)
-#define __builtin_isnormal(x) (__fcc_dclass((double)(x)) == 2)
-#define __builtin_signbit(x) __fcc_signbit((double)(x))
-#define __builtin_signbitf(x) __builtin_signbit(x)
-#define __builtin_signbitl(x) __builtin_signbit(x)
+static inline int __fcc_fpclassify(int nan, int inf, int norm, int sub, int zero, double x)
+{
+    int c = __fcc_dclass(x);
+    return c == 4 ? nan : c == 3 ? inf : c == 2 ? norm : c == 1 ? sub : zero;
+}
+
+#define __builtin_isnan(x)                  __fcc_isnan((double) (x))
+#define __builtin_isinf_sign(x)             __fcc_isinf_sign((double) (x))
+#define __builtin_isinf(x)                 (__fcc_isinf_sign((double) (x)) != 0)
+#define __builtin_isfinite(x)              (__fcc_dclass((double) (x)) < 3)
+#define __builtin_isnormal(x)              (__fcc_dclass((double) (x)) == 2)
+#define __builtin_signbit(x)                __fcc_signbit((double) (x))
+#define __builtin_signbitf(x)               __builtin_signbit(x)
+#define __builtin_signbitl(x)               __builtin_signbit(x)
 #define __builtin_fpclassify(nan, inf, norm, sub, zero, x)                     \
-  __fcc_fpclassify(nan, inf, norm, sub, zero, (double)(x))
-#define __builtin_isgreater(x, y) ((x) > (y))
-#define __builtin_isgreaterequal(x, y) ((x) >= (y))
-#define __builtin_isless(x, y) ((x) < (y))
-#define __builtin_islessequal(x, y) ((x) <= (y))
-#define __builtin_islessgreater(x, y) ((x) < (y) || (x) > (y))
-#define __builtin_isunordered(x, y)                                            \
-  (__fcc_isnan((double)(x)) || __fcc_isnan((double)(y)))
-#define __builtin_huge_val() __fcc_special(0)
-#define __builtin_huge_valf() ((float)__builtin_huge_val())
-#define __builtin_huge_vall() ((long double)__builtin_huge_val())
-#define __builtin_inf() __builtin_huge_val()
-#define __builtin_inff() __builtin_huge_valf()
-#define __builtin_infl() __builtin_huge_vall()
-#define __builtin_nan(s) __fcc_special(1)
-#define __builtin_nanf(s) ((float)__builtin_nan(s))
-#define __builtin_nanl(s) ((long double)__builtin_nan(s))
+                                            __fcc_fpclassify(nan, inf, norm, sub, zero, (double) (x))
+#define __builtin_isgreater(x, y)           ((x) > (y))
+#define __builtin_isgreaterequal(x, y)      ((x) >= (y))
+#define __builtin_isless(x, y)              ((x) < (y))
+#define __builtin_islessequal(x, y)         ((x) <= (y))
+#define __builtin_islessgreater(x, y)       ((x) < (y) || (x) > (y))
+#define __builtin_isunordered(x, y)        (__fcc_isnan((double)(x)) || __fcc_isnan((double) (y)))
+#define __builtin_huge_val()                __fcc_special(0)
+#define __builtin_huge_valf()              ((float) __builtin_huge_val())
+#define __builtin_huge_vall()              ((long double) __builtin_huge_val())
+#define __builtin_inf()                     __builtin_huge_val()
+#define __builtin_inff()                    __builtin_huge_valf()
+#define __builtin_infl()                    __builtin_huge_vall()
+#define __builtin_nan(s)                    __fcc_special(1)
+#define __builtin_nanf(s)                  ((float) __builtin_nan(s))
+#define __builtin_nanl(s)                  ((long double) __builtin_nan(s))
 
 /* __atomic and __sync builtins. Operations are functions of
    libatomic for size of object, value is converted back to
    type of object. */
-unsigned char __atomic_load_1(const volatile void *, int);
+unsigned char __atomic_load_1(const volatile void *,  int);
 unsigned short __atomic_load_2(const volatile void *, int);
-unsigned int __atomic_load_4(const volatile void *, int);
-unsigned long __atomic_load_8(const volatile void *, int);
+unsigned int __atomic_load_4(const volatile void *,   int);
+unsigned long __atomic_load_8(const volatile void *,  int);
 
-void __atomic_store_1(volatile void *, unsigned char, int);
+void __atomic_store_1(volatile void *, unsigned char,  int);
 void __atomic_store_2(volatile void *, unsigned short, int);
-void __atomic_store_4(volatile void *, unsigned int, int);
-void __atomic_store_8(volatile void *, unsigned long, int);
+void __atomic_store_4(volatile void *, unsigned int,   int);
+void __atomic_store_8(volatile void *, unsigned long,  int);
 
-_Bool __atomic_compare_exchange_1(volatile void *, void *, unsigned char, int,
-                                  int);
-_Bool __atomic_compare_exchange_2(volatile void *, void *, unsigned short, int,
-                                  int);
-_Bool __atomic_compare_exchange_4(volatile void *, void *, unsigned int, int,
-                                  int);
-_Bool __atomic_compare_exchange_8(volatile void *, void *, unsigned long, int,
-                                  int);
+_Bool __atomic_compare_exchange_1(volatile void *, void *, unsigned char,  int, int);
+_Bool __atomic_compare_exchange_2(volatile void *, void *, unsigned short, int, int);
+_Bool __atomic_compare_exchange_4(volatile void *, void *, unsigned int,   int, int);
+_Bool __atomic_compare_exchange_8(volatile void *, void *, unsigned long,  int, int);
 
-#define __FCC_ATOMIC_RMW(op)                                                   \
-  unsigned char op##_1(volatile void *, unsigned char, int);                   \
-  unsigned short op##_2(volatile void *, unsigned short, int);                 \
-  unsigned int op##_4(volatile void *, unsigned int, int);                     \
-  unsigned long op##_8(volatile void *, unsigned long, int);
+#define __FCC_ATOMIC_RMW(op)                                                    \
+    unsigned char  op##_1(volatile void *, unsigned char,  int);                \
+    unsigned short op##_2(volatile void *, unsigned short, int);                \
+    unsigned int   op##_4(volatile void *, unsigned int,   int);                \
+    unsigned long  op##_8(volatile void *, unsigned long,  int);
 
 __FCC_ATOMIC_RMW(__atomic_exchange)
 __FCC_ATOMIC_RMW(__atomic_fetch_add)
@@ -258,204 +255,197 @@ __FCC_ATOMIC_RMW(__atomic_nand_fetch)
 void atomic_thread_fence(int);
 void atomic_signal_fence(int);
 
-#define __fcc_atomic_call(p, f, ...)                                           \
-  (sizeof(*(p)) == 8   ? (unsigned long)f##_8((p), __VA_ARGS__)                \
-   : sizeof(*(p)) == 4 ? (unsigned long)f##_4((p), __VA_ARGS__)                \
-   : sizeof(*(p)) == 2 ? (unsigned long)f##_2((p), __VA_ARGS__)                \
-                       : (unsigned long)f##_1((p), __VA_ARGS__))
+#define __fcc_atomic_call(p, f, ...)                                            \
+    (sizeof(*(p)) == 8 ? (unsigned long) f##_8((p), __VA_ARGS__)                \
+   : sizeof(*(p)) == 4 ? (unsigned long) f##_4((p), __VA_ARGS__)                \
+   : sizeof(*(p)) == 2 ? (unsigned long) f##_2((p), __VA_ARGS__)                \
+                       : (unsigned long) f##_1((p), __VA_ARGS__))
 
-#define __fcc_atomic_value(p, f, ...)                                          \
-  ((__typeof__(*(p)))__fcc_atomic_call(p, f, __VA_ARGS__))
-#define __atomic_load_n(p, o) __fcc_atomic_value(p, __atomic_load, (o))
-#define __atomic_store_n(p, v, o)                                              \
-  ((void)__fcc_atomic_call(p, __atomic_store_v, (unsigned long)(v), (o)))
+#define __fcc_atomic_value(p, f, ...)   ((__typeof__(*(p))) __fcc_atomic_call(p, f, __VA_ARGS__))
+#define __atomic_load_n(p, o)           __fcc_atomic_value(p, __atomic_load, (o))
+#define __atomic_store_n(p, v, o)       ((void) __fcc_atomic_call(p, __atomic_store_v, (unsigned long) (v), (o)))
 
-static inline unsigned long __atomic_store_v_1(volatile void *p,
-                                               unsigned long v, int o) {
-  __atomic_store_1(p, v, o);
-  return 0;
-}
-static inline unsigned long __atomic_store_v_2(volatile void *p,
-                                               unsigned long v, int o) {
-  __atomic_store_2(p, v, o);
-  return 0;
-}
-static inline unsigned long __atomic_store_v_4(volatile void *p,
-                                               unsigned long v, int o) {
-  __atomic_store_4(p, v, o);
-  return 0;
-}
-static inline unsigned long __atomic_store_v_8(volatile void *p,
-                                               unsigned long v, int o) {
-  __atomic_store_8(p, v, o);
-  return 0;
+static inline unsigned long __atomic_store_v_1(volatile void *p, unsigned long v, int o)
+{
+    __atomic_store_1(p, v, o);
+    return 0;
 }
 
-#define __atomic_exchange_n(p, v, o)                                           \
-  __fcc_atomic_value(p, __atomic_exchange, (unsigned long)(v), (o))
-#define __atomic_compare_exchange_n(p, e, d, w, s, f)                          \
-  ((_Bool)__fcc_atomic_call(p, __atomic_compare_exchange, (e),                 \
-                            (unsigned long)(d), (s), (f)))
+static inline unsigned long __atomic_store_v_2(volatile void *p, unsigned long v, int o)
+{
+    __atomic_store_2(p, v, o);
+    return 0;
+}
 
-#define __atomic_load(p, r, o) ((void)(*(r) = __atomic_load_n(p, o)))
-#define __atomic_store(p, v, o) __atomic_store_n(p, *(v), o)
-#define __atomic_exchange(p, v, r, o)                                          \
-  ((void)(*(r) = __atomic_exchange_n(p, *(v), o)))
-#define __atomic_compare_exchange(p, e, d, w, s, f)                            \
-  __atomic_compare_exchange_n(p, e, *(d), w, s, f)
-#define __atomic_fetch_add(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_fetch_add, (unsigned long)(v), (o))
-#define __atomic_fetch_sub(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_fetch_sub, (unsigned long)(v), (o))
-#define __atomic_fetch_and(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_fetch_and, (unsigned long)(v), (o))
-#define __atomic_fetch_or(p, v, o)                                             \
-  __fcc_atomic_value(p, __atomic_fetch_or, (unsigned long)(v), (o))
-#define __atomic_fetch_xor(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_fetch_xor, (unsigned long)(v), (o))
-#define __atomic_fetch_nand(p, v, o)                                           \
-  __fcc_atomic_value(p, __atomic_fetch_nand, (unsigned long)(v), (o))
-#define __atomic_add_fetch(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_add_fetch, (unsigned long)(v), (o))
-#define __atomic_sub_fetch(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_sub_fetch, (unsigned long)(v), (o))
-#define __atomic_and_fetch(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_and_fetch, (unsigned long)(v), (o))
-#define __atomic_or_fetch(p, v, o)                                             \
-  __fcc_atomic_value(p, __atomic_or_fetch, (unsigned long)(v), (o))
-#define __atomic_xor_fetch(p, v, o)                                            \
-  __fcc_atomic_value(p, __atomic_xor_fetch, (unsigned long)(v), (o))
-#define __atomic_nand_fetch(p, v, o)                                           \
-  __fcc_atomic_value(p, __atomic_nand_fetch, (unsigned long)(v), (o))
-#define __atomic_test_and_set(p, o)                                            \
-  (__atomic_exchange_n((volatile unsigned char *)(p), 1, o) != 0)
-#define __atomic_clear(p, o)                                                   \
-  __atomic_store_n((volatile unsigned char *)(p), 0, o)
-#define __atomic_thread_fence(o) atomic_thread_fence(o)
-#define __atomic_signal_fence(o) atomic_signal_fence(o)
-#define __atomic_always_lock_free(n, p) ((n) <= 8)
-#define __atomic_is_lock_free(n, p) ((n) <= 8)
-#define __sync_fetch_and_add(p, v, ...) __atomic_fetch_add(p, v, 5)
-#define __sync_fetch_and_sub(p, v, ...) __atomic_fetch_sub(p, v, 5)
-#define __sync_fetch_and_or(p, v, ...) __atomic_fetch_or(p, v, 5)
-#define __sync_fetch_and_and(p, v, ...) __atomic_fetch_and(p, v, 5)
-#define __sync_fetch_and_xor(p, v, ...) __atomic_fetch_xor(p, v, 5)
-#define __sync_fetch_and_nand(p, v, ...) __atomic_fetch_nand(p, v, 5)
-#define __sync_add_and_fetch(p, v, ...) __atomic_add_fetch(p, v, 5)
-#define __sync_sub_and_fetch(p, v, ...) __atomic_sub_fetch(p, v, 5)
-#define __sync_or_and_fetch(p, v, ...) __atomic_or_fetch(p, v, 5)
-#define __sync_and_and_fetch(p, v, ...) __atomic_and_fetch(p, v, 5)
-#define __sync_xor_and_fetch(p, v, ...) __atomic_xor_fetch(p, v, 5)
-#define __sync_nand_and_fetch(p, v, ...) __atomic_nand_fetch(p, v, 5)
+static inline unsigned long __atomic_store_v_4(volatile void *p, unsigned long v, int o)
+{
+    __atomic_store_4(p, v, o);
+    return 0;
+}
 
-#define __sync_bool_compare_and_swap(p, old, new, ...)                         \
-  ({                                                                           \
-    __typeof__(*(p)) __fcc_e = (old);                                          \
-    __atomic_compare_exchange_n(p, &__fcc_e, new, 0, 5, 5);                    \
-  })
-#define __sync_val_compare_and_swap(p, old, new, ...)                          \
-  ({                                                                           \
-    __typeof__(*(p)) __fcc_e = (old);                                          \
-    __atomic_compare_exchange_n(p, &__fcc_e, new, 0, 5, 5);                    \
-    __fcc_e;                                                                   \
-  })
+static inline unsigned long __atomic_store_v_8(volatile void *p, unsigned long v, int o)
+{
+    __atomic_store_8(p, v, o);
+    return 0;
+}
+
+#define __atomic_exchange_n(p, v, o)                    __fcc_atomic_value(p, __atomic_exchange, (unsigned long)(v), (o))
+#define __atomic_compare_exchange_n(p, e, d, w, s, f)   ((_Bool) __fcc_atomic_call(p, __atomic_compare_exchange, (e), (unsigned long) (d), (s), (f)))
+
+#define __atomic_load(p, r, o)                          ((void) (*(r) = __atomic_load_n(p, o)))
+#define __atomic_store(p, v, o)                         __atomic_store_n(p, *(v), o)
+#define __atomic_exchange(p, v, r, o)                   ((void) (*(r) = __atomic_exchange_n(p, *(v), o)))
+#define __atomic_compare_exchange(p, e, d, w, s, f)     __atomic_compare_exchange_n(p, e, *(d), w, s, f)
+#define __atomic_fetch_add(p, v, o)                     __fcc_atomic_value(p, __atomic_fetch_add, (unsigned long)(v), (o))
+#define __atomic_fetch_sub(p, v, o)                     __fcc_atomic_value(p, __atomic_fetch_sub, (unsigned long)(v), (o))
+#define __atomic_fetch_and(p, v, o)                     __fcc_atomic_value(p, __atomic_fetch_and, (unsigned long)(v), (o))
+#define __atomic_fetch_or(p, v, o)                      __fcc_atomic_value(p, __atomic_fetch_or, (unsigned long)(v), (o))
+#define __atomic_fetch_xor(p, v, o)                     __fcc_atomic_value(p, __atomic_fetch_xor, (unsigned long)(v), (o))
+#define __atomic_fetch_nand(p, v, o)                    __fcc_atomic_value(p, __atomic_fetch_nand, (unsigned long)(v), (o))
+#define __atomic_add_fetch(p, v, o)                     __fcc_atomic_value(p, __atomic_add_fetch, (unsigned long)(v), (o))
+#define __atomic_sub_fetch(p, v, o)                     __fcc_atomic_value(p, __atomic_sub_fetch, (unsigned long)(v), (o))
+#define __atomic_and_fetch(p, v, o)                     __fcc_atomic_value(p, __atomic_and_fetch, (unsigned long)(v), (o))
+#define __atomic_or_fetch(p, v, o)                      __fcc_atomic_value(p, __atomic_or_fetch, (unsigned long)(v), (o))
+#define __atomic_xor_fetch(p, v, o)                     __fcc_atomic_value(p, __atomic_xor_fetch, (unsigned long)(v), (o))
+#define __atomic_nand_fetch(p, v, o)                    __fcc_atomic_value(p, __atomic_nand_fetch, (unsigned long)(v), (o))
+#define __atomic_test_and_set(p, o)                     (__atomic_exchange_n((volatile unsigned char *)(p), 1, o) != 0)
+#define __atomic_clear(p, o)                            __atomic_store_n((volatile unsigned char *)(p), 0, o)
+#define __atomic_thread_fence(o)                        atomic_thread_fence(o)
+#define __atomic_signal_fence(o)                        atomic_signal_fence(o)
+#define __atomic_always_lock_free(n, p)                 ((n) <= 8)
+#define __atomic_is_lock_free(n, p)                     ((n) <= 8)
+#define __sync_fetch_and_add(p, v, ...)                 __atomic_fetch_add(p, v, 5)
+#define __sync_fetch_and_sub(p, v, ...)                 __atomic_fetch_sub(p, v, 5)
+#define __sync_fetch_and_or(p, v, ...)                  __atomic_fetch_or(p, v, 5)
+#define __sync_fetch_and_and(p, v, ...)                 __atomic_fetch_and(p, v, 5)
+#define __sync_fetch_and_xor(p, v, ...)                 __atomic_fetch_xor(p, v, 5)
+#define __sync_fetch_and_nand(p, v, ...)                __atomic_fetch_nand(p, v, 5)
+#define __sync_add_and_fetch(p, v, ...)                 __atomic_add_fetch(p, v, 5)
+#define __sync_sub_and_fetch(p, v, ...)                 __atomic_sub_fetch(p, v, 5)
+#define __sync_or_and_fetch(p, v, ...)                  __atomic_or_fetch(p, v, 5)
+#define __sync_and_and_fetch(p, v, ...)                 __atomic_and_fetch(p, v, 5)
+#define __sync_xor_and_fetch(p, v, ...)                 __atomic_xor_fetch(p, v, 5)
+#define __sync_nand_and_fetch(p, v, ...)                __atomic_nand_fetch(p, v, 5)
+
+#define __sync_bool_compare_and_swap(p, old, new, ...)                          \
+    ({                                                                          \
+        __typeof__(*(p)) __fcc_e = (old);                                       \
+        __atomic_compare_exchange_n(p, &__fcc_e, new, 0, 5, 5);                 \
+    })
+
+#define __sync_val_compare_and_swap(p, old, new, ...)                           \
+    ({                                                                          \
+        __typeof__(*(p)) __fcc_e = (old);                                       \
+        __atomic_compare_exchange_n(p, &__fcc_e, new, 0, 5, 5);                 \
+        __fcc_e;                                                                \
+    })
 
 #define __sync_lock_test_and_set(p, v, ...) __atomic_exchange_n(p, v, 2)
-#define __sync_lock_release(p, ...) __atomic_store_n(p, 0, 3)
-#define __sync_synchronize() atomic_thread_fence(5)
+#define __sync_lock_release(p, ...)         __atomic_store_n(p, 0, 3)
+#define __sync_synchronize()                atomic_thread_fence(5)
 
 /* Integer overflow builtins: result is exact, sign and
    magnitude are computed, then it is checked to fit type of
    `*r`, which gets truncated value. */
 static inline int __fcc_overflow(int op, unsigned long am, int an,
                                  unsigned long bm, int bn, void *r,
-                                 unsigned long size, int rsigned) {
-  int rn = 0;
-  unsigned long rm = 0;
-  int big = 0;
-  if (op == 1)
-    bn = !bn && bm != 0;
-  if (op == 2) {
-    unsigned long a0 = am & 0xffffffffUL, a1 = am >> 32;
-    unsigned long b0 = bm & 0xffffffffUL, b1 = bm >> 32;
-    unsigned long p01 = a0 * b1, p10 = a1 * b0;
-    unsigned long mid =
-        ((a0 * b0) >> 32) + (p01 & 0xffffffffUL) + (p10 & 0xffffffffUL);
-    big = a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) != 0;
-    rm = am * bm;
-    rn = an != bn;
-  } else if (an == bn) {
-    rm = am + bm;
-    big = rm < am;
-    rn = an;
-  } else if (am >= bm) {
-    rm = am - bm;
-    rn = an;
-  } else {
-    rm = bm - am;
-    rn = bn;
-  }
-  if (rm == 0 && !big)
-    rn = 0;
-  unsigned long v = rn ? -rm : rm;
-  unsigned long bits = size * 8;
-  int ovf = big;
-  if (!ovf && rsigned)
-    ovf = rn ? rm > (1UL << (bits - 1)) : rm >= (1UL << (bits - 1));
-  else if (!ovf)
-    ovf = rn || (bits < 64 && (rm >> bits) != 0);
-  if (size == 1)
-    *(unsigned char *)r = (unsigned char)v;
-  else if (size == 2)
-    *(unsigned short *)r = (unsigned short)v;
-  else if (size == 4)
-    *(unsigned int *)r = (unsigned int)v;
-  else
-    *(unsigned long *)r = v;
-  return ovf;
+                                 unsigned long size, int rsigned)
+{
+    int rn = 0;
+    unsigned long rm = 0;
+    int big = 0;
+    if (op == 1) {
+        bn = !bn && bm != 0;
+    }
+    if (op == 2) {
+        unsigned long a0  = am & 0xffffffffUL;
+        unsigned long a1  = am >> 32;
+        unsigned long b0  = bm & 0xffffffffUL;
+        unsigned long b1  = bm >> 32;
+        unsigned long p01 = a0 * b1;
+        unsigned long p10 = a1 * b0;
+        unsigned long mid = ((a0 * b0) >> 32) + (p01 & 0xffffffffUL) + (p10 & 0xffffffffUL);
+        big = a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) != 0;
+        rm = am * bm;
+        rn = an != bn;
+    } else if (an == bn) {
+        rm = am + bm;
+        big = rm < am;
+        rn = an;
+    } else if (am >= bm) {
+        rm = am - bm;
+        rn = an;
+    } else {
+        rm = bm - am;
+        rn = bn;
+    }
+    if (rm == 0 && !big) {
+        rn = 0;
+    }
+    unsigned long v = rn ? -rm : rm;
+    unsigned long bits = size * 8;
+    int ovf = big;
+    if (!ovf && rsigned) {
+        ovf = rn ? rm > (1UL << (bits - 1)) : rm >= (1UL << (bits - 1));
+    }
+    else if (!ovf) {
+        ovf = rn || (bits < 64 && (rm >> bits) != 0);
+    }
+    if (size == 1) {
+        *(unsigned char *) r = (unsigned char) v;
+    } else if (size == 2) {
+        *(unsigned short *) r = (unsigned short) v;
+    } else if (size == 4) {
+        *(unsigned int *) r = (unsigned int) v;
+    } else {
+        *(unsigned long *) r = v;
+    }
+    return ovf;
 }
 
-#define __fcc_is_neg(x) ((__typeof__(x))-1 < 0 && (x) < 0)
-#define __fcc_mag(x)                                                           \
-  (__fcc_is_neg(x) ? -(unsigned long)(x) : (unsigned long)(x))
-#define __fcc_overflow_op(op, a, b, r)                                         \
-  ({                                                                           \
-    __typeof__(a) __fcc_a = (a);                                               \
-    __typeof__(b) __fcc_b = (b);                                               \
-    __fcc_overflow(op, __fcc_mag(__fcc_a), __fcc_is_neg(__fcc_a),              \
-                   __fcc_mag(__fcc_b), __fcc_is_neg(__fcc_b), (r),             \
-                   sizeof(*(r)), (__typeof__(*(r)))-1 < 0);                    \
-  })
+#define __fcc_is_neg(x)                 ((__typeof__(x))-1 < 0 && (x) < 0)
+#define __fcc_mag(x)                    (__fcc_is_neg(x) ? -(unsigned long) (x) : (unsigned long) (x))
+
+#define __fcc_overflow_op(op, a, b, r)                                          \
+    ({                                                                          \
+        __typeof__(a) __fcc_a = (a);                                            \
+        __typeof__(b) __fcc_b = (b);                                            \
+        __fcc_overflow(op, __fcc_mag(__fcc_a), __fcc_is_neg(__fcc_a),           \
+                       __fcc_mag(__fcc_b), __fcc_is_neg(__fcc_b), (r),          \
+                       sizeof(*(r)), (__typeof__(*(r)))-1 < 0);                 \
+    })
 
 #define __builtin_add_overflow(a, b, r) __fcc_overflow_op(0, a, b, r)
 #define __builtin_sub_overflow(a, b, r) __fcc_overflow_op(1, a, b, r)
 #define __builtin_mul_overflow(a, b, r) __fcc_overflow_op(2, a, b, r)
 
-static inline int __builtin_clzl(unsigned long x) {
-  int n = 0;
-  while (n < 64 && !(x & 0x8000000000000000UL)) {
-    x = x << 1;
-    ++n;
-  }
-  return n;
+static inline int __builtin_clzl(unsigned long x)
+{
+    int n = 0;
+    while (n < 64 && !(x & 0x8000000000000000UL)) {
+        x = x << 1;
+        ++n;
+    }
+    return n;
 }
 
 #define __builtin_clzll(x) __builtin_clzl(x)
 #define __builtin_ctzll(x) __builtin_ctzl(x)
 
-static inline int __builtin_popcountl(unsigned long x) {
-  int n = 0;
-  while (x) {
-    n = n + (int)(x & 1);
-    x = x >> 1;
-  }
-  return n;
+static inline int __builtin_popcountl(unsigned long x)
+{
+    int n = 0;
+    while (x) {
+        n = n + (int)(x & 1);
+        x = x >> 1;
+    }
+    return n;
 }
 
-#define __builtin_popcountll(x) __builtin_popcountl(x)
-#define __builtin_ffs(x) ((x) ? __builtin_ctz(x) + 1 : 0)
-#define __builtin_ffsl(x) ((x) ? __builtin_ctzl(x) + 1 : 0)
-#define __builtin_ffsll(x) __builtin_ffsl(x)
+#define __builtin_ffs(x)            ((x) ? __builtin_ctz(x) + 1 : 0)
+#define __builtin_ffsl(x)           ((x) ? __builtin_ctzl(x) + 1 : 0)
+#define __builtin_ffsll(x)          __builtin_ffsl(x)
+#define __builtin_popcountll(x)     __builtin_popcountl(x)
 
 /* Library builtins of GCC, like __builtin_memcpy, are calls of
    library functions. Prototypes have own names, so they do not
@@ -466,8 +456,7 @@ void *__fcc_lib_memmove(void *, const void *, unsigned long) __asm__("memmove");
 #define __builtin_memmove __fcc_lib_memmove
 void *__fcc_lib_memset(void *, int, unsigned long) __asm__("memset");
 #define __builtin_memset __fcc_lib_memset
-int __fcc_lib_memcmp(const void *, const void *,
-                     unsigned long) __asm__("memcmp");
+int __fcc_lib_memcmp(const void *, const void *, unsigned long) __asm__("memcmp");
 #define __builtin_memcmp __fcc_lib_memcmp
 void *__fcc_lib_memchr(const void *, int, unsigned long) __asm__("memchr");
 #define __builtin_memchr __fcc_lib_memchr
@@ -475,8 +464,7 @@ unsigned long __fcc_lib_strlen(const char *) __asm__("strlen");
 #define __builtin_strlen __fcc_lib_strlen
 int __fcc_lib_strcmp(const char *, const char *) __asm__("strcmp");
 #define __builtin_strcmp __fcc_lib_strcmp
-int __fcc_lib_strncmp(const char *, const char *,
-                      unsigned long) __asm__("strncmp");
+int __fcc_lib_strncmp(const char *, const char *, unsigned long) __asm__("strncmp");
 #define __builtin_strncmp __fcc_lib_strncmp
 char *__fcc_lib_strcpy(char *, const char *) __asm__("strcpy");
 #define __builtin_strcpy __fcc_lib_strcpy
@@ -575,13 +563,15 @@ int __fcc_lib_puts(const char *) __asm__("puts");
 int __fcc_lib_putchar(int) __asm__("putchar");
 #define __builtin_putchar __fcc_lib_putchar
 #define __builtin_assume_aligned(p, ...) ((void *)(p))
-static inline int __builtin_popcount(unsigned int x) {
-  int n = 0;
-  while (x) {
-    n = n + (int)(x & 1);
-    x = x >> 1;
-  }
-  return n;
+
+static inline int __builtin_popcount(unsigned int x)
+{
+    int n = 0;
+    while (x) {
+        n = n + (int)(x & 1);
+        x = x >> 1;
+    }
+    return n;
 }
 
 #endif /* FCC_PRELUDE_H */

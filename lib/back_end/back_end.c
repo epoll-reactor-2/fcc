@@ -125,6 +125,8 @@ enum {
     OBJ_SEC_RELA_DATA,
     OBJ_SEC_RODATA,
     OBJ_SEC_BSS,
+    OBJ_SEC_TDATA,
+    OBJ_SEC_TBSS,
     OBJ_SEC_SYMTAB,
     OBJ_SEC_STRTAB,
     OBJ_SEC_NOTE_STACK,
@@ -141,14 +143,17 @@ enum {
 #define OBJ_SHF_ALLOC              (1 << 1)
 #define OBJ_SHF_EXECINSTR          (1 << 2)
 #define OBJ_SHF_INFO_LINK          (1 << 6)
+#define OBJ_SHF_TLS                (1 << 10)
 #define OBJ_STB_LOCAL              0
 #define OBJ_STB_GLOBAL             1
 #define OBJ_STT_NOTYPE             0
 #define OBJ_STT_OBJECT             1
 #define OBJ_STT_FUNC               2
+#define OBJ_STT_TLS                6
 #define OBJ_R_X86_64_64            1
 #define OBJ_R_X86_64_PC32          2
 #define OBJ_R_X86_64_PLT32         4
+#define OBJ_R_X86_64_GOTTPOFF      22
 #define OBJ_R_X86_64_REX_GOTPCRELX 42
 
 struct packed elf_rela {
@@ -248,6 +253,9 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
     byte_vector_t                   data         = {0};
     byte_vector_t                   rodata       = {0};
     uint64_t                        bss_size     = 0;
+    /* Initial image of thread-local objects, and the zeroed ones. */
+    byte_vector_t                   tdata        = {0};
+    uint64_t                        tbss_size    = 0;
     uint64_t                        globals      = unit ? unit->globals_count : 0;
     uint64_t                       *global_off   = calloc(globals + 1, sizeof (uint64_t));
 
@@ -286,6 +294,29 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
             .type  = OBJ_STT_OBJECT,
             .size  = g->size
         };
+
+        /* Value of thread-local symbol is offset in TLS template. */
+        if (g->is_tls) {
+            s.type = OBJ_STT_TLS;
+            if (g->relocs_count > 0)
+                weak_fatal_error("Thread-local `%s` initialized with address is not supported", g->name);
+            if (!g->data) {
+                tbss_size = (tbss_size + align - 1) / align * align;
+                s.shndx = OBJ_SEC_TBSS;
+                s.value = tbss_size;
+                tbss_size += g->size;
+            } else {
+                while (tdata.count % align)
+                    vector_push_back(tdata, 0);
+                s.shndx = OBJ_SEC_TDATA;
+                s.value = tdata.count;
+                for (uint64_t b = 0; b < g->size; ++b)
+                    vector_push_back(tdata, (char) g->data[b]);
+            }
+            global_off[i] = s.value;
+            vector_push_back(syms, s);
+            continue;
+        }
 
         if (!g->data) {
             bss_size = (bss_size + align - 1) / align * align;
@@ -335,10 +366,18 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
     }
 
     for (uint64_t i = 0; i < refs_count; ++i) {
+        uint64_t sym  = obj_sym_ref(&syms, refs[i].sym);
+        uint64_t type = refs[i].tls ? OBJ_R_X86_64_GOTTPOFF
+                      : refs[i].got ? OBJ_R_X86_64_REX_GOTPCRELX
+                      : OBJ_R_X86_64_PC32;
+
+        /* Undefined thread-local symbol is TLS too. */
+        if (refs[i].tls)
+            vector_at(syms, sym).type = OBJ_STT_TLS;
+
         struct elf_rela r = {
             .off    = refs[i].off,
-            .info   = (obj_sym_ref(&syms, refs[i].sym) << 32)
-                    | (refs[i].got ? OBJ_R_X86_64_REX_GOTPCRELX : OBJ_R_X86_64_PC32),
+            .info   = (sym << 32) | type,
             .addend = -4
         };
         vector_push_back(rela_text, r);
@@ -383,7 +422,7 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
     /* Section names. */
     static const char *names[OBJ_SEC_TOTAL] = {
         "", ".text", ".rela.text", ".data", ".rela.data", ".rodata",
-        ".bss", ".symtab", ".strtab", ".note.GNU-stack", ".shstrtab"
+        ".bss", ".tdata", ".tbss", ".symtab", ".strtab", ".note.GNU-stack", ".shstrtab"
     };
     byte_vector_t shstrtab = {0};
     uint32_t      name_off[OBJ_SEC_TOTAL] = {0};
@@ -429,6 +468,11 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
     shdr[OBJ_SEC_BSS].off = pos;
     shdr[OBJ_SEC_BSS].size = bss_size;
     shdr[OBJ_SEC_BSS].addralign = 16;
+    OBJ_SECTION(OBJ_SEC_TDATA,      tdata.data,          tdata.count, 16);
+    /* No bytes in file. */
+    shdr[OBJ_SEC_TBSS].off = pos;
+    shdr[OBJ_SEC_TBSS].size = tbss_size;
+    shdr[OBJ_SEC_TBSS].addralign = 16;
     OBJ_SECTION(OBJ_SEC_SYMTAB,     symtab.data,         symtab.count * sizeof (struct elf_sym), 8);
     OBJ_SECTION(OBJ_SEC_STRTAB,     strtab.data,         strtab.count, 1);
     OBJ_SECTION(OBJ_SEC_NOTE_STACK, NULL,                0, 1);
@@ -463,6 +507,12 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
     shdr[OBJ_SEC_BSS].type          = OBJ_SHT_NOBITS;
     shdr[OBJ_SEC_BSS].flags         = OBJ_SHF_ALLOC | OBJ_SHF_WRITE;
 
+    shdr[OBJ_SEC_TDATA].type        = OBJ_SHT_PROGBITS;
+    shdr[OBJ_SEC_TDATA].flags       = OBJ_SHF_ALLOC | OBJ_SHF_WRITE | OBJ_SHF_TLS;
+
+    shdr[OBJ_SEC_TBSS].type         = OBJ_SHT_NOBITS;
+    shdr[OBJ_SEC_TBSS].flags        = OBJ_SHF_ALLOC | OBJ_SHF_WRITE | OBJ_SHF_TLS;
+
     shdr[OBJ_SEC_SYMTAB].type       = OBJ_SHT_SYMTAB;
     shdr[OBJ_SEC_SYMTAB].link       = OBJ_SEC_STRTAB;
     /* Index of the first global symbol. */
@@ -492,6 +542,7 @@ void back_end_emit_object(struct codegen_output *output, const char *path)
     vector_free(rela_data);
     vector_free(data);
     vector_free(rodata);
+    vector_free(tdata);
     vector_free(strtab);
     vector_free(shstrtab);
 #else

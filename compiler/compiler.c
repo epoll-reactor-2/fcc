@@ -37,6 +37,7 @@
 #include "front_end/ast/ast.h"
 #include "front_end/ast/ast_dump.h"
 #include "front_end/lex/lex.h"
+#include "front_end/parse/asm.h"
 #include "front_end/parse/parse.h"
 #include "front_end/pipeline.h"
 #include "middle_end/ir/gen.h"
@@ -565,7 +566,7 @@ static const char *prelude_file()
     exe[n] = '\0';
     *strrchr(exe, '/') = '\0';
 
-    snprintf(path, sizeof (path), "%s/../lib/fcc/prelude.h", exe);
+    snprintf(path, sizeof (path), "%s/../../compiler/prelude.h", exe);
     if (access(path, R_OK) != 0)
         fatal("cannot read prelude `%s`: %s", path, strerror(errno));
     return path;
@@ -673,6 +674,71 @@ static void configure_diag()
     weak_diag_set_config(&diag_config);
 }
 
+static void copy_file(const char *from, const char *to)
+{
+    FILE  *in  = fopen(from, "rb");
+    FILE  *out = in ? fopen(to, "wb") : NULL;
+    char   buf[65536];
+    size_t n   = 0;
+
+    if (!in || !out)
+        fatal("cannot copy %s to %s: %s", from, to, strerror(errno));
+    while ((n = fread(buf, 1, sizeof (buf), in)) > 0)
+        if (fwrite(buf, 1, n, out) != n)
+            fatal("cannot write %s: %s", to, strerror(errno));
+    fclose(in);
+    if (fclose(out) != 0)
+        fatal("cannot write %s: %s", to, strerror(errno));
+}
+
+/* Functions of asm statements with operands (see front_end/parse/
+   asm.h) are assembled by the system assembler (`as`, or $FCC_AS)
+   and linked into the object by `ld -r`. */
+static void merge_asm(const char *object)
+{
+    const char  *text = asm_thunks_text();
+    const char  *as   = getenv("FCC_AS");
+    str_vector_t cmd  = {0};
+
+    if (!*text)
+        return;
+
+    char *s_path  = make_temp(".s");
+    char *o_path  = make_temp(".o");
+    char *merged  = make_temp(".o");
+    FILE *f       = fopen(s_path, "w");
+
+    if (!f || fputs(text, f) == EOF || fclose(f) != 0)
+        fatal("cannot write %s: %s", s_path, strerror(errno));
+
+    vector_push_back(cmd, strdup(as && *as ? as : "as"));
+    vector_push_back(cmd, strdup("--64"));
+    vector_push_back(cmd, strdup(s_path));
+    vector_push_back(cmd, strdup("-o"));
+    vector_push_back(cmd, strdup(o_path));
+    int rc = run(&cmd);
+    vector_foreach(cmd, i)
+        free(vector_at(cmd, i));
+    vector_clear(cmd);
+    if (rc != 0)
+        exit(1);
+
+    vector_push_back(cmd, strdup("ld"));
+    vector_push_back(cmd, strdup("-r"));
+    vector_push_back(cmd, strdup(object));
+    vector_push_back(cmd, strdup(o_path));
+    vector_push_back(cmd, strdup("-o"));
+    vector_push_back(cmd, strdup(merged));
+    rc = run(&cmd);
+    vector_foreach(cmd, i)
+        free(vector_at(cmd, i));
+    vector_free(cmd);
+    if (rc != 0)
+        exit(1);
+
+    copy_file(merged, object);
+}
+
 /* Preprocessed translation unit to relocatable object file.
    Compilation error terminates program, as diagnostic is
    already printed. */
@@ -702,6 +768,7 @@ static void compile_object(const char *preprocessed, const char *object)
     back_end_gen(&ir);
     back_end_emit_object(&out, object);
     ir_unit_cleanup(&ir);
+    merge_asm(object);
 }
 
 /* Compile single source input according to the mode.

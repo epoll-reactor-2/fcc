@@ -686,6 +686,11 @@ static inline void back_end_native_ld_pcrel(unused int dst)
     weak_fatal_error("Objects with static storage are not supported for RISC-V");
 }
 
+static inline void back_end_native_add_tp(unused int dst)
+{
+    weak_fatal_error("Thread-local objects are not supported for RISC-V");
+}
+
 static inline void back_end_native_li64(int dst, int64_t imm)
 {
     if (imm >= INT32_MIN && imm <= INT32_MAX) {

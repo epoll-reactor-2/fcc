@@ -594,6 +594,7 @@ static void global_init_elem(
 static void define_global(
     const char             *name,
     enum ast_storage_class  storage,
+    bool                    is_tls,
     enum data_type          dt,
     uint64_t                ptr_depth,
     struct ast_node        *arity,
@@ -639,6 +640,7 @@ static void define_global(
             g = global_new(sym);
             g->is_extern = 1;
         }
+        g->is_tls |= is_tls;
     } else {
         /* Definition after declaration. */
         if (!g)
@@ -651,6 +653,7 @@ static void define_global(
         uint64_t elem = global_elem_size(dt, ptr_depth);
 
         g->is_static = storage == AST_STORAGE_STATIC;
+        g->is_tls   |= is_tls;
         g->size      = elems * elem;
         /* Structure is array of bytes, it is aligned as any
            object of its size can be. */
@@ -1712,7 +1715,7 @@ static void emit_var(struct ast_var_decl *ast)
 static void visit_var_decl(struct ast_var_decl *ast)
 {
     if (!ir_in_fn || ast->storage != AST_STORAGE_AUTO) {
-        define_global(ast->name, ast->storage, ast->dt, ast->ptr_depth, NULL, ast->body);
+        define_global(ast->name, ast->storage, ast->is_thread_local, ast->dt, ast->ptr_depth, NULL, ast->body);
         return;
     }
 
@@ -1748,7 +1751,7 @@ static void visit_array_decl(struct ast_array_decl *ast)
     assert(ast->arity->type == AST_COMPOUND_STMT && "Array declarator expects compound ast enclosure list.");
 
     if (!ir_in_fn || ast->storage != AST_STORAGE_AUTO) {
-        define_global(ast->name, ast->storage, ast->dt, ast->ptr_depth, ast->arity, ast->body);
+        define_global(ast->name, ast->storage, ast->is_thread_local, ast->dt, ast->ptr_depth, ast->arity, ast->body);
         return;
     }
 

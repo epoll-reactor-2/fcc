@@ -118,6 +118,8 @@ struct ast_array_decl {
     struct ast_node *arity;
 
     enum ast_storage_class storage;
+    /** `_Thread_local` or `__thread` object with static storage. */
+    bool is_thread_local;
 
     /** Depth of pointer, like for
         int ***ptr[2] pointer depth = 3, for
@@ -614,6 +616,8 @@ struct ast_var_decl {
     struct ast_node *body;
 
     enum ast_storage_class storage;
+    /** `_Thread_local` or `__thread` object with static storage. */
+    bool is_thread_local;
 };
 
 /** \note type_name may be NULL. */

@@ -33,7 +33,9 @@
 #include "front_end/lex/data_type.h"
 #include "front_end/lex/lex.h"
 #include "front_end/parse/parse.h"
+#include "front_end/parse/asm.h"
 #include "util/alloc.h"
+#include "util/crc32.h"
 #include "util/diagnostic.h"
 #include "util/unreachable.h"
 #include "util/vector.h"
@@ -41,6 +43,8 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef vector_t(struct ast_node *) ast_array_t;
 
@@ -2782,6 +2786,15 @@ static void set_storage(struct ast_node *decl, enum ast_storage_class storage)
         ((struct ast_array_decl *) decl->ast)->storage = storage;
 }
 
+/* `_Thread_local` or `__thread` object: each thread has own copy. */
+static void set_thread_local(struct ast_node *decl, bool thread_local)
+{
+    if (decl->type == AST_VAR_DECL)
+        ((struct ast_var_decl *) decl->ast)->is_thread_local = thread_local;
+    else if (decl->type == AST_ARRAY_DECL)
+        ((struct ast_array_decl *) decl->ast)->is_thread_local = thread_local;
+}
+
 /* Object with static storage: file scope object, static local
    or declaration of object defined elsewhere. Initializer is
    kept in the declaration, see make_static_array_body(). */
@@ -2966,8 +2979,9 @@ static void parse_local_decl(ast_array_t *out)
             unsupported(d.name, "Nested functions");
         if (d.is_fn)
             unsupported(d.name, "Block scope function declarations");
-        if (spec.is_thread_local)
-            unsupported(d.name, "Thread-local variables");
+        if (spec.is_thread_local && !spec.is_static && !spec.is_extern)
+            weak_compile_error(d.name->line_no, d.name->col_no,
+                "Thread-local variable `%s` at block scope must be static or extern", d.name->data);
 
         if (spec.is_static || spec.is_extern) {
             ident_put_typed(d.name->data, IDENT_OBJECT, &t);
@@ -2976,6 +2990,7 @@ static void parse_local_decl(ast_array_t *out)
                 spec.is_static ? AST_STORAGE_STATIC : AST_STORAGE_EXTERN,
                 /*file_scope=*/0
             ));
+            set_thread_local(vector_back(*out), spec.is_thread_local);
             struct ident *id = ident_lookup(d.name->data);
             type_free(&id->type);
             type_copy(&id->type, &t);
@@ -4272,6 +4287,56 @@ static struct ast_node *parse_postfix()
     }
 }
 
+/* Address of `operand`, operator `&`. */
+static struct ast_node *address_of(struct ast_node *operand, struct token *t)
+{
+    struct type ot = {0};
+
+    /* Address of function is pointer to it, as is function
+       designator. */
+    if (operand->type == AST_IMPLICIT_CAST && is_fn_pointer(operand) &&
+        ((struct ast_implicit_cast *) operand->ast)->body->type == AST_SYMBOL)
+        return operand;
+
+    /* Address of array member or row is its value, which
+       is pointer to the first element. */
+    if (operand->type == AST_IMPLICIT_CAST) {
+        vector_foreach_back(array_values, i) {
+            struct array_value *a = &vector_at(array_values, i);
+            if (a->node != operand)
+                continue;
+            struct type row = {0};
+            row_type_make(&row, &a->type);
+            struct ast_node *addr = cast_to_type(operand, &row, t);
+            type_free(&row);
+            return addr;
+        }
+    }
+
+    /* &*p is p, so are &p->x, &a[i] and &s.x. */
+    if (operand->type == AST_PREFIX_UNARY && ((struct ast_unary *) operand->ast)->op == TOK_STAR) {
+        struct ast_unary *u = operand->ast;
+        struct ast_node  *p = u->operand;
+        u->operand = NULL;
+        ast_node_cleanup(operand);
+        return p;
+    }
+
+    /* Structure object is array of bytes, its address is
+       pointer to structure. */
+    if (operand->type == AST_SYMBOL && expr_type(operand, &ot) &&
+        ot.dt == D_T_STRUCT && ot.ptr_depth == 0) {
+        if (ot.dims_count > 0)
+            type_deref(&ot);
+        if (ot.dims_count > 0)
+            unsupported(t, "Address of multidimensional array of structures");
+        ++ot.ptr_depth;
+        return cast_to_type(operand, &ot, t);
+    }
+
+    return ast_unary_init(AST_PREFIX_UNARY, TOK_BIT_AND, operand, t->line_no, t->col_no);
+}
+
 static struct ast_node *parse_unary()
 {
     struct token *t = peek_current();
@@ -4288,55 +4353,9 @@ static struct ast_node *parse_unary()
         set_unary_step(unary, t);
         return unary;
     }
-    case TOK_BIT_AND: { /* Address operator `&`. */
+    case TOK_BIT_AND: /* Address operator `&`. */
         peek_next();
-        struct ast_node *operand = parse_cast();
-        struct type      ot      = {0};
-
-        /* Address of function is pointer to it, as is function
-           designator. */
-        if (operand->type == AST_IMPLICIT_CAST && is_fn_pointer(operand) &&
-            ((struct ast_implicit_cast *) operand->ast)->body->type == AST_SYMBOL)
-            return operand;
-
-        /* Address of array member or row is its value, which
-           is pointer to the first element. */
-        if (operand->type == AST_IMPLICIT_CAST) {
-            vector_foreach_back(array_values, i) {
-                struct array_value *a = &vector_at(array_values, i);
-                if (a->node != operand)
-                    continue;
-                struct type row = {0};
-                row_type_make(&row, &a->type);
-                struct ast_node *addr = cast_to_type(operand, &row, t);
-                type_free(&row);
-                return addr;
-            }
-        }
-
-        /* &*p is p, so are &p->x, &a[i] and &s.x. */
-        if (operand->type == AST_PREFIX_UNARY && ((struct ast_unary *) operand->ast)->op == TOK_STAR) {
-            struct ast_unary *u = operand->ast;
-            struct ast_node  *p = u->operand;
-            u->operand = NULL;
-            ast_node_cleanup(operand);
-            return p;
-        }
-
-        /* Structure object is array of bytes, its address is
-           pointer to structure. */
-        if (operand->type == AST_SYMBOL && expr_type(operand, &ot) &&
-            ot.dt == D_T_STRUCT && ot.ptr_depth == 0) {
-            if (ot.dims_count > 0)
-                type_deref(&ot);
-            if (ot.dims_count > 0)
-                unsupported(t, "Address of multidimensional array of structures");
-            ++ot.ptr_depth;
-            return cast_to_type(operand, &ot, t);
-        }
-
-        return ast_unary_init(AST_PREFIX_UNARY, t->type, operand, t->line_no, t->col_no);
-    }
+        return address_of(parse_cast(), t);
     case TOK_STAR: { /* Dereference operator `*`. */
         peek_next();
         struct ast_node *operand = parse_cast();
@@ -5451,21 +5470,46 @@ static struct ast_node *parse_stmt_expr(struct token *t)
 
 /* Operands of GNU asm statement: `[name] "constraint" (expr), ...`.
    Expressions are added to `exprs`. */
-static void parse_asm_operands(ast_array_t *exprs)
+/* String literal `t` with decoded escapes is appended to `dst`. */
+static void asm_string_append(char *dst, size_t cap, struct token *t)
+{
+    char *buf = weak_calloc(strlen(t->data) + 1, 1);
+    unescape(t, buf);
+    strncat(dst, buf, cap - strlen(dst) - 1);
+    weak_free(buf);
+}
+
+/* Operand of asm statement with its expression. */
+struct asm_parsed {
+    struct asm_operand op;
+    struct ast_node   *expr;
+};
+
+typedef vector_t(struct asm_parsed) asm_parsed_t;
+
+/* Functions of asm statements (see asm.h), which are declared
+   before the function being parsed. */
+static ast_array_t asm_protos;
+static uint32_t    asm_idx;
+
+static void parse_asm_operands(asm_parsed_t *ops, bool output)
 {
     if (is_char(':') || is_char(')'))
         return;
     do {
+        struct asm_parsed p = {0};
+
+        p.op.output = output;
         if (accept_char('[')) {
-            require_token(TOK_SYMBOL);
+            snprintf(p.op.name, sizeof (p.op.name), "%s", require_token(TOK_SYMBOL)->data);
             require_char(']');
         }
-        require_token(TOK_STRING_LITERAL);
         while (is(TOK_STRING_LITERAL))
-            peek_next();
+            asm_string_append(p.op.constraint, sizeof (p.op.constraint), peek_next());
         require_char('(');
-        vector_push_back(*exprs, parse_expr());
+        p.expr = parse_expr();
         require_char(')');
+        vector_push_back(*ops, p);
     } while (accept(TOK_COMMA));
 }
 
@@ -5521,51 +5565,171 @@ static enum asm_kind asm_template_kind(const char *text)
    `asm volatile ("" : : : "memory")`, which does nothing, since
    memory accesses are not reordered. Input operands are evaluated,
    output operands keep their values. */
+/* Asm statement, which template has no known meaning, is a call
+   of function, which is assembled from it (see asm.h):
+
+     char __asm_slotsN[8 * operands];
+     char *__asm_pN = __asm_slotsN;
+     *(unsigned long *) (__asm_pN + 0) = (unsigned long) &output;
+     *(unsigned long *) (__asm_pN + 8) = (unsigned long) input;
+     __fcc_asm_<unit>_<N>(__asm_pN); */
+static void emit_asm_call(
+    ast_array_t  *out,
+    struct token *t,
+    const char   *templ,
+    asm_parsed_t *ops,
+    const char   *clobbers
+) {
+    struct asm_operand *raw  = weak_calloc(ops->count + 1, sizeof (struct asm_operand));
+    char                name[96];
+    char                slots[64];
+    char                ptr[64];
+    char                err[256] = {0};
+
+    snprintf(name, sizeof (name), "__fcc_asm_%08x_%u",
+             crc32_string(lexed_file ? lexed_file : "") ^ (uint32_t) getpid() ^ (uint32_t) time(NULL),
+             ++asm_idx);
+
+    vector_foreach(*ops, i) {
+        struct asm_parsed *p  = &vector_at(*ops, i);
+        struct type        et = {0};
+        int64_t            v  = 0;
+
+        raw[i] = p->op;
+        raw[i].size = expr_type(p->expr, &et) ? (uint64_t) type_size(&et, t) : 8;
+        if (raw[i].size == 0 || raw[i].size > 8)
+            raw[i].size = 8;
+        if (!p->op.output && const_eval(p->expr, &v))
+            raw[i].imm = v;
+    }
+
+    if (!asm_thunk_add(name, templ, raw, ops->count, clobbers, err, sizeof (err)))
+        weak_compile_error(t->line_no, t->col_no, "Inline assembly `%s`: %s", templ, err);
+
+    snprintf(slots, sizeof (slots), "__asm_slots%u", ++tmp_idx);
+    snprintf(ptr, sizeof (ptr), "__asm_p%u", tmp_idx);
+
+    struct type bytes = { .dt = D_T_CHAR, .dims_count = 1 };
+    struct type cp    = { .dt = D_T_CHAR, .ptr_depth = 1 };
+    struct type ul    = { .dt = D_T_ULONG };
+
+    bytes.dims[0] = (int32_t) (ops->count > 0 ? ops->count * 8 : 8);
+    vector_push_back(*out, make_var(slots, &bytes, NULL, t));
+    ident_put_typed(slots, IDENT_OBJECT, &bytes);
+    vector_push_back(*out, make_var(ptr, &cp, char_ptr(sym(slots, t), t), t));
+    ident_put_typed(ptr, IDENT_OBJECT, &cp);
+
+    vector_foreach(*ops, i) {
+        struct asm_parsed    *p    = &vector_at(*ops, i);
+        int64_t               v    = 0;
+        enum asm_operand_kind kind = p->op.output
+            ? ASM_OPERAND_MEM
+            : asm_operand_kind(p->op.constraint, const_eval(p->expr, &v));
+        struct ast_node      *value = NULL;
+
+        switch (kind) {
+        case ASM_OPERAND_IMM:
+            ast_node_cleanup(p->expr);
+            continue;
+        case ASM_OPERAND_MEM:
+            /* Output, or memory operand: its address. */
+            value = cast_to_type(address_of(p->expr, t), &ul, t);
+            break;
+        case ASM_OPERAND_REG:
+            value = cast_to_type(p->expr, &ul, t);
+            break;
+        }
+
+        vector_push_back(*out, ast_binary_init(
+            TOK_ASSIGN, chunk_at(ptr, i * 8, 8, t), value, t->line_no, t->col_no
+        ));
+    }
+
+    ast_array_t args = {0};
+    vector_push_back(args, sym(ptr, t));
+    vector_push_back(*out, call_of(name, &args, t));
+
+    /* void __fcc_asm_<unit>_<N>(char *slots); */
+    struct token      pn     = *t;
+    struct ast_node **params = weak_calloc(1, sizeof (struct ast_node *));
+    pn.data = "slots";
+    params[0] = make_decl(&cp, &pn, NULL, NULL, t->line_no, t->col_no);
+    vector_push_back(asm_protos, ast_fn_decl_init(
+        D_T_VOID, 0, strdup(name),
+        ast_compound_init(1, params, t->line_no, t->col_no),
+        NULL, t->line_no, t->col_no
+    ));
+
+    weak_free(raw);
+}
+
+/* GNU asm statement:
+
+     asm [volatile] [inline] [goto] (template
+         [: outputs [: inputs [: clobbers [: labels]]]]);
+
+   Empty template is compiler barrier, like
+   `asm volatile ("" : : : "memory")`, which does nothing, since
+   memory accesses are not reordered. Input operands are evaluated,
+   output operands keep their values. Fences and `pause` are known
+   (see asm_template_kind()), other templates are assembled by
+   assembler of the system (see emit_asm_call()). */
 static void parse_asm_stmt(ast_array_t *out)
 {
     struct token *t       = peek_next();
-    ast_array_t   inputs  = {0};
-    ast_array_t   outputs = {0};
-    char          text[256] = {0};
+    asm_parsed_t  ops     = {0};
+    char          text[1024] = {0};
+    char          clobbers[256] = {0};
 
     while (is(TOK_VOLATILE) || is(TOK_INLINE) || is(TOK_GOTO))
         peek_next();
 
     require_char('(');
-    while (is(TOK_STRING_LITERAL)) {
-        struct token *str = peek_next();
-        strncat(text, str->data, sizeof (text) - strlen(text) - 1);
-    }
+    while (is(TOK_STRING_LITERAL))
+        asm_string_append(text, sizeof (text), peek_next());
 
     if (accept_char(':')) {
-        parse_asm_operands(&outputs);
+        parse_asm_operands(&ops, /*output=*/1);
         if (accept_char(':')) {
-            parse_asm_operands(&inputs);
-            /* Clobbers and labels of `asm goto`. */
-            while (accept_char(':')) {
-                while (is(TOK_STRING_LITERAL) || is(TOK_SYMBOL) || is(TOK_COMMA))
-                    peek_next();
+            parse_asm_operands(&ops, /*output=*/0);
+            /* Clobbers. */
+            if (accept_char(':')) {
+                while (is(TOK_STRING_LITERAL) || is(TOK_COMMA)) {
+                    struct token *c = peek_next();
+                    if (c->type != TOK_STRING_LITERAL)
+                        continue;
+                    if (clobbers[0])
+                        strncat(clobbers, ",", sizeof (clobbers) - strlen(clobbers) - 1);
+                    asm_string_append(clobbers, sizeof (clobbers), c);
+                }
             }
+            /* Labels of `asm goto`. */
+            if (accept_char(':'))
+                unsupported(t, "Labels of `asm goto`");
         }
     }
     require_char(')');
     require_char(';');
 
     enum asm_kind kind = asm_template_kind(text);
-    if (kind == ASM_UNKNOWN)
-        weak_compile_error(t->line_no, t->col_no,
-            "Inline assembly `%s` is not supported, only empty template, "
-            "fences and `pause` are", text);
 
-    vector_foreach(outputs, i)
-        ast_node_cleanup(vector_at(outputs, i));
-    vector_free(outputs);
-    /* Values are used by asm, not discarded. */
-    vector_foreach(inputs, i) {
-        vector_at(inputs, i)->void_cast = 1;
-        vector_push_back(*out, vector_at(inputs, i));
+    if (kind == ASM_UNKNOWN) {
+        emit_asm_call(out, t, text, &ops, clobbers);
+        vector_free(ops);
+        return;
     }
-    vector_free(inputs);
+
+    /* Values of inputs are used by asm, not discarded. */
+    vector_foreach(ops, i) {
+        struct asm_parsed *p = &vector_at(ops, i);
+        if (p->op.output) {
+            ast_node_cleanup(p->expr);
+            continue;
+        }
+        p->expr->void_cast = 1;
+        vector_push_back(*out, p->expr);
+    }
+    vector_free(ops);
 
     if (kind == ASM_FENCE) {
         ast_array_t args = {0};
@@ -5880,9 +6044,6 @@ static void parse_external_decl(ast_array_t *out)
         }
 
         if (!d.is_fn) {
-            if (spec.is_thread_local)
-                unsupported(d.name, "Thread-local variables");
-
             ident_put_typed(d.name->data, IDENT_OBJECT, &t);
             /* Tentative definition (C11, 6.9.2): earlier declaration
                without initializer is not a definition, if the
@@ -5896,6 +6057,7 @@ static void parse_external_decl(ast_array_t *out)
                     : AST_STORAGE_GLOBAL,
                 /*file_scope=*/1
             ));
+            set_thread_local(vector_back(*out), spec.is_thread_local);
             struct ident *id = ident_lookup(d.name->data);
             type_free(&id->type);
             type_copy(&id->type, &t);
@@ -6014,6 +6176,8 @@ static void reset_state(const struct token *begin, const struct token *end)
     switch_depth    = 0;
     vector_clear(switches);
     vector_clear(breakables);
+    vector_clear(asm_protos);
+    asm_thunks_reset();
     scope_depth     = 0;
     anon_struct_idx = 0;
     init_idx        = 0;
@@ -6039,8 +6203,20 @@ struct ast_node *parse(const struct token *begin, const struct token *end)
 
     reset_state(begin, end);
 
-    while (!is(TOK_EOF))
+    while (!is(TOK_EOF)) {
+        uint64_t before = global_stmts.count;
+
         parse_external_decl(&global_stmts);
+
+        /* Functions of asm statements go before the function. */
+        for (uint64_t i = 0; i < asm_protos.count; ++i)
+            vector_push_back(global_stmts, NULL);
+        memmove(global_stmts.data + before + asm_protos.count, global_stmts.data + before,
+                (global_stmts.count - before - asm_protos.count) * sizeof (struct ast_node *));
+        for (uint64_t i = 0; i < asm_protos.count; ++i)
+            vector_at(global_stmts, before + i) = vector_at(asm_protos, i);
+        vector_clear(asm_protos);
+    }
 
     /* void abort(void); for __builtin_trap(). */
     if (need_abort) {
@@ -6071,6 +6247,7 @@ struct ast_node *parse(const struct token *begin, const struct token *end)
     vector_free(fn_gotos);
     vector_free(switches);
     vector_free(breakables);
+    vector_free(asm_protos);
     if (pending.count > 0)
         weak_compile_error(0, 0, "Compound literals with static storage are not supported");
     vector_free(pending);

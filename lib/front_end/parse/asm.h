@@ -1,0 +1,72 @@
+/* asm.h - GNU asm statements with operands.
+ * Copyright (C) 2026 epoll-reactor <glibcxx.chrono@gmail.com>
+ *
+ * This file is distributed under the MIT license.
+ */
+
+#ifndef WEAK_COMPILER_FRONTEND_PARSE_ASM_H
+#define WEAK_COMPILER_FRONTEND_PARSE_ASM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/** Machine code is emitted without assembler, so asm statement
+    with operands is a call of function, which is written in
+    assembly language and is assembled by the system assembler:
+
+      asm ("cpuid" : "=a" (a), "=b" (b) : "a" (leaf));
+
+    is
+
+      unsigned long slots[3] = { &a, &b, leaf };
+      __fcc_asm_<id>_<n>(slots);
+
+    Slot of output operand and of memory operand keeps its
+    address, slot of input register operand keeps its value.
+    Function loads operands to registers by their constraints,
+    executes the template and stores output operands. */
+
+enum asm_operand_kind {
+    ASM_OPERAND_REG,
+    ASM_OPERAND_MEM,
+    ASM_OPERAND_IMM
+};
+
+struct asm_operand {
+    /** Constraint as written, like "=r" or "+m". */
+    char     constraint[32];
+    /** Symbolic name `[name]`, or empty. */
+    char     name[64];
+    bool     output;
+    /** Size of the value in bytes. */
+    uint64_t size;
+    /** Value of immediate operand. */
+    int64_t  imm;
+};
+
+/** How operand with `constraint` is passed. `is_const` tells,
+    whether its expression is an integer constant. */
+enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const);
+
+/** Assembly function `name`, which executes `templ` (AT&T syntax)
+    with operands in slots. `clobbers` are comma separated names of
+    registers, which template changes. Returns 0 and fills `err`
+    if statement is not supported. */
+bool asm_thunk_add(
+    const char         *name,
+    const char         *templ,
+    struct asm_operand *ops,
+    uint64_t            count,
+    const char         *clobbers,
+    char               *err,
+    size_t              err_size
+);
+
+/** Assembly of functions of the parsed unit, empty if there are
+    none. Assembler of the driver turns it to object file. */
+const char *asm_thunks_text();
+
+void asm_thunks_reset();
+
+#endif // WEAK_COMPILER_FRONTEND_PARSE_ASM_H
