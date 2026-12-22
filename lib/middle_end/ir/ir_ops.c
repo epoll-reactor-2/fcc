@@ -60,11 +60,13 @@ struct ir_node *ir_stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
 
     /* Jumps land on the first real statement of a join point,
        never on a phi node. */
-    while (to && to->type == IR_PHI)
+    while (to && to->type == IR_PHI) {
         to = to->next;
+    }
 
-    if (to)
+    if (to) {
         jumps_retarget(decl, ir, to);
+    }
 
     return ir_remove(ir, &decl->body);
 }

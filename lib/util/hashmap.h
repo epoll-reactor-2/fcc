@@ -22,10 +22,19 @@ typedef struct {
     hashmap_bucket_t* buckets;
     uint64_t          capacity;
     uint64_t          size;
+    /** Bits of key are mixed before they select bucket, see
+        hashmap_reset_mixed(). */
+    bool              mixed;
 } hashmap_t;
 
 void     hashmap_init   (hashmap_t *map, uint64_t size);
 void     hashmap_reset  (hashmap_t *map, uint64_t size);
+/** Map with keys like pointers (multiples of 16) or packed pairs
+    (`a << 32 | b`), which select few buckets as they are, so probe
+    sequences become long. Bits of such keys are mixed. Order of
+    hashmap_foreach() differs from the order of the plain map, so it
+    is for maps, which are not iterated or which order is irrelevant. */
+void     hashmap_reset_mixed(hashmap_t *map, uint64_t size);
 void     hashmap_destroy(hashmap_t *map);
 void     hashmap_put    (hashmap_t *map, uint64_t key, uint64_t value);
 uint64_t hashmap_get    (hashmap_t *map, uint64_t key, bool *success);

@@ -4,6 +4,7 @@
  * This file is distributed under the MIT license.
  */
 
+#include "middle_end/ir/dom.h"
 #include "middle_end/ir/ir.h"
 #include "util/alloc.h"
 #include "util/unreachable.h"
@@ -441,6 +442,8 @@ void ir_node_cleanup(struct ir_node *ir)
         weak_unreachable("Unknown IR type (numeric: %d).", ir->type);
     }
 
+    if (ir->idom_back.count > 0 || ir->idom)
+        ir_dominator_tree_changed();
     vector_clear(ir->idom_back);
     vector_clear(ir->ddg_stmts);
     vector_clear(ir->df);

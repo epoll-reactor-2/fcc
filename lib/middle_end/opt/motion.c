@@ -102,7 +102,7 @@ static void defs_collect(struct ir_fn_decl *decl, hashmap_t *out)
 {
     struct ir_node *it = decl->body;
 
-    hashmap_reset(out, 256);
+    hashmap_reset_mixed(out, 256);
 
     while (it) {
         switch (it->type) {
@@ -148,7 +148,7 @@ static void allocas_collect(struct ir_fn_decl *decl, hashmap_t *out)
 {
     struct ir_node *it = decl->body;
 
-    hashmap_reset(out, 256);
+    hashmap_reset_mixed(out, 256);
 
     while (it) {
         if (it->type == IR_ALLOCA) {
@@ -253,7 +253,7 @@ static void aliased_collect(struct ir_fn_decl *decl, hashmap_t *out)
 {
     struct ir_node *it = decl->body;
 
-    hashmap_reset(out, 256);
+    hashmap_reset_mixed(out, 256);
 
     while (it) {
         aliased_collect_expr(it, out);
@@ -695,13 +695,15 @@ static bool stmt_invariant(
     if (!expr_invariant(store->body, defs, in_loop))
         return 0;
 
+    /* Position checks are cheap, scans of the whole function below
+       are done only for statements which may move. */
+    if (!stmt_movable(ir, latch, in_loop))
+        return 0;
+
     if (!dst_sound_in_loop(decl, ir, dst->idx, in_loop))
         return 0;
 
-    if (!dst_dead_outside_loop(decl, ir, dst->idx, defs, in_loop))
-        return 0;
-
-    return stmt_movable(ir, latch, in_loop);
+    return dst_dead_outside_loop(decl, ir, dst->idx, defs, in_loop);
 }
 
 /**********************************************
@@ -763,6 +765,7 @@ static void stmt_detach(struct ir_fn_decl *decl, struct ir_node *ir)
     assert(prev && next);
 
     /* Dominator tree. */
+    ir_dominator_tree_changed();
     if (idom && idom != ir) {
         vector_foreach(ir->idom_back, i) {
             struct ir_node *child = vector_at(ir->idom_back, i);
@@ -854,6 +857,7 @@ static void stmt_attach_preheader(
 
     /* Dominator tree: the preheader is dominated by whatever dominated
        the header, and dominates the header in turn. */
+    ir_dominator_tree_changed();
     if (h_idom && h_idom != header) {
         vector_replace_node(&h_idom->idom_back, header, ir);
         ir->idom = h_idom;
@@ -888,7 +892,9 @@ static uint64_t loop_hoist(
     bool     again = 1;
 
     /* Hoisting a statement can make the statements which consume its
-       result invariant, so repeat until nothing moves. */
+       result invariant, so repeat until nothing moves. Scan goes on
+       after a moved statement: starting over from the header after
+       each one would visit the loop once per moved statement. */
     while (again) {
         struct ir_node *it = header;
 
@@ -896,6 +902,7 @@ static uint64_t loop_hoist(
 
         while (it) {
             struct ir_node *next = it->next;
+            bool            last = it == latch;
 
             if (in_loop[it->instr_idx] &&
                 stmt_invariant(decl, it, header, latch, defs, aliased,
@@ -905,10 +912,9 @@ static uint64_t loop_hoist(
 
                 ++moved;
                 again = 1;
-                break;
             }
 
-            if (it == latch)
+            if (last)
                 break;
 
             it = next;

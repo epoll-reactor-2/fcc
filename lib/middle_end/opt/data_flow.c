@@ -173,8 +173,8 @@ static void removable_drop(struct ir_sym *sym, unused void *arg)
 
 static void removable_collect(struct ir_fn_decl *decl)
 {
-    hashmap_reset(&removable, 256);
-    hashmap_reset(&ints, 256);
+    hashmap_reset_mixed(&removable, 256);
+    hashmap_reset_mixed(&ints, 256);
 
     for (struct ir_node *it = decl->args; it; it = it->next)
         removable_add(it);
@@ -252,7 +252,7 @@ static void use_count(struct ir_sym *sym, unused void *arg)
 
 static void defs_collect(struct ir_fn_decl *decl)
 {
-    hashmap_reset(&defs, 256);
+    hashmap_reset_mixed(&defs, 256);
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
         if (it->type == IR_STORE) {
@@ -320,7 +320,7 @@ static void live_compute(struct ir_fn_decl *decl)
 {
     ir_vector_t w = {0};
 
-    hashmap_reset(&live, 256);
+    hashmap_reset_mixed(&live, 256);
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
         switch (it->type) {
@@ -354,7 +354,7 @@ static void live_compute(struct ir_fn_decl *decl)
    \pre live_compute() */
 static void uses_collect(struct ir_fn_decl *decl)
 {
-    hashmap_reset(&uses, 256);
+    hashmap_reset_mixed(&uses, 256);
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
         if (!hashmap_has(&live, (uint64_t) it))
@@ -413,7 +413,7 @@ static void unreachable_remove(struct ir_fn_decl *decl)
     if (!it)
         return;
 
-    hashmap_init(&seen, 256);
+    hashmap_reset_mixed(&seen, 256);
     reachable_mark(decl->body, &seen);
 
     while (it) {
@@ -663,7 +663,7 @@ static void dead_remove(struct ir_fn_decl *decl)
     }
 
     /* Declarations of symbols nobody mentions any more. */
-    hashmap_init(&referenced, 256);
+    hashmap_reset_mixed(&referenced, 256);
 
     for (it = decl->body; it; it = it->next) {
         if (it->type == IR_STORE) {

@@ -212,6 +212,7 @@ void ir_dominator_tree(struct ir_fn_decl *decl)
     struct ir_node *it                  = decl->body;
     struct ir_node *stmts[MAX_VERTICES] = {0};
 
+    ir_dominator_tree_changed();
     dom_tree_reset_state();
 
     uint64_t stmts_cnt = dom_tree_fill(it, stmts);
@@ -257,26 +258,132 @@ void ir_dominance_frontier(struct ir_fn_decl *decl)
     }
 }
 
-bool ir_dominated_by(struct ir_node *node, struct ir_node *dom)
+/* Generation of dominator trees. Nodes with other generation have
+   no valid interval. 0 is never valid, nodes are zeroed on creation. */
+static uint64_t dom_gen = 1;
+
+void ir_dominator_tree_changed()
 {
-    if (node == dom) return 1;
+    ++dom_gen;
+}
+
+/* Dominance by walk over immediate dominators, O(depth of the tree).
+   Used for nodes, which are not in a numbered tree. */
+static bool dominates_walk(struct ir_node *dom, struct ir_node *node)
+{
+    if (dom == node) {
+        return 1;
+    }
 
     while (node && node != node->idom) {
         node = node->idom;
-        if (node == dom) return 1;
+        if (node == dom) {
+            return 1;
+        }
     }
 
     return 0;
 }
 
-bool ir_dominates(struct ir_node *dom, struct ir_node *node)
+/* Root of the tree of `node`, or NULL if `node` is detached. */
+static struct ir_node *dom_tree_root(struct ir_node *node)
 {
-    if (dom == node) return 1;
-
-    while (node && node != node->idom) {
+    while (node && node->idom != node) {
         node = node->idom;
-        if (node && node == dom) return 1;
     }
 
-    return 0;
+    return node;
+}
+
+struct dom_frame {
+    struct ir_node *node;
+    uint64_t        child;
+};
+
+/* Preorder walk over `idom_back`. Tree of statements is as deep as
+   straight line code is long, so walk is iterative. Each child must
+   have its parent as `idom`, otherwise tree is not consistent and
+   intervals are not used. */
+static void dom_tree_number(struct ir_node *root)
+{
+    vector_t(struct dom_frame) frames = {0};
+    uint64_t                   time   = 0;
+
+    root->dom_ok   = 1;
+    root->dom_root = root;
+    root->dom_gen  = dom_gen;
+    root->dom_pre  = time++;
+    vector_push_back(frames, ((struct dom_frame) { root, 0 }));
+
+    while (frames.count > 0) {
+        struct dom_frame *f    = &vector_back(frames);
+        struct ir_node   *node = f->node;
+
+        if (f->child < node->idom_back.count) {
+            struct ir_node *child = vector_at(node->idom_back, f->child++);
+
+            if (child == node) {
+                continue;
+            }
+
+            /* Child of two nodes, or cycle. */
+            if (child->dom_gen == dom_gen && child->dom_root == root) {
+                root->dom_ok = 0;
+                continue;
+            }
+
+            if (child->idom != node) {
+                root->dom_ok = 0;
+            }
+
+            child->dom_root = root;
+            child->dom_gen  = dom_gen;
+            child->dom_pre  = time++;
+            vector_push_back(frames, ((struct dom_frame) { child, 0 }));
+            continue;
+        }
+
+        node->dom_post = time++;
+        vector_pop_back(frames);
+    }
+
+    vector_free(frames);
+}
+
+bool ir_dominates(struct ir_node *dom, struct ir_node *node)
+{
+    if (dom == node) {
+        return 1;
+    }
+    if (!dom || !node) {
+        return 0;
+    }
+
+    if (node->dom_gen != dom_gen) {
+        struct ir_node *root = dom_tree_root(node);
+
+        if (!root) {
+            return dominates_walk(dom, node);
+        }
+
+        dom_tree_number(root);
+    }
+
+    /* Node is not reachable by `idom_back`, or the tree is not
+       consistent. */
+    if (node->dom_gen != dom_gen || !node->dom_root->dom_ok) {
+        return dominates_walk(dom, node);
+    }
+
+    /* Every dominator of `node` is numbered with it. */
+    if (dom->dom_gen != dom_gen || dom->dom_root != node->dom_root) {
+        return 0;
+    }
+
+    return dom->dom_pre <= node->dom_pre && node->dom_post <= dom->dom_post;
+}
+
+bool ir_dominated_by(struct ir_node *node, struct ir_node *dom)
+{
+    return ir_dominates(dom, node);
 }

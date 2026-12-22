@@ -144,6 +144,7 @@ static void ir_insert_before(
 
     /* 3. Dominator tree. Phi node is placed between `curr` and its
           immediate dominator, so the traversal reaches it first. */
+    ir_dominator_tree_changed();
     struct ir_node *idom = curr->idom;
 
     if (idom && idom != curr) {
@@ -632,6 +633,7 @@ static void ssa_destroy(struct ir_fn_decl *decl)
 
             it->idom = NULL;
             vector_clear(it->idom_back);
+            ir_dominator_tree_changed();
             vector_clear(it->df);
             vector_clear(it->cfg.preds);
             vector_clear(it->cfg.succs);

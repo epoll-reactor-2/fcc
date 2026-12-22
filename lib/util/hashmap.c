@@ -11,9 +11,23 @@
 
 #define LOAD_FACTOR 0.75
 
-static inline uint64_t hash(uint64_t key, uint64_t capacity)
+/* Finalizer of MurmurHash3: every bit of key affects every bit of
+   result. */
+static inline uint64_t mix(uint64_t key)
 {
-    return key % capacity;
+    key ^= key >> 33;
+    key *= 0xff51afd7ed558ccdULL;
+    key ^= key >> 33;
+    key *= 0xc4ceb9fe1a85ec53ULL;
+    key ^= key >> 33;
+    return key;
+}
+
+/* Plain map keeps `key % capacity`: dense small keys are in buckets
+   in their order, and iteration order is relied on. */
+static inline uint64_t hash(hashmap_t *map, uint64_t key)
+{
+    return (map->mixed ? mix(key) : key) % map->capacity;
 }
 
 void hashmap_init(hashmap_t *map, uint64_t size)
@@ -28,6 +42,12 @@ void hashmap_reset(hashmap_t *map, uint64_t size)
     if (map->buckets)
         hashmap_destroy(map);
     hashmap_init(map, size);
+}
+
+void hashmap_reset_mixed(hashmap_t *map, uint64_t size)
+{
+    hashmap_reset(map, size);
+    map->mixed = 1;
 }
 
 void hashmap_destroy(hashmap_t *map)
@@ -70,7 +90,7 @@ void hashmap_put(hashmap_t *map, uint64_t key, uint64_t val)
         hashmap_resize(map);
     }
 
-    unsigned long index = hash(key, map->capacity);
+    unsigned long index = hash(map, key);
 
     while (map->buckets[index].is_occupied) {
         if (!map->buckets[index].is_deleted && map->buckets[index].key == key) {
@@ -91,7 +111,7 @@ void hashmap_put(hashmap_t *map, uint64_t key, uint64_t val)
 
 uint64_t hashmap_get(hashmap_t *map, uint64_t key, bool *success)
 {
-    uint64_t index = hash(key, map->capacity);
+    uint64_t index = hash(map, key);
 
     while (map->buckets[index].is_occupied) {
         if (!map->buckets[index].is_deleted && map->buckets[index].key == key) {
@@ -109,7 +129,7 @@ uint64_t hashmap_get(hashmap_t *map, uint64_t key, bool *success)
 
 bool hashmap_remove(hashmap_t *map, uint64_t key)
 {
-    uint64_t index = hash(key, map->capacity);
+    uint64_t index = hash(map, key);
 
     while (map->buckets[index].is_occupied) {
         if (!map->buckets[index].is_deleted && map->buckets[index].key == key) {

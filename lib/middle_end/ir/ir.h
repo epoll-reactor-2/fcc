@@ -117,6 +117,17 @@ struct ir_node {
     struct ir_node     *idom;
     /** Backward edges of dominator tree. Maximum 2 (binary tree property). */
     ir_vector_t         idom_back;
+    /** Interval of preorder walk of the dominator tree, which root
+        is `dom_root`: dominator's interval contains intervals of the
+        dominated nodes. Valid when `dom_gen` is the generation of
+        the dominator trees, see ir_dominates(). */
+    uint64_t            dom_pre;
+    uint64_t            dom_post;
+    uint64_t            dom_gen;
+    struct ir_node     *dom_root;
+    /** For the root: `idom` and `idom_back` of the tree agree, so
+        intervals answer dominance queries. */
+    bool                dom_ok;
     /** Dominance frontier. */
     ir_vector_t         df;
     /** Number of basic block in CFG to which current node is associated. */
