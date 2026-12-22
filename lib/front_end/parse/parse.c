@@ -4473,16 +4473,19 @@ static struct ast_node *fn()                                            \
     while (1) {                                                         \
         struct token *t = peek_current();                               \
         bool          found = 0;                                        \
-        for (uint64_t i = 0; i < sizeof (ops) / sizeof (*ops); ++i)     \
+        for (uint64_t i = 0; i < sizeof (ops) / sizeof (*ops); ++i) {   \
             found |= t->type == ops[i];                                 \
-        if (!found)                                                     \
+        }                                                               \
+        if (!found) {                                                   \
             return expr;                                                \
+        }                                                               \
         peek_next();                                                    \
-        expr = make_binary(t->type, expr, next(), t);                  \
+        expr = make_binary(t->type, expr, next(), t);                   \
     }                                                                   \
 }
 
 BINARY_LEVEL(parse_multiplicative, parse_cast,           TOK_STAR, TOK_SLASH, TOK_MOD)
+
 static struct ast_node *parse_additive()
 {
     struct ast_node *expr = parse_multiplicative();
@@ -4493,6 +4496,7 @@ static struct ast_node *parse_additive()
     }
     return expr;
 }
+
 BINARY_LEVEL(parse_shift,          parse_additive,       TOK_SHL, TOK_SHR)
 BINARY_LEVEL(parse_relational,     parse_shift,          TOK_GT, TOK_LT, TOK_GE, TOK_LE)
 BINARY_LEVEL(parse_equality,       parse_relational,     TOK_EQ, TOK_NEQ)

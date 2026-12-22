@@ -937,7 +937,9 @@ static tok_array_t *gen_tokens(const char *filename)
 
 static struct ir_unit gen_ir(const char *filename)
 {
-    struct ast_node *ast = front_end_pipeline(filename);
+    tok_array_t *tokens = gen_tokens(filename);
+    struct ast_node *ast = parse(tokens->data, tokens->data + tokens->count);
+    tokens_cleanup(tokens);
     return ir_gen(ast);
 }
 
@@ -1067,10 +1069,11 @@ static void dev_tools(int argc, char *argv[])
 
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
-        tok_array_t *t = gen_tokens(input);
-        struct ast_node *ast = parse(t->data, t->data + t->count);
+        tok_array_t *tokens = gen_tokens(input);
+        struct ast_node *ast = parse(tokens->data, tokens->data + tokens->count);
         ast_dump(stdout, ast);
         ast_node_cleanup(ast);
+        tokens_cleanup(tokens);
         exit(0);
     }
 
