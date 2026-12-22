@@ -1532,11 +1532,15 @@ really_inline static void visit_unary_arith(enum token_type op, bool postfix, in
     enum data_type  dt       = ir_last_type;
     uint64_t        old      = 0;
 
-    /* Value of x++ is x before increment. */
+    /* Value of x++ is x before increment. Variable with static
+       storage is read through its address, so type of the value
+       is the pointed type: `*p++` of global `char *p` loads char. */
     if (postfix) {
+        uint64_t depth = value_ptr_depth(sym_node);
         old = ir_var_idx++;
-        ir_last = ir_alloca_init(dt, ir_type_map[sym->idx].ptr_depth, old);
+        ir_last = ir_alloca_init(dt, depth, old);
         ir_type_map[old] = ir_type_map[sym->idx];
+        ir_type_map[old].ptr_depth = depth;
         insert_last();
         ir_last = ir_store_sym_init(old, sym_reload(sym_node));
         insert_last();

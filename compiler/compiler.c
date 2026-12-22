@@ -25,7 +25,9 @@
  * Options of the compiler itself:
  *
  *   --dump-tokens, --dump-ast, --dump-ast-simple, --dump-ir,
- *   --read-ir, --godbolt, --input <file>, --output <file>. */
+ *   --read-ir, --godbolt, --input <file>, --output <file>,
+ *   --no-preprocess. Input is preprocessed as for compilation,
+ *   -I, -D and -U options are passed to preprocessor. */
 
 #include "back_end/back_end.h"
 #include "back_end/emit.h"
@@ -275,7 +277,7 @@ static bool is_dev_option(const char *arg)
 {
     static const char *dev[] = {
         "--dump-tokens", "--dump-ast", "--dump-ast-simple", "--dump-ir",
-        "--read-ir", "--godbolt", "--input", "--output"
+        "--read-ir", "--godbolt", "--input", "--output", "--no-preprocess"
     };
 
     for (size_t i = 0; i < sizeof (dev) / sizeof (*dev); ++i)
@@ -892,11 +894,13 @@ static void dump_tokens(tok_array_t *toks)
     }
 }
 
+/* IR optimizer runs with -O1 and higher only, as for compilation. */
 static void opt(struct ir_unit *ir)
 {
     ir_cfg_build(ir);
     ir_type_pass(ir);
-    ir_opt(ir);
+    if (opts.optimize)
+        ir_opt(ir);
 }
 
 #ifdef CONFIG_USE_BACKEND_EVAL
@@ -932,11 +936,13 @@ static void configure_ast(bool simple)
     ast_dump_set_config(&ast_config);
 }
 
-/* Compiler stages of single not preprocessed file. Program,
-   which is produced, writes result of `main` to stdout, as
-   test programs do. */
+/* Compiler stages of single file. It is preprocessed as for
+   compilation (with prelude, -I, -D and -U options), unless
+   --no-preprocess is given. Program, which is produced, writes
+   result of `main` to stdout, as test programs do. */
 static void dev_tools(int argc, char *argv[])
 {
+    bool  no_cpp      = 0;
     bool  tokens      = 0;
     bool  ast         = 0;
     bool  ast_simple  = 0;
@@ -957,6 +963,12 @@ static void dev_tools(int argc, char *argv[])
         else if (!strcmp(argv[i], "--godbolt"))         godbolt     = 1;
         else if (!strcmp(argv[i], "--output"))          output_i    = i + 1;
         else if (!strcmp(argv[i], "--input"))           input_i     = i + 1;
+        else if (!strcmp(argv[i], "--no-preprocess"))   no_cpp      = 1;
+        else if (starts_with(argv[i], "-O"))            opts.optimize = strcmp(argv[i], "-O0") != 0;
+        else if (starts_with(argv[i], "-I") || starts_with(argv[i], "-D") || starts_with(argv[i], "-U")) {
+            const char opt[3] = { argv[i][0], argv[i][1], '\0' };
+            push_cpp(opt, option_value(argc, argv, &i, opt));
+        }
 
     if (input_i == -1 || input_i >= argc) {
         puts("No input file was given.");
@@ -965,6 +977,15 @@ static void dev_tools(int argc, char *argv[])
 
     input = argv[input_i];
     output = output_i > 0 && output_i < argc ? argv[output_i] : "a.out";
+
+    /* Source as it is compiled: with prelude and headers. Line
+       markers keep locations of the original file. */
+    const char *source = input;
+    if (!no_cpp && !read_bin_ir) {
+        atexit(remove_temp_files);
+        input = make_temp(".i");
+        preprocess(source, input, NULL);
+    }
 
     if (tokens) {
         tok_array_t *t = gen_tokens(input);
@@ -989,9 +1010,11 @@ static void dev_tools(int argc, char *argv[])
         struct ir_unit unit = gen_ir(input);
         printf("%sRaw IR:%s\n", color_light_yellow, color_end);
         ir_dump_unit(stdout, &unit);
-        opt(&unit);
-        printf("\n%sOptimized IR:%s\n", color_light_yellow, color_end);
-        ir_dump_unit(stdout, &unit);
+        if (opts.optimize) {
+            opt(&unit);
+            printf("\n%sOptimized IR:%s\n", color_light_yellow, color_end);
+            ir_dump_unit(stdout, &unit);
+        }
         ir_unit_cleanup(&unit);
         exit(0);
     }
@@ -1000,7 +1023,7 @@ static void dev_tools(int argc, char *argv[])
     if (godbolt) {
         struct ir_unit unit = gen_ir(input);
         opt(&unit);
-        back_end_view(&unit, input);
+        back_end_view(&unit, source);
         ir_unit_cleanup(&unit);
         exit(0);
     }
@@ -1050,8 +1073,9 @@ static void help()
         "in <bin>/../lib/fcc/prelude.h, included before each file, FCC_PRELUDE\n"
         "changes it.\n"
         "\n"
-        "Compiler developer options (single file, no preprocessing):\n"
-        "  --input <file> [--output <file>]\n"
+        "Compiler developer options (single file, preprocessed with prelude\n"
+        "as for compilation, -I, -D, -U are accepted, IR is optimized with -O1+):\n"
+        "  --input <file> [--output <file>] [--no-preprocess]\n"
         "  --dump-tokens, --dump-ast, --dump-ast-simple, --dump-ir,\n"
         "  --read-ir, --godbolt\n",
         prog
