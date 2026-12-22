@@ -15,8 +15,8 @@
 struct token {
     char            *data;
     enum token_type  type;
-    uint16_t         line_no;
-    uint16_t         col_no;
+    uint32_t         line_no;
+    uint32_t         col_no;
     /** Source file of preprocessed input, see lex_file_name().
         0 is the lexed file itself. */
     uint16_t         file_idx;

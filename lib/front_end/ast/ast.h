@@ -52,18 +52,21 @@ const char *ast_storage_to_string(enum ast_storage_class storage);
 struct ast_node {
     enum ast_type  type;
     void          *ast;
-    uint16_t       line_no;
-    uint16_t       col_no;
+    uint32_t       line_no;
+    uint32_t       col_no;
     /** Declaration has __attribute__ ((unused)), so it is
         not reported as unused. */
     bool           attr_unused;
+    /** Expression is operand of `(void)` cast, so its value
+        is discarded on purpose. */
+    bool           void_cast;
     /** Source file of node, see weak_intern_filename().
         Diagnostics about node refer to it. */
     const char    *file;
 };
 
 /** Allocate AST node of given type. */
-wur struct ast_node *ast_node_init(enum ast_type type, void *ast, uint16_t line_no, uint16_t col_no);
+wur struct ast_node *ast_node_init(enum ast_type type, void *ast, uint32_t line_no, uint32_t col_no);
 
 /** Cleanup whole given AST tree through call
     to proper functions for each node type.
@@ -84,8 +87,8 @@ struct ast_array_access {
 wur struct ast_node *ast_array_access_init(
     char            *name,
     struct ast_node *indices,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_array_access_cleanup(struct ast_array_access *ast);
 
@@ -141,8 +144,8 @@ wur struct ast_node *ast_array_decl_init(
     struct ast_node *arity,
     uint16_t         ptr_depth,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_array_decl_cleanup(struct ast_array_decl *ast);
 
@@ -160,8 +163,8 @@ wur struct ast_node *ast_binary_init(
     enum token_type  op,
     struct ast_node *lhs,
     struct ast_node *rhs,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_binary_cleanup(struct ast_binary *ast);
 
@@ -174,7 +177,7 @@ struct ast_bool {
 };
 
 wur
-struct ast_node *ast_bool_init(bool value, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_bool_init(bool value, uint32_t line_no, uint32_t col_no);
 void             ast_bool_cleanup(struct ast_bool *ast);
 
 
@@ -186,7 +189,7 @@ struct ast_break {
 };
 
 wur
-struct ast_node *ast_break_init(uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_break_init(uint32_t line_no, uint32_t col_no);
 void             ast_break_cleanup(struct ast_break *ast);
 
 
@@ -200,7 +203,7 @@ struct ast_goto {
 };
 
 wur
-struct ast_node *ast_goto_init(char *label, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_goto_init(char *label, uint32_t line_no, uint32_t col_no);
 void             ast_goto_cleanup(struct ast_goto *ast);
 
 struct ast_label {
@@ -208,7 +211,7 @@ struct ast_label {
 };
 
 wur
-struct ast_node *ast_label_init(char *label, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_label_init(char *label, uint32_t line_no, uint32_t col_no);
 void             ast_label_cleanup(struct ast_label *ast);
 
 
@@ -231,8 +234,8 @@ struct ast_case {
 wur struct ast_node *ast_case_init(
     struct ast_node *value,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_case_cleanup(struct ast_case *ast);
 
@@ -245,7 +248,7 @@ struct ast_char {
 };
 
 wur
-struct ast_node *ast_char_init(char value, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_char_init(char value, uint32_t line_no, uint32_t col_no);
 void             ast_char_cleanup(struct ast_char *ast);
 
 
@@ -263,8 +266,8 @@ struct ast_compound {
 wur struct ast_node *ast_compound_init(
     uint64_t          size,
     struct ast_node **stmts,
-    uint16_t          line_no,
-    uint16_t          col_no
+    uint32_t          line_no,
+    uint32_t          col_no
 );
 void ast_compound_cleanup(struct ast_compound *ast);
 
@@ -282,8 +285,8 @@ wur struct ast_node *ast_conditional_init(
     struct ast_node *condition,
     struct ast_node *lhs,
     struct ast_node *rhs,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_conditional_cleanup(struct ast_conditional *ast);
 
@@ -296,7 +299,7 @@ struct ast_continue {
 };
 
 wur
-struct ast_node *ast_continue_init(uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_continue_init(uint32_t line_no, uint32_t col_no);
 void             ast_continue_cleanup(struct ast_continue *ast);
 
 
@@ -311,8 +314,8 @@ struct ast_do_while {
 wur struct ast_node *ast_do_while_init(
     struct ast_node *body,
     struct ast_node *condition,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_do_while_cleanup(struct ast_do_while *ast);
 
@@ -325,7 +328,7 @@ struct ast_float {
 };
 
 wur
-struct ast_node *ast_float_init(double value, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_float_init(double value, uint32_t line_no, uint32_t col_no);
 void             ast_float_cleanup(struct ast_float *ast);
 
 
@@ -344,8 +347,8 @@ wur struct ast_node *ast_for_init(
     struct ast_node *condition,
     struct ast_node *increment,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_for_cleanup(struct ast_for *ast);
 
@@ -363,8 +366,8 @@ wur struct ast_node *ast_for_range_init(
     struct ast_node *iter,
     struct ast_node *range_target,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_for_range_cleanup(struct ast_for_range *ast);
 
@@ -386,8 +389,8 @@ struct ast_fn_call {
 wur struct ast_node *ast_fn_call_init(
     char            *name,
     struct ast_node *args,
-    uint16_t        line_no,
-    uint16_t        col_no
+    uint32_t        line_no,
+    uint32_t        col_no
 );
 void ast_fn_call_cleanup(struct ast_fn_call *ast);
 
@@ -416,8 +419,8 @@ wur struct ast_node *ast_fn_decl_init(
     char            *name,
     struct ast_node *args,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_fn_decl_cleanup(struct ast_fn_decl *ast);
 
@@ -435,8 +438,8 @@ wur struct ast_node *ast_if_init(
     struct ast_node *condition,
     struct ast_node *body,
     struct ast_node *else_body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_if_cleanup(struct ast_if *ast);
 
@@ -456,8 +459,8 @@ struct ast_member {
 wur struct ast_node *ast_member_init(
     struct ast_node *structure,
     struct ast_node *member,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_member_cleanup(struct ast_member *ast);
 
@@ -472,7 +475,7 @@ struct ast_int {
 };
 
 wur
-struct ast_node *ast_int_init(int64_t value, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_int_init(int64_t value, uint32_t line_no, uint32_t col_no);
 void             ast_int_cleanup(struct ast_int *ast);
 
 
@@ -485,7 +488,7 @@ struct ast_ret {
 };
 
 wur
-struct ast_node *ast_ret_init(struct ast_node *op, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_ret_init(struct ast_node *op, uint32_t line_no, uint32_t col_no);
 void             ast_ret_cleanup(struct ast_ret *ast);
 
 
@@ -501,8 +504,8 @@ wur
 struct ast_node *ast_string_init(
     uint64_t  len,
     char     *value,
-    uint16_t  line_no,
-    uint16_t col_no
+    uint32_t  line_no,
+    uint32_t  col_no
 );
 void ast_string_cleanup(struct ast_string *ast);
 
@@ -518,8 +521,8 @@ struct ast_struct_decl {
 wur struct ast_node *ast_struct_decl_init(
     char            *name,
     struct ast_node *decls,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_struct_decl_cleanup(struct ast_struct_decl *ast);
 
@@ -539,8 +542,8 @@ struct ast_switch {
 wur struct ast_node *ast_switch_init(
     struct ast_node *condition,
     struct ast_node *cases,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_switch_cleanup(struct ast_switch *ast);
 
@@ -553,7 +556,7 @@ struct ast_sym {
 };
 
 wur
-struct ast_node *ast_sym_init(char *value, uint16_t line_no, uint16_t col_no);
+struct ast_node *ast_sym_init(char *value, uint32_t line_no, uint32_t col_no);
 void             ast_sym_cleanup(struct ast_sym *ast);
 
 
@@ -573,8 +576,8 @@ wur struct ast_node *ast_unary_init(
     enum ast_type    type,
     enum token_type  op,
     struct ast_node *operand,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_unary_cleanup(struct ast_unary *ast);
 
@@ -620,8 +623,8 @@ wur struct ast_node *ast_var_decl_init(
     char             *type_name,
     uint16_t          ptr_depth,
     struct ast_node  *body,
-    uint16_t          line_no,
-    uint16_t          col_no
+    uint32_t          line_no,
+    uint32_t          col_no
 );
 void ast_var_decl_cleanup(struct ast_var_decl *ast);
 
@@ -637,8 +640,8 @@ struct ast_while {
 wur struct ast_node *ast_while_init(
     struct ast_node *cond,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_while_cleanup(struct ast_while *ast);
 
@@ -661,8 +664,8 @@ struct ast_implicit_cast {
 wur struct ast_node *ast_implicit_cast_init(
     enum data_type   to,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 void ast_implicit_cast_cleanup(struct ast_implicit_cast *ast);
 

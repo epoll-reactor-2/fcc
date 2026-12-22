@@ -131,6 +131,14 @@ static bool accept(enum token_type t)
     return 1;
 }
 
+static bool accept_char(char c)
+{
+    if (!is_char(c))
+        return 0;
+    peek_next();
+    return 1;
+}
+
 static struct token *require_token(enum token_type t)
 {
     struct token *curr_tok = peek_current();
@@ -969,20 +977,21 @@ struct decl_spec {
     bool             is_extern;
     bool             is_thread_local;
     bool             is_inline;
-    /** __attribute__ ((unused)) applied to all declarators. */
-    bool             is_unused;
+    /** Known GNU attributes applied to all declarators,
+        see enum gnu_attr. */
+    uint32_t         attrs;
     /** Structure definition met in specifiers, like
         `struct s { int a; } var;`. */
     struct ast_node *struct_decl;
-    uint16_t         line_no;
-    uint16_t         col_no;
+    uint32_t         line_no;
+    uint32_t         col_no;
 };
 
 struct declarator {
     /** NULL for abstract declarator. */
     struct token    *name;
-    /** __attribute__ ((unused)) of this declarator. */
-    bool             is_unused;
+    /** Known GNU attributes of this declarator, see enum gnu_attr. */
+    uint32_t         attrs;
     uint16_t         ptr_depth;
     uint16_t         dims_count;
     int32_t          dims[MAX_ARRAY_DIMS];
@@ -1002,6 +1011,13 @@ struct declarator {
         to type of specifiers. */
     bool             fn_ptr;
     uint16_t         fn_ret_ptr;
+    /** Declarator is like `(*(*name)(...))(...)`: before the above,
+        type of specifiers is replaced by function returning
+        `fn_wrap_ptr[i]` pointers to it, from the last to the
+        first, so pointers to functions return pointers to
+        functions. */
+    uint16_t         fn_wraps;
+    uint16_t         fn_wrap_ptr[8];
     /** Declarator is like `(*name)[N][M]`: pointer to array
         of `row_ret_ptr` pointers to type of specifiers. */
     uint16_t         row_count;
@@ -1038,6 +1054,15 @@ static bool is_type_qualifier(enum token_type t)
 }
 
 /* Whether token starts declaration specifiers (C11, 6.7). */
+/* GNU `typeof (expr)` or `typeof (type)`. */
+static bool is_typeof(struct token *t)
+{
+    return t->type == TOK_SYMBOL && (
+        !strcmp(t->data, "typeof") ||
+        !strcmp(t->data, "__typeof") ||
+        !strcmp(t->data, "__typeof__"));
+}
+
 static bool is_decl_start(struct token *t)
 {
     switch (t->type) {
@@ -1074,7 +1099,7 @@ static bool is_decl_start(struct token *t)
     case TOK_BUILTIN_VA_LIST:
         return 1;
     case TOK_SYMBOL:
-        return is_typedef_name(t);
+        return is_typedef_name(t) || is_typeof(t);
     default:
         return 0;
     }
@@ -1095,22 +1120,59 @@ static void skip_parenthesized()
     require_char(')');
 }
 
-static bool is_unused_attribute(struct token *t)
+/* GNU attributes, which have an effect. Other ones are ignored. */
+enum gnu_attr {
+    /** Declaration is not reported as unused. */
+    ATTR_UNUSED     = 1 << 0,
+    /** `extern inline` function definition is only an inline
+        version of external function, see parse_external_decl(). */
+    ATTR_GNU_INLINE = 1 << 1,
+    /** Union is passed as its first member, see
+        transparent_union(). */
+    ATTR_TRANSPARENT_UNION = 1 << 2,
+};
+
+/* Balanced braces with everything inside. */
+static void skip_braced()
 {
-    return t->type == TOK_SYMBOL && (
-        !strcmp(t->data, "unused") ||
-        !strcmp(t->data, "__unused__") ||
-        !strcmp(t->data, "maybe_unused") ||
-        !strcmp(t->data, "__maybe_unused__"));
+    uint32_t depth = 0;
+
+    require_char('{');
+    while (depth > 0 || !is_char('}')) {
+        if (is(TOK_EOF))
+            require_char('}');
+        if (is_char('{')) ++depth;
+        if (is_char('}')) --depth;
+        peek_next();
+    }
+    require_char('}');
 }
 
-/* GNU attributes and asm labels. Only `unused` attribute has an
-   effect, it is reported by return value:
+static uint32_t gnu_attribute(struct token *t)
+{
+    if (t->type != TOK_SYMBOL)
+        return 0;
+    if (!strcmp(t->data, "unused") ||
+        !strcmp(t->data, "__unused__") ||
+        !strcmp(t->data, "maybe_unused") ||
+        !strcmp(t->data, "__maybe_unused__"))
+        return ATTR_UNUSED;
+    if (!strcmp(t->data, "gnu_inline") ||
+        !strcmp(t->data, "__gnu_inline__"))
+        return ATTR_GNU_INLINE;
+    if (!strcmp(t->data, "transparent_union") ||
+        !strcmp(t->data, "__transparent_union__"))
+        return ATTR_TRANSPARENT_UNION;
+    return 0;
+}
+
+/* GNU attributes and asm labels. Known attributes are returned,
+   see enum gnu_attr:
 
      __attribute__ ((unused)) int x __asm__ ("y"); */
-static bool skip_gnu_attributes()
+static uint32_t skip_gnu_attributes()
 {
-    bool has_unused = 0;
+    uint32_t attrs = 0;
 
     while (is(TOK_ATTRIBUTE) || is(TOK_ASM)) {
         bool attribute = peek_next()->type == TOK_ATTRIBUTE;
@@ -1126,14 +1188,14 @@ static bool skip_gnu_attributes()
                 require_char(')');
             if (is_char('(')) ++depth;
             if (is_char(')')) --depth;
-            if (attribute && depth == 1 && is_unused_attribute(peek_current()))
-                has_unused = 1;
+            if (attribute && depth == 1)
+                attrs |= gnu_attribute(peek_current());
             peek_next();
         }
         require_char(')');
     }
 
-    return has_unused;
+    return attrs;
 }
 
 static void parse_declarator(struct declarator *d, bool abstract);
@@ -1147,8 +1209,8 @@ static struct ast_node *make_decl(
     struct token    *name,
     struct ast_node *body,
     struct token   **dims_loc,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 
 /* Fields of structure (C11, 6.7.2.1). */
@@ -1266,7 +1328,7 @@ static void parse_struct_spec(struct decl_spec *spec)
     struct token *start    = peek_next();
     bool          is_union = start->type == TOK_UNION;
 
-    skip_gnu_attributes();
+    spec->attrs |= skip_gnu_attributes();
 
     char *name = NULL;
 
@@ -1288,7 +1350,7 @@ static void parse_struct_spec(struct decl_spec *spec)
         }
         tag->is_union = is_union;
         struct ast_node *decls = parse_struct_body(start, tag);
-        skip_gnu_attributes();
+        spec->attrs |= skip_gnu_attributes();
         spec->struct_decl = ast_struct_decl_init(strdup(name), decls, start->line_no, start->col_no);
     } else if (!name) {
         weak_compile_error(start->line_no, start->col_no, "Structure name or body expected");
@@ -1346,6 +1408,28 @@ static void parse_enum_spec(struct decl_spec *spec)
      _Bool                             -> bool
      struct                            -> struct
      enum                              -> int */
+static void parse_type_name(struct type *out);
+static struct ast_node *parse_expr();
+static bool expr_type(struct ast_node *ast, struct type *out);
+
+/* GNU `typeof (expr)` or `typeof (type)`. Expression is not
+   evaluated. */
+static void parse_typeof(struct type *out)
+{
+    struct token *t = peek_next();
+
+    require_char('(');
+    if (is_decl_start(peek_current())) {
+        parse_type_name(out);
+    } else {
+        struct ast_node *e = parse_expr();
+        if (!expr_type(e, out))
+            weak_compile_error(t->line_no, t->col_no, "Cannot take type of expression");
+        ast_node_cleanup(e);
+    }
+    require_char(')');
+}
+
 static void parse_decl_spec(struct decl_spec *spec)
 {
     struct token *start = peek_current();
@@ -1397,6 +1481,11 @@ static void parse_decl_spec(struct decl_spec *spec)
                declared name: `typedef int T; { float T; }`. */
             bool any = n_void || n_char || n_short || n_int || n_long
                     || n_float || n_double || n_signed || n_unsigned || n_bool || n_tagged;
+            if (!any && is_typeof(t)) {
+                parse_typeof(&spec->type);
+                ++n_tagged;
+                break;
+            }
             if (any || !is_typedef_name(t))
                 goto out;
             ++n_tagged;
@@ -1424,7 +1513,7 @@ static void parse_decl_spec(struct decl_spec *spec)
             break;
         case TOK_ATTRIBUTE:
         case TOK_ASM:
-            spec->is_unused |= skip_gnu_attributes();
+            spec->attrs |= skip_gnu_attributes();
             break;
         case TOK_EXTENSION:
             peek_next();
@@ -1501,13 +1590,13 @@ static void parse_declarator(struct declarator *d, bool abstract)
 {
     memset(d, 0, sizeof (*d));
 
-    d->is_unused = skip_gnu_attributes();
+    d->attrs = skip_gnu_attributes();
 
     while (accept(TOK_STAR)) {
         ++d->ptr_depth;
         while (is_type_qualifier(peek_current()->type) || is(TOK_ATOMIC) || is(TOK_ATTRIBUTE)) {
             if (is(TOK_ATTRIBUTE))
-                d->is_unused |= skip_gnu_attributes();
+                d->attrs |= skip_gnu_attributes();
             else
                 peek_next();
         }
@@ -1528,7 +1617,7 @@ static void parse_declarator(struct declarator *d, bool abstract)
         parse_declarator(&inner, abstract);
         require_char(')');
         parse_declarator_suffix(&outer);
-        inner.is_unused |= d->is_unused || outer.is_unused;
+        inner.attrs |= d->attrs | outer.attrs;
 
         if (!outer.is_fn && outer.dims_count > 0) {
             if (inner.ptr_depth != 1 || inner.dims_count > 0 || inner.is_fn || inner.fn_ptr || inner.row_count)
@@ -1549,8 +1638,16 @@ static void parse_declarator(struct declarator *d, bool abstract)
         }
 
         declarator_free_params(&outer);
-        if (inner.fn_ptr)
-            unsupported(t, "Pointers to functions returning pointers to functions");
+
+        /* `(*(*name)(...))(...)`: inner declarator is already pointer
+           to function, which returns `ret_ptr` pointers to function. */
+        if (inner.fn_ptr) {
+            if (inner.fn_wraps == sizeof (inner.fn_wrap_ptr) / sizeof (*inner.fn_wrap_ptr))
+                unsupported(t, "Declarators of functions nested so deep");
+            *d = inner;
+            d->fn_wrap_ptr[d->fn_wraps++] = ret_ptr;
+            return;
+        }
 
         *d = inner;
         d->fn_ptr     = 1;
@@ -1630,7 +1727,7 @@ static void parse_declarator_suffix(struct declarator *d)
         }
 
         if (is(TOK_ATTRIBUTE)) {
-            d->is_unused |= skip_gnu_attributes();
+            d->attrs |= skip_gnu_attributes();
             continue;
         }
 
@@ -1644,6 +1741,16 @@ static void type_of(struct type *out, struct decl_spec *spec, struct declarator 
     if (d->fn_ptr) {
         struct type ret = {0};
         type_copy(&ret, &spec->type);
+        /* Functions returning pointers to functions. */
+        for (uint16_t i = d->fn_wraps; i > 0; --i) {
+            struct type fn = {0};
+            ret.ptr_depth += d->fn_wrap_ptr[i - 1];
+            if (ret.dims_count > 0)
+                unsupported(d->name ? d->name : peek_current(), "Functions returning arrays");
+            fn_type_make(&fn, &ret);
+            type_free(&ret);
+            ret = fn;
+        }
         ret.ptr_depth += d->fn_ret_ptr;
         if (ret.dims_count > 0)
             unsupported(d->name ? d->name : peek_current(), "Functions returning arrays");
@@ -1702,8 +1809,8 @@ static struct ast_node *make_decl_node(
     struct token    *name,
     struct ast_node *body,
     struct token   **dims_loc,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 );
 
 static struct ast_node *make_decl(
@@ -1711,8 +1818,8 @@ static struct ast_node *make_decl(
     struct token    *name,
     struct ast_node *body,
     struct token   **dims_loc,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_node *decl = make_decl_node(t, name, body, dims_loc, line_no, col_no);
     decl->attr_unused = cur_unused;
@@ -1724,8 +1831,8 @@ static struct ast_node *make_decl_node(
     struct token    *name,
     struct ast_node *body,
     struct token   **dims_loc,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     /* Object of structure type is array of its bytes, members
        are accessed by offsets, see member_value(). */
@@ -1797,7 +1904,7 @@ static struct ast_node *parse_params(struct declarator *fn)
             weak_compile_error(spec.line_no, spec.col_no, "Structure cannot be defined in parameter list");
 
         parse_declarator(&d, /*abstract=*/1);
-        cur_unused = spec.is_unused || d.is_unused;
+        cur_unused = ((spec.attrs | d.attrs) & ATTR_UNUSED) != 0;
 
         /* Function parameter is adjusted to pointer to function. */
         if (d.is_fn) {
@@ -1937,7 +2044,7 @@ static void parse_array_init_list(
     require_char('}');
 }
 
-static struct ast_node *zero_of(enum data_type dt, uint16_t line_no, uint16_t col_no)
+static struct ast_node *zero_of(enum data_type dt, uint32_t line_no, uint32_t col_no)
 {
     switch (dt) {
     case D_T_CHAR:  return ast_char_init(0, line_no, col_no);
@@ -1959,8 +2066,8 @@ static struct ast_node *make_elem_store(
     const char      *name,
     uint64_t         idx,
     struct ast_node *value,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     ast_array_t indices = {0};
 
@@ -2006,8 +2113,8 @@ static struct ast_node *make_zero_loop(
     const char  *name,
     uint64_t     from,
     uint64_t     to,
-    uint16_t     line_no,
-    uint16_t     col_no
+    uint32_t     line_no,
+    uint32_t     col_no
 ) {
     char i[64] = {0};
     snprintf(i, sizeof (i), "__init_i%u", ++init_idx);
@@ -2094,8 +2201,8 @@ static void parse_array_init(
     struct type     *t,
     struct token    *name,
     struct token   **dims_loc,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct token *start = peek_current();
     init_list_t   list  = {0};
@@ -2746,6 +2853,71 @@ static struct ast_node *parse_scalar_init()
 /**********************************************
  **         Local declarations               **
  **********************************************/
+static struct tag *struct_tag_of(struct type *t, struct token *loc);
+
+/* GNU transparent union, like glibc's `__SOCKADDR_ARG` of bind():
+
+     typedef union { struct sockaddr *a; ... } T __attribute__ ((transparent_union));
+
+   Argument of such union type is any of its members, and union is
+   passed as its first member (GCC), so type is the first member. */
+static void transparent_union(struct type *t, uint32_t attrs, struct token *loc)
+{
+    if (!(attrs & ATTR_TRANSPARENT_UNION) || t->dt != D_T_STRUCT ||
+        t->ptr_depth > 0 || t->dims_count > 0)
+        return;
+
+    struct tag *tag = struct_tag_of(t, loc);
+    if (!tag->is_union || tag->members.count == 0)
+        return;
+
+    struct type first = {0};
+    type_copy(&first, &vector_at(tag->members, 0).type);
+    type_free(t);
+    *t = first;
+}
+
+/* Large local aggregate with constant initializer is copied from
+   hidden static object with the same initializer, like
+
+     struct sock_filter f[] = { BPF_STMT(...), ... };
+
+   Otherwise each element is stored by its own code, which makes
+   huge function and stack frame. */
+static bool emit_local_init_copy(ast_array_t *out, struct token *name, struct type *t, init_items_t *items)
+{
+    int32_t size = type_size(t, name);
+    if (size < 64)
+        return 0;
+
+    vector_foreach(*items, i) {
+        struct init_item *it = &vector_at(*items, i);
+        int64_t           v  = 0;
+        if (it->copy || !it->value || !const_eval(it->value, &v))
+            return 0;
+    }
+
+    char         tmp[64];
+    struct token loc = *name;
+    snprintf(tmp, sizeof (tmp), "__init%u", ++tmp_idx);
+    loc.data = tmp;
+
+    struct ast_node *init = make_decl(t, &loc, make_static_entries(items, name), NULL, name->line_no, name->col_no);
+    set_storage(init, AST_STORAGE_STATIC);
+    /* Read by the copy below. */
+    init->attr_unused = 1;
+    vector_push_back(*out, init);
+    ident_put_typed(tmp, IDENT_OBJECT, t);
+
+    vector_push_back(*out, make_copy(
+        char_ptr(sym(name->data, name), name),
+        char_ptr(sym(tmp, name), name),
+        (uint64_t) size,
+        name
+    ));
+    return 1;
+}
+
 /* Declaration inside function (C11, 6.7). Each declarator
    becomes separate statement. */
 static void parse_local_decl(ast_array_t *out)
@@ -2769,7 +2941,7 @@ static void parse_local_decl(ast_array_t *out)
         struct type       t = {0};
 
         parse_declarator(&d, /*abstract=*/0);
-        cur_unused = spec.is_unused || d.is_unused;
+        cur_unused = ((spec.attrs | d.attrs) & ATTR_UNUSED) != 0;
         type_of(&t, &spec, &d);
 
         if (spec.is_typedef && d.is_fn) {
@@ -2784,6 +2956,7 @@ static void parse_local_decl(ast_array_t *out)
         }
 
         if (spec.is_typedef) {
+            transparent_union(&t, spec.attrs | d.attrs, d.name);
             ident_put_typed(d.name->data, IDENT_TYPEDEF, &t);
             type_free(&t);
             continue;
@@ -2821,7 +2994,8 @@ static void parse_local_decl(ast_array_t *out)
                 init_items_t items = {0};
                 init_value(&t, 0, &items, NULL);
                 vector_push_back(*out, make_decl(&t, d.name, NULL, d.dims_loc, spec.line_no, spec.col_no));
-                emit_local_init(out, d.name->data, &t, &items, d.name);
+                if (!emit_local_init_copy(out, d.name, &t, &items))
+                    emit_local_init(out, d.name->data, &t, &items, d.name);
                 vector_free(items);
             }
             /* Size could be derived from initializer. */
@@ -2899,7 +3073,9 @@ static struct ast_node *make_cast(struct type *t, struct ast_node *operand, stru
 
     switch (t->dt) {
     case D_T_VOID:
-        /* (void) expr. Value is just discarded. */
+        /* (void) expr. Value is just discarded, but it is not
+           reported as unused. */
+        operand->void_cast = 1;
         return operand;
     case D_T_STRUCT:
         weak_compile_error(loc->line_no, loc->col_no, "Cast to structure type");
@@ -3179,7 +3355,10 @@ static struct ast_node *parse_va_builtin(struct token *t)
     if (!strcmp(t->data, "__builtin_va_end")) {
         ast_node_cleanup(parse_assignment());
         require_char(')');
-        return int_lit(0, t);
+        /* Nothing to do, `va_end(ap);` is not unused expression. */
+        struct ast_node *nop = int_lit(0, t);
+        nop->void_cast = 1;
+        return nop;
     }
 
     unsupported(t, "Builtin function");
@@ -3263,6 +3442,8 @@ static bool is_fn_pointer(struct ast_node *e)
     return expr_type(e, &t) && type_is_fn(&t) && t.ptr_depth == 1;
 }
 
+static struct ast_node *parse_stmt_expr(struct token *t);
+
 static struct ast_node *parse_primary()
 {
     struct token *t = peek_current();
@@ -3325,6 +3506,12 @@ static struct ast_node *parse_primary()
         return ast_bool_init(t->type == TOK_TRUE, t->line_no, t->col_no);
     case TOK_OPEN_PAREN: {
         peek_next();
+        /* GNU statement expression: ({ ...; value; }). */
+        if (is_char('{')) {
+            struct ast_node *expr = parse_stmt_expr(t);
+            require_char(')');
+            return expr;
+        }
         struct ast_node *expr = parse_expr();
         require_char(')');
         return expr;
@@ -4644,35 +4831,197 @@ static struct ast_node *parse_if()
     return ast_if_init(cond, then_body, else_body, start->line_no, start->col_no);
 }
 
+static void parse_stmt_inner(ast_array_t *out);
+
+/* Label of switch: `case` (with value) or `default`. */
 struct case_label {
     struct token    *start;
     struct ast_node *value;
+    /** Statements up to the next label, only for labels
+        at the top level of switch body. */
     ast_array_t      body;
+    /** Label of lowered switch, see lower_switch(). */
+    char             name[64];
+    /** Label is inside nested statement, like
+        `case 1: { ... case 2: ... }`. */
+    bool             nested;
 };
 
-static void finish_case(ast_array_t *cases, struct case_label *label)
+struct switch_ctx {
+    uint32_t          idx;
+    vector_t(int32_t) values;
+    bool              has_dflt;
+    /** Labels in order of appearance. */
+    vector_t(struct case_label) labels;
+    /** Some label is inside nested statement. */
+    bool              nested;
+    /** `break` statements of this switch, which are not
+        inside loops or other switches. */
+    ast_array_t       breaks;
+};
+
+/* Switches being parsed, the last one is innermost. */
+static vector_t(struct switch_ctx *) switches;
+/* Innermost statements, which `break` exits: switch, or
+   NULL for loop. */
+static vector_t(struct switch_ctx *) breakables;
+static uint32_t                      switch_idx;
+
+/* Values of `case` label, `case` is consumed. GNU case range
+   `case lo ... hi:` is labels lo, lo + 1, ..., hi. */
+static void parse_case_values(struct switch_ctx *sw, struct token *t, int32_t *first, int32_t *last)
 {
-    if (!label->start)
-        return;
+    *first = parse_const_expr();
+    *last  = *first;
 
-    vector_push_back(*cases, ast_case_init(
-        label->value,
-        make_compound(&label->body, label->start),
-        label->start->line_no,
-        label->start->col_no
-    ));
+    if (accept(TOK_ELLIPSIS)) {
+        *last = parse_const_expr();
+        if (*last < *first)
+            weak_compile_error(t->line_no, t->col_no, "Empty case range");
+        if ((int64_t) *last - *first > 1024)
+            unsupported(t, "Case ranges of more than 1024 values");
+    }
 
-    memset(label, 0, sizeof (*label));
+    for (int64_t c = *first; c <= *last; ++c) {
+        vector_foreach(sw->values, i)
+            if (vector_at(sw->values, i) == c)
+                weak_compile_error(t->line_no, t->col_no, "Duplicate case value %d", (int32_t) c);
+        vector_push_back(sw->values, (int32_t) c);
+    }
 }
 
-/* Labels are allowed only at the top level of switch body. */
+/* Labels of `case`/`default` at `t`. They are added to switch,
+   the last one is returned. */
+static struct case_label *parse_case_label(struct switch_ctx *sw, bool nested)
+{
+    struct token *t     = peek_next();
+    struct token *v_tok = peek_current();
+    int32_t       first = 0;
+    int32_t       last  = -1;
+
+    if (t->type == TOK_DEFAULT) {
+        if (sw->has_dflt)
+            weak_compile_error(t->line_no, t->col_no, "Multiple default labels in one switch");
+        sw->has_dflt = 1;
+    } else {
+        parse_case_values(sw, t, &first, &last);
+    }
+    require_char(':');
+
+    /* Labels before the last one of case range have empty body. */
+    int64_t c = first;
+    do {
+        struct case_label label = {0};
+        label.start  = t;
+        label.nested = nested;
+        if (c <= last)
+            label.value = ast_int_init(c, v_tok->line_no, v_tok->col_no);
+        snprintf(label.name, sizeof (label.name), "__switch%u_%u", sw->idx, (uint32_t) sw->labels.count);
+        vector_push_back(sw->labels, label);
+    } while (++c <= last);
+
+    return &vector_back(sw->labels);
+}
+
+/* `case`/`default` label inside nested statement of switch body,
+   like `case 1: { ... case 2: ... }` (Duff's device). Switch is
+   lowered to `goto` statements, see lower_switch(). */
+static void parse_nested_case(ast_array_t *out)
+{
+    struct switch_ctx *sw    = vector_back(switches);
+    uint64_t           first = sw->labels.count;
+
+    parse_case_label(sw, /*nested=*/1);
+    sw->nested = 1;
+
+    for (uint64_t i = first; i < sw->labels.count; ++i) {
+        struct case_label *l = &vector_at(sw->labels, i);
+        vector_push_back(*out, ast_label_init(strdup(l->name), l->start->line_no, l->start->col_no));
+    }
+
+    /* Label at the end of block. */
+    if (!is_char('}'))
+        parse_stmt_inner(out);
+}
+
+/* Switch with labels inside nested statements:
+
+     {
+         T __switchN = cond;
+         if (__switchN == v1) goto __switchN_1;
+         ...
+         goto <default label or end>;
+         __switchN_1: ...
+         __switchN_end: ;
+     }
+
+   `break` of switch becomes `goto __switchN_end`. */
+static struct ast_node *lower_switch(struct switch_ctx *sw, struct ast_node *cond, struct token *start)
+{
+    ast_array_t  stmts = {0};
+    struct type  ct    = {0};
+    char         tmp[64];
+    char         end[64];
+    const char  *dflt  = NULL;
+
+    snprintf(tmp, sizeof (tmp), "__switch%u", sw->idx);
+    snprintf(end, sizeof (end), "__switch%u_end", sw->idx);
+
+    if (!expr_type(cond, &ct))
+        ct.dt = D_T_INT;
+    type_promote(&ct);
+    vector_push_back(stmts, make_var(tmp, &ct, cond, start));
+    type_free(&ct);
+
+    vector_foreach(sw->labels, i) {
+        struct case_label *l = &vector_at(sw->labels, i);
+        if (!l->value) {
+            dflt = l->name;
+            continue;
+        }
+        struct ast_node **then = weak_calloc(1, sizeof (struct ast_node *));
+        then[0] = ast_goto_init(strdup(l->name), l->start->line_no, l->start->col_no);
+        vector_push_back(stmts, ast_if_init(
+            ast_binary_init(TOK_EQ, sym(tmp, start), l->value, l->start->line_no, l->start->col_no),
+            ast_compound_init(1, then, l->start->line_no, l->start->col_no),
+            NULL,
+            l->start->line_no,
+            l->start->col_no
+        ));
+        l->value = NULL;
+    }
+    vector_push_back(stmts, ast_goto_init(strdup(dflt ? dflt : end), start->line_no, start->col_no));
+
+    /* Labels at top level with their statements. */
+    vector_foreach(sw->labels, i) {
+        struct case_label *l = &vector_at(sw->labels, i);
+        if (l->nested)
+            continue;
+        vector_push_back(stmts, ast_label_init(strdup(l->name), l->start->line_no, l->start->col_no));
+        vector_foreach(l->body, j)
+            vector_push_back(stmts, vector_at(l->body, j));
+        vector_free(l->body);
+    }
+    vector_push_back(stmts, ast_label_init(strdup(end), start->line_no, start->col_no));
+
+    /* break; is goto __switchN_end; */
+    vector_foreach(sw->breaks, i) {
+        struct ast_node *b = vector_at(sw->breaks, i);
+        struct ast_node *g = ast_goto_init(strdup(end), b->line_no, b->col_no);
+        ast_break_cleanup(b->ast);
+        b->type = AST_GOTO_STMT;
+        b->ast  = g->ast;
+        weak_free(g);
+    }
+
+    return make_compound(&stmts, start);
+}
+
+/* Switch statement (C11, 6.8.4.2). */
 static struct ast_node *parse_switch()
 {
-    struct token     *start    = require_token(TOK_SWITCH);
-    ast_array_t       cases    = {0};
-    struct case_label label    = {0};
-    bool              has_dflt = 0;
-    vector_t(int32_t) values   = {0};
+    struct token      *start = require_token(TOK_SWITCH);
+    struct switch_ctx  sw    = {0};
 
     require_char('(');
     struct ast_node *cond = parse_expr();
@@ -4683,85 +5032,104 @@ static struct ast_node *parse_switch()
 
     struct token *body_start = require_char('{');
 
+    sw.idx = ++switch_idx;
+    vector_push_back(switches, &sw);
+    vector_push_back(breakables, &sw);
     ++switch_depth;
     scope_start();
+
+    /* Index of label, which gets top level statements. */
+    int64_t     cur = -1;
+    /* Declarations before the first label, like lemon parser's
+       `switch (rule) { YYMINORTYPE m; case 0: ... }`. */
+    ast_array_t pre = {0};
 
     while (!is_char('}')) {
         struct token *t = peek_current();
 
-        if (t->type == TOK_CASE) {
-            peek_next();
-            finish_case(&cases, &label);
-
-            struct token *v_tok = peek_current();
-            int32_t       v     = parse_const_expr();
-            int32_t       last  = v;
-
-            /* GNU case range `case lo ... hi:` is labels lo, lo + 1, ..., hi. */
-            if (accept(TOK_ELLIPSIS)) {
-                last = parse_const_expr();
-                if (last < v)
-                    weak_compile_error(t->line_no, t->col_no, "Empty case range");
-                if ((int64_t) last - v > 1024)
-                    unsupported(t, "Case ranges of more than 1024 values");
-            }
-
-            for (int64_t c = v; c <= last; ++c) {
-                vector_foreach(values, i)
-                    if (vector_at(values, i) == c)
-                        weak_compile_error(t->line_no, t->col_no, "Duplicate case value %d", (int32_t) c);
-                vector_push_back(values, (int32_t) c);
-
-                /* Labels before the last one have empty body. */
-                finish_case(&cases, &label);
-                label.start = t;
-                label.value = ast_int_init(c, v_tok->line_no, v_tok->col_no);
-            }
-
-            require_char(':');
-            continue;
-        }
-
-        if (t->type == TOK_DEFAULT) {
-            peek_next();
-            if (has_dflt)
-                weak_compile_error(t->line_no, t->col_no, "Multiple default labels in one switch");
-            has_dflt = 1;
-            finish_case(&cases, &label);
-            require_char(':');
-            label.start = t;
+        if (t->type == TOK_CASE || t->type == TOK_DEFAULT) {
+            parse_case_label(&sw, /*nested=*/0);
+            cur = (int64_t) sw.labels.count - 1;
             continue;
         }
 
         if (t->type == TOK_EOF)
             require_char('}');
 
-        if (!label.start)
-            unsupported(t, "Statements before the first case label");
+        if (cur < 0) {
+            uint64_t from = pre.count;
+            parse_stmt(&pre);
+            for (uint64_t i = from; i < pre.count; ++i) {
+                struct ast_node *d = vector_at(pre, i);
+                /* Control goes to labels, initializer is never
+                   evaluated. */
+                if (d->type == AST_VAR_DECL && ((struct ast_var_decl *) d->ast)->body) {
+                    ast_node_cleanup(((struct ast_var_decl *) d->ast)->body);
+                    ((struct ast_var_decl *) d->ast)->body = NULL;
+                } else if (d->type != AST_VAR_DECL && d->type != AST_ARRAY_DECL &&
+                           d->type != AST_STRUCT_DECL) {
+                    unsupported(t, "Statements before the first case label");
+                }
+            }
+            continue;
+        }
 
-        parse_stmt(&label.body);
+        /* Labels of nested statements are added, label is found
+           by index. */
+        ast_array_t body = vector_at(sw.labels, cur).body;
+        vector_at(sw.labels, cur).body = (ast_array_t) {0};
+        parse_stmt(&body);
+        vector_at(sw.labels, cur).body = body;
     }
-
-    finish_case(&cases, &label);
 
     scope_end();
     --switch_depth;
+    vector_erase(breakables, breakables.count - 1);
+    vector_erase(switches, switches.count - 1);
 
     require_char('}');
-    vector_free(values);
+    vector_free(sw.values);
 
-    return ast_switch_init(
-        cond,
-        make_compound(&cases, body_start),
-        start->line_no,
-        start->col_no
-    );
+    struct ast_node *result = NULL;
+
+    if (sw.nested) {
+        result = lower_switch(&sw, cond, start);
+    } else {
+        ast_array_t cases = {0};
+        vector_foreach(sw.labels, i) {
+            struct case_label *l = &vector_at(sw.labels, i);
+            vector_push_back(cases, ast_case_init(
+                l->value,
+                make_compound(&l->body, l->start),
+                l->start->line_no,
+                l->start->col_no
+            ));
+        }
+        result = ast_switch_init(
+            cond,
+            make_compound(&cases, body_start),
+            start->line_no,
+            start->col_no
+        );
+    }
+
+    vector_free(sw.labels);
+    vector_free(sw.breaks);
+
+    /* Declarations are visible in the whole switch body. */
+    if (pre.count > 0) {
+        vector_push_back(pre, result);
+        return make_compound(&pre, start);
+    }
+    return result;
 }
 
 static struct ast_node *parse_loop_body()
 {
     ++loops_depth;
+    vector_push_back(breakables, NULL);
     struct ast_node *body = parse_body();
+    vector_erase(breakables, breakables.count - 1);
     --loops_depth;
     return body;
 }
@@ -4974,6 +5342,238 @@ static void parse_stmt(ast_array_t *out)
     pending.count = mark;
 }
 
+/* Expression may be value of statement expression. */
+static bool is_value_node(struct ast_node *ast)
+{
+    switch (ast->type) {
+    case AST_CHAR:
+    case AST_INT:
+    case AST_FLOAT:
+    case AST_STRING:
+    case AST_BOOL:
+    case AST_SYMBOL:
+    case AST_BINARY:
+    case AST_PREFIX_UNARY:
+    case AST_POSTFIX_UNARY:
+    case AST_ARRAY_ACCESS:
+    case AST_MEMBER:
+    case AST_CONDITIONAL:
+    case AST_FUNCTION_CALL:
+    case AST_IMPLICIT_CAST:
+        return 1;
+    case AST_COMPOUND_STMT:
+        return ((struct ast_compound *) ast->ast)->is_comma;
+    default:
+        return 0;
+    }
+}
+
+/* GNU statement expression `({ stmts; value; })`, `(` is consumed.
+   It is comma expression of statements, value of the last one is
+   stored to temporary declared before current statement:
+
+     __stmt_exprN = value, __stmt_exprN
+
+   Value can be local of statement expression, which is not
+   visible outside, so its type is known only inside. */
+static struct ast_node *parse_stmt_expr(struct token *t)
+{
+    ast_array_t   stmts     = {0};
+    struct type   vt        = {0};
+    bool          has_value = 0;
+    char          name[64];
+
+    /* Statements inside forget values of current statement. */
+    uint64_t               arrays_n    = array_values.count;
+    uint64_t               bitfields_n = bitfield_values.count;
+    struct array_value    *arrays      = weak_calloc(arrays_n + 1, sizeof (*arrays));
+    struct bitfield_value *bitfields   = weak_calloc(bitfields_n + 1, sizeof (*bitfields));
+    if (arrays_n)
+        memcpy(arrays, array_values.data, arrays_n * sizeof (*arrays));
+    if (bitfields_n)
+        memcpy(bitfields, bitfield_values.data, bitfields_n * sizeof (*bitfields));
+
+    struct token *start = require_char('{');
+
+    scope_start();
+    while (!is_char('}')) {
+        if (is(TOK_EOF))
+            require_char('}');
+        parse_stmt(&stmts);
+    }
+
+    if (stmts.count > 0 && is_value_node(vector_back(stmts)) &&
+        expr_type(vector_back(stmts), &vt) &&
+        !(vt.dt == D_T_VOID && vt.ptr_depth == 0)) {
+        type_decay(&vt);
+        if (vt.dt == D_T_STRUCT && vt.ptr_depth == 0)
+            unsupported(t, "Statement expressions of structure type");
+        has_value = 1;
+        snprintf(name, sizeof (name), "__stmt_expr%u", ++tmp_idx);
+        vector_back(stmts) = ast_binary_init(
+            TOK_ASSIGN,
+            ast_sym_init(strdup(name), t->line_no, t->col_no),
+            vector_back(stmts),
+            t->line_no,
+            t->col_no
+        );
+    }
+    scope_end();
+    require_char('}');
+
+    vector_clear(array_values);
+    vector_clear(bitfield_values);
+    for (uint64_t i = 0; i < arrays_n; ++i)
+        vector_push_back(array_values, arrays[i]);
+    for (uint64_t i = 0; i < bitfields_n; ++i)
+        vector_push_back(bitfield_values, bitfields[i]);
+    weak_free(arrays);
+    weak_free(bitfields);
+
+    if (!has_value)
+        return make_compound(&stmts, start);
+
+    struct token loc = *t;
+    loc.data = name;
+
+    struct ast_node *decl = make_decl(&vt, &loc, NULL, NULL, t->line_no, t->col_no);
+    /* Temporary is read by expression, which uses the value. */
+    decl->attr_unused = 1;
+    vector_push_back(pending, decl);
+    ident_put_typed(name, IDENT_OBJECT, &vt);
+    type_free(&vt);
+
+    vector_push_back(stmts, ast_sym_init(strdup(name), t->line_no, t->col_no));
+    struct ast_node *comma = make_compound(&stmts, start);
+    ((struct ast_compound *) comma->ast)->is_comma = 1;
+    return comma;
+}
+
+/* Operands of GNU asm statement: `[name] "constraint" (expr), ...`.
+   Expressions are added to `exprs`. */
+static void parse_asm_operands(ast_array_t *exprs)
+{
+    if (is_char(':') || is_char(')'))
+        return;
+    do {
+        if (accept_char('[')) {
+            require_token(TOK_SYMBOL);
+            require_char(']');
+        }
+        require_token(TOK_STRING_LITERAL);
+        while (is(TOK_STRING_LITERAL))
+            peek_next();
+        require_char('(');
+        vector_push_back(*exprs, parse_expr());
+        require_char(')');
+    } while (accept(TOK_COMMA));
+}
+
+/* Template of asm statement, which has known meaning, without
+   spaces and with `%%` as `%`. */
+enum asm_kind {
+    ASM_UNKNOWN,
+    /** Compiler barrier, or hint like `pause`: nothing to do,
+        since memory accesses are not reordered. */
+    ASM_NOP,
+    /** Memory fence: call of atomic_thread_fence(seq_cst) of
+        libatomic. */
+    ASM_FENCE,
+};
+
+static enum asm_kind asm_template_kind(const char *text)
+{
+    char norm[256] = {0};
+    size_t n = 0;
+
+    for (const char *c = text; *c && n + 1 < sizeof (norm); ++c) {
+        if (*c == ' ' || *c == '\t' || *c == '\n' || *c == ';')
+            continue;
+        if (c[0] == '%' && c[1] == '%')
+            ++c;
+        norm[n++] = *c;
+    }
+
+    static const char *nops[] = { "", "pause", "repnop", "nop" };
+    static const char *fences[] = {
+        "mfence", "lfence", "sfence",
+        "lockorq$0,(%rsp)", "lockorl$0,(%rsp)", "lockorl$0,(%esp)",
+        "lockaddq$0,(%rsp)", "lockaddl$0,(%rsp)", "lockaddl$0,(%esp)",
+    };
+
+    for (size_t i = 0; i < sizeof (nops) / sizeof (*nops); ++i)
+        if (!strcmp(norm, nops[i]))
+            return ASM_NOP;
+    for (size_t i = 0; i < sizeof (fences) / sizeof (*fences); ++i)
+        if (!strcmp(norm, fences[i]))
+            return ASM_FENCE;
+    return ASM_UNKNOWN;
+}
+
+/* GNU asm statement:
+
+     asm [volatile] [inline] [goto] (template
+         [: outputs [: inputs [: clobbers [: labels]]]]);
+
+   Machine code is emitted directly, without assembler, so only
+   templates of known meaning are supported (see asm_template_kind()).
+   Empty template is compiler barrier, like
+   `asm volatile ("" : : : "memory")`, which does nothing, since
+   memory accesses are not reordered. Input operands are evaluated,
+   output operands keep their values. */
+static void parse_asm_stmt(ast_array_t *out)
+{
+    struct token *t       = peek_next();
+    ast_array_t   inputs  = {0};
+    ast_array_t   outputs = {0};
+    char          text[256] = {0};
+
+    while (is(TOK_VOLATILE) || is(TOK_INLINE) || is(TOK_GOTO))
+        peek_next();
+
+    require_char('(');
+    while (is(TOK_STRING_LITERAL)) {
+        struct token *str = peek_next();
+        strncat(text, str->data, sizeof (text) - strlen(text) - 1);
+    }
+
+    if (accept_char(':')) {
+        parse_asm_operands(&outputs);
+        if (accept_char(':')) {
+            parse_asm_operands(&inputs);
+            /* Clobbers and labels of `asm goto`. */
+            while (accept_char(':')) {
+                while (is(TOK_STRING_LITERAL) || is(TOK_SYMBOL) || is(TOK_COMMA))
+                    peek_next();
+            }
+        }
+    }
+    require_char(')');
+    require_char(';');
+
+    enum asm_kind kind = asm_template_kind(text);
+    if (kind == ASM_UNKNOWN)
+        weak_compile_error(t->line_no, t->col_no,
+            "Inline assembly `%s` is not supported, only empty template, "
+            "fences and `pause` are", text);
+
+    vector_foreach(outputs, i)
+        ast_node_cleanup(vector_at(outputs, i));
+    vector_free(outputs);
+    /* Values are used by asm, not discarded. */
+    vector_foreach(inputs, i) {
+        vector_at(inputs, i)->void_cast = 1;
+        vector_push_back(*out, vector_at(inputs, i));
+    }
+    vector_free(inputs);
+
+    if (kind == ASM_FENCE) {
+        ast_array_t args = {0};
+        vector_push_back(args, int_lit(5 /* __ATOMIC_SEQ_CST */, t));
+        vector_push_back(*out, call_of("atomic_thread_fence", &args, t));
+    }
+}
+
 static void parse_stmt_inner(ast_array_t *out)
 {
     struct token *t = peek_current();
@@ -5009,6 +5609,9 @@ static void parse_stmt_inner(ast_array_t *out)
             weak_compile_error(t->line_no, t->col_no, "Break statement not within loop or switch");
         require_char(';');
         vector_push_back(*out, ast_break_init(t->line_no, t->col_no));
+        /* Switch may be lowered to `goto`, see lower_switch(). */
+        if (breakables.count > 0 && vector_back(breakables))
+            vector_push_back(vector_back(breakables)->breaks, vector_back(*out));
         return;
     case TOK_CONTINUE:
         peek_next();
@@ -5021,7 +5624,8 @@ static void parse_stmt_inner(ast_array_t *out)
     case TOK_DEFAULT: /* Fall through. */
         if (switch_depth == 0)
             weak_compile_error(t->line_no, t->col_no, "`%s` label not within a switch statement", tok_to_string(t->type));
-        unsupported(t, "Case labels inside nested statements");
+        parse_nested_case(out);
+        return;
     case TOK_GOTO: {
         peek_next();
         struct token *label = require_token(TOK_SYMBOL);
@@ -5031,7 +5635,8 @@ static void parse_stmt_inner(ast_array_t *out)
         return;
     }
     case TOK_ASM:
-        unsupported(t, "Inline assembly statements");
+        parse_asm_stmt(out);
+        return;
     case TOK_ATTRIBUTE:
         /* __attribute__((fallthrough)); */
         if (!is_decl_start(peek_ahead(1)) || tok_is(peek_ahead(1), '(')) {
@@ -5232,7 +5837,7 @@ static void parse_external_decl(ast_array_t *out)
         struct type       t = {0};
 
         parse_declarator(&d, /*abstract=*/0);
-        cur_unused = spec.is_unused || d.is_unused;
+        cur_unused = ((spec.attrs | d.attrs) & ATTR_UNUSED) != 0;
         type_of(&t, &spec, &d);
 
         if (spec.is_typedef && d.is_fn) {
@@ -5267,6 +5872,7 @@ static void parse_external_decl(ast_array_t *out)
                 }
             }
 
+            transparent_union(&t, spec.attrs | d.attrs, d.name);
             ident_put_typed(d.name->data, IDENT_TYPEDEF, &t);
             type_free(&t);
             first = 0;
@@ -5316,7 +5922,7 @@ static void parse_external_decl(ast_array_t *out)
             snprintf(asm_name, sizeof (asm_name), "%s", prev->asm_name);
 
         /* Attribute of prototype is kept by definition. */
-        bool fn_unused = spec.is_unused || d.is_unused || (prev && prev->kind == IDENT_FUNCTION && prev->is_unused);
+        bool fn_unused = ((spec.attrs | d.attrs) & ATTR_UNUSED) || (prev && prev->kind == IDENT_FUNCTION && prev->is_unused);
 
         ident_put_typed(d.name->data, IDENT_FUNCTION, &t);
         struct ident *fn_id = ident_lookup(d.name->data);
@@ -5343,6 +5949,17 @@ static void parse_external_decl(ast_array_t *out)
             ps->stmts[0] = make_decl(&rt, &loc, NULL, NULL, d.name->line_no, d.name->col_no);
             ++ps->size;
             t.ptr_depth = 1;
+        }
+
+        /* GNU `extern inline` definition is used only for inlining,
+           external definition is in other translation unit, like
+           glibc `error()` wrapper, which uses __builtin_va_arg_pack().
+           Body is dropped, declaration is just a prototype. */
+        bool body_dropped = 0;
+        if (first && is_char('{') && spec.is_extern && spec.is_inline &&
+            ((spec.attrs | d.attrs) & ATTR_GNU_INLINE)) {
+            skip_braced();
+            body_dropped = 1;
         }
 
         if (first && is_char('{')) {
@@ -5375,6 +5992,13 @@ static void parse_external_decl(ast_array_t *out)
 
         type_free(&t);
         first = 0;
+
+        /* Definition has no `;` after it. */
+        if (body_dropped) {
+            cur_unused = 0;
+            decl_spec_free(&spec);
+            return;
+        }
     } while (accept(TOK_COMMA));
 
     cur_unused = 0;
@@ -5388,6 +6012,8 @@ static void reset_state(const struct token *begin, const struct token *end)
     tok_end         = (struct token *) end;
     loops_depth     = 0;
     switch_depth    = 0;
+    vector_clear(switches);
+    vector_clear(breakables);
     scope_depth     = 0;
     anon_struct_idx = 0;
     init_idx        = 0;
@@ -5443,6 +6069,8 @@ struct ast_node *parse(const struct token *begin, const struct token *end)
     vector_free(bitfield_values);
     vector_free(fn_labels);
     vector_free(fn_gotos);
+    vector_free(switches);
+    vector_free(breakables);
     if (pending.count > 0)
         weak_compile_error(0, 0, "Compound literals with static storage are not supported");
     vector_free(pending);

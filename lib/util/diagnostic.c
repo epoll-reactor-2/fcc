@@ -199,7 +199,7 @@ static bool print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
 
 
 
-static void weak_compile_diag(uint16_t line_no, uint16_t col_no, const char *fmt, va_list args, bool is_error)
+static void weak_compile_diag(uint32_t line_no, uint32_t col_no, const char *fmt, va_list args, bool is_error)
 {
     if (!is_error && config.ignore_warns)
         return;
@@ -227,7 +227,7 @@ static void weak_compile_diag(uint16_t line_no, uint16_t col_no, const char *fmt
     }
 }
 
-void weak_compile_error(uint16_t line_no, uint16_t col_no, const char *fmt, ...)
+void weak_compile_error(uint32_t line_no, uint32_t col_no, const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -236,7 +236,7 @@ void weak_compile_error(uint16_t line_no, uint16_t col_no, const char *fmt, ...)
     weak_terminate_compilation();
 }
 
-void weak_compile_warn(uint16_t line_no, uint16_t col_no, const char *fmt, ...)
+void weak_compile_warn(uint32_t line_no, uint32_t col_no, const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);

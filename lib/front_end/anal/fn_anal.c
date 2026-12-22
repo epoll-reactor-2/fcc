@@ -19,8 +19,8 @@
    \pre All fields set to 0 at the start
         of each function. */
 static struct {
-    uint16_t line_no;
-    uint16_t col_no;
+    uint32_t line_no;
+    uint32_t col_no;
     bool     occurred;
 } last_ret = {0};
 
@@ -114,8 +114,8 @@ static void visit_fn_decl(struct ast_node *ast)
     /* Don't need to analyze arguments though. */
     visit(decl->body);
 
-    uint16_t line_no = last_ret.line_no;
-    uint16_t col_no = last_ret.col_no;
+    uint32_t line_no = last_ret.line_no;
+    uint32_t col_no = last_ret.col_no;
 
     bool is_void = decl->data_type == D_T_VOID && decl->ptr_depth == 0;
 

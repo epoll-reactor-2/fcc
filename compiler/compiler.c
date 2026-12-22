@@ -12,7 +12,8 @@
  * Compilation model is the same as of GCC:
  *
  *   - preprocessing is done by system preprocessor (`cpp`, or
- *     $FCC_CPP), which gets -I, -D, -U, -include, -std, -M... options;
+ *     $FCC_CPP), which gets -I, -D, -U, -include, -std, -M... options,
+ *     and includes prelude.h with builtins of GCC first;
  *   - each translation unit is compiled to relocatable ELF object;
  *   - objects, archives and libraries are linked by system linker
  *     driver (`cc`, or $FCC_LD), which gets -L, -l, -Wl, -shared,
@@ -540,98 +541,32 @@ static char *output_name(const char *input, const char *suffix)
     return strdup(buf);
 }
 
-/* Prelude is included before every translation unit. It defines
-   what GCC has built in, but fcc implements in C:
 
-     - va_list with layout of System V x86_64 ABI, so it can be
-       passed to library functions like vfprintf(). Its fields
-       are initialized from saved argument registers and from
-       arguments on stack, which addresses are known only to
-       code generator (__fcc_va_regs and __fcc_va_stack);
-     - bit operations;
-     - alloca(), which is malloc(), so memory is not released
-       when function returns: stack frame of fcc has fixed size;
-     - atof(), since `double` is single precision float, which
-       is returned by strtof() (strtod() calls become strtof());
-     - __REDIRECT of glibc, which declares function under the name
-       of other symbol, like mmap() of mmap64 for 64-bit file
-       offsets. Otherwise glibc defines `mmap` macro, which renames
-       every identifier `mmap`. */
-static const char prelude[] =
-    "typedef struct __fcc_va_list_tag {\n"
-    "    unsigned int gp_offset;\n"
-    "    unsigned int fp_offset;\n"
-    "    void *overflow_arg_area;\n"
-    "    void *reg_save_area;\n"
-    "} __fcc_va_list[1];\n"
-    "extern char __fcc_va_regs[48];\n"
-    "extern char __fcc_va_stack[8];\n"
-    "static inline void __fcc_va_start(struct __fcc_va_list_tag *ap, unsigned int gp, void *regs, void *stack) {\n"
-    "    ap->gp_offset = gp;\n"
-    "    ap->fp_offset = 176;\n"
-    "    ap->overflow_arg_area = stack;\n"
-    "    ap->reg_save_area = regs;\n"
-    "}\n"
-    "static inline void *__fcc_va_arg(struct __fcc_va_list_tag *ap) {\n"
-    "    char *p = 0;\n"
-    "    if (ap->gp_offset < 48) {\n"
-    "        p = (char *) ap->reg_save_area + ap->gp_offset;\n"
-    "        ap->gp_offset = ap->gp_offset + 8;\n"
-    "    } else {\n"
-    "        p = (char *) ap->overflow_arg_area;\n"
-    "        ap->overflow_arg_area = p + 8;\n"
-    "    }\n"
-    "    return p;\n"
-    "}\n"
-    "static inline void __fcc_va_copy(struct __fcc_va_list_tag *dst, struct __fcc_va_list_tag *src) {\n"
-    "    *dst = *src;\n"
-    "}\n"
-    "#define __ASMNAME(cname) __ASMNAME2 (__USER_LABEL_PREFIX__, cname)\n"
-    "#define __ASMNAME2(prefix, cname) __STRING (prefix) cname\n"
-    "#define __REDIRECT(name, proto, alias) name proto __asm__ (__ASMNAME (#alias))\n"
-    "#define __REDIRECT_NTH(name, proto, alias) name proto __asm__ (__ASMNAME (#alias))\n"
-    "#define __REDIRECT_NTHNL(name, proto, alias) name proto __asm__ (__ASMNAME (#alias))\n"
-    "void *malloc(unsigned long);\n"
-    "static inline void *__fcc_alloca(unsigned long n) { return malloc(n); }\n"
-    "float strtof(const char *s, char **end);\n"
-    "static inline float __fcc_atof(const char *s) { return strtof(s, 0); }\n"
-    "static inline int __builtin_ctz(unsigned int x) {\n"
-    "    int n = 0;\n"
-    "    while (n < 32 && !(x & 1)) { x = x >> 1; ++n; }\n"
-    "    return n;\n"
-    "}\n"
-    "static inline int __builtin_ctzl(unsigned long x) {\n"
-    "    int n = 0;\n"
-    "    while (n < 64 && !(x & 1)) { x = x >> 1; ++n; }\n"
-    "    return n;\n"
-    "}\n"
-    "static inline int __builtin_clz(unsigned int x) {\n"
-    "    int n = 0;\n"
-    "    while (n < 32 && !(x & 0x80000000u)) { x = x << 1; ++n; }\n"
-    "    return n;\n"
-    "}\n"
-    "static inline int __builtin_popcount(unsigned int x) {\n"
-    "    int n = 0;\n"
-    "    while (x) { n = n + (int) (x & 1); x = x >> 1; }\n"
-    "    return n;\n"
-    "}\n";
-
-static char *prelude_path;
-
-/* Prelude is written once per run. */
+/* Prelude defines builtins of GCC, which are implemented in C,
+   see compiler/prelude.h. It is installed next to the compiler
+   library: <bin>/../lib/fcc/prelude.h. $FCC_PRELUDE overrides it. */
 static const char *prelude_file()
 {
-    if (prelude_path)
-        return prelude_path;
+    static char path[4096 + 64];
+    const char *env = getenv("FCC_PRELUDE");
+    char        exe[4096];
+    ssize_t     n = 0;
 
-    prelude_path = make_temp(".h");
+    if (env && *env)
+        return env;
+    if (path[0])
+        return path;
 
-    FILE *f = fopen(prelude_path, "w");
-    if (!f || fwrite(prelude, 1, sizeof (prelude) - 1, f) != sizeof (prelude) - 1)
-        fatal("cannot write %s: %s", prelude_path, strerror(errno));
-    fclose(f);
+    n = readlink("/proc/self/exe", exe, sizeof (exe) - 1);
+    if (n <= 0)
+        fatal("cannot find compiler executable: %s", strerror(errno));
+    exe[n] = '\0';
+    *strrchr(exe, '/') = '\0';
 
-    return prelude_path;
+    snprintf(path, sizeof (path), "%s/../lib/fcc/prelude.h", exe);
+    if (access(path, R_OK) != 0)
+        fatal("cannot read prelude `%s`: %s", path, strerror(errno));
+    return path;
 }
 
 /* Run preprocessor on `input`. Result is written to `output`,
@@ -644,20 +579,19 @@ static void preprocess(const char *input, const char *output, const char *object
     char         dep_file[4096];
 
     vector_push_back(cmd, strdup(cpp && *cpp ? cpp : "cpp"));
-    /* Compiler identification. GNU extensions are not supported,
-       so system headers use standard C instead. */
+    /* Compiler identification. fcc is GNU C compatible, __GNUC__
+       and friends of system preprocessor are kept, so headers use
+       __attribute__, __extension__, __asm__ labels, etc. */
     static const char *predefined[] = {
         "-D__fcc__=1",
-        "-U__GNUC__",
-        "-U__GNUC_MINOR__",
-        "-U__GNUC_PATCHLEVEL__",
         "-D__STDC_NO_ATOMICS__=1",
         "-D__STDC_NO_COMPLEX__=1",
         "-D__STDC_NO_THREADS__=1",
         "-D__STDC_NO_VLA__=1",
         /* System preprocessor advertises features of GCC, which
-           fcc does not have: 128-bit integers, __atomic and
-           __sync builtins, vector extensions, asm flag outputs. */
+           fcc does not have: 128-bit integers, vector extensions,
+           asm flag outputs. __atomic and __sync builtins are in
+           prelude, they call libatomic. */
         "-U__SIZEOF_INT128__",
         "-U__GCC_ASM_FLAG_OUTPUTS__",
         "-U__HAVE_SPECULATION_SAFE_VALUE",
@@ -673,30 +607,7 @@ static void preprocess(const char *input, const char *output, const char *object
         "-U__SSE2__",
         "-U__SSE_MATH__",
         "-U__SSE2_MATH__",
-        "-U__FXSR__",
-        "-U__ATOMIC_RELAXED",
-        "-U__ATOMIC_CONSUME",
-        "-U__ATOMIC_ACQUIRE",
-        "-U__ATOMIC_RELEASE",
-        "-U__ATOMIC_ACQ_REL",
-        "-U__ATOMIC_SEQ_CST",
-        "-U__ATOMIC_HLE_ACQUIRE",
-        "-U__ATOMIC_HLE_RELEASE",
-        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1",
-        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
-        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4",
-        "-U__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8",
-        "-U__GCC_ATOMIC_BOOL_LOCK_FREE",
-        "-U__GCC_ATOMIC_CHAR_LOCK_FREE",
-        "-U__GCC_ATOMIC_CHAR16_T_LOCK_FREE",
-        "-U__GCC_ATOMIC_CHAR32_T_LOCK_FREE",
-        "-U__GCC_ATOMIC_WCHAR_T_LOCK_FREE",
-        "-U__GCC_ATOMIC_SHORT_LOCK_FREE",
-        "-U__GCC_ATOMIC_INT_LOCK_FREE",
-        "-U__GCC_ATOMIC_LONG_LOCK_FREE",
-        "-U__GCC_ATOMIC_LLONG_LOCK_FREE",
-        "-U__GCC_ATOMIC_POINTER_LOCK_FREE",
-        "-U__GCC_ATOMIC_TEST_AND_SET_TRUEVAL"
+        "-U__FXSR__"
     };
     for (size_t i = 0; i < sizeof (predefined) / sizeof (*predefined); ++i)
         vector_push_back(cmd, strdup(predefined[i]));
@@ -855,6 +766,12 @@ static void link_program(str_vector_t *objects)
         else
             vector_push_back(cmd, strdup(vector_at(*objects, next_o++)));
     }
+
+    /* __atomic and __sync builtins of prelude are functions
+       of libatomic (as GCC calls them, when it cannot inline). */
+    vector_push_back(cmd, strdup("-Wl,--push-state,--as-needed"));
+    vector_push_back(cmd, strdup("-latomic"));
+    vector_push_back(cmd, strdup("-Wl,--pop-state"));
 
     vector_push_back(cmd, strdup("-o"));
     vector_push_back(cmd, strdup(opts.output ? opts.output : "a.out"));
@@ -1129,7 +1046,9 @@ static void help()
         "  -W*, -w, -g*, -f*, -m*, -pedantic, -pipe, -static are ignored.\n"
         "\n"
         "Preprocessor is `cpp` and linker is `cc`, they can be changed with\n"
-        "FCC_CPP and FCC_LD environment variables.\n"
+        "FCC_CPP and FCC_LD environment variables. Builtins of GCC are defined\n"
+        "in <bin>/../lib/fcc/prelude.h, included before each file, FCC_PRELUDE\n"
+        "changes it.\n"
         "\n"
         "Compiler developer options (single file, no preprocessing):\n"
         "  --input <file> [--output <file>]\n"

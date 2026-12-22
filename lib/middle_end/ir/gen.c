@@ -75,7 +75,7 @@ static vector_t(struct ir_gen_label) ir_labels;
 static vector_t(struct ir_gen_label) ir_gotos;
 static ir_vector_t        ir_continue_stack;
 /* Source line of the AST node being visited. */
-static uint16_t           ir_line_no;
+static uint32_t           ir_line_no;
 /* Set when value of the expression being visited is not
    used, as in expression statement `i++;`. */
 static bool               ir_value_discarded;
@@ -2105,7 +2105,7 @@ static void visit_node(struct ast_node *ast)
 {
     assert(ast);
 
-    uint16_t parent_line = ir_line_no;
+    uint32_t parent_line = ir_line_no;
     if (ast->line_no)
         ir_line_no = ast->line_no;
 

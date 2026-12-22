@@ -24,7 +24,7 @@ const char *ast_storage_to_string(enum ast_storage_class storage)
 /**********************************************
  **              Array access                **
  **********************************************/
-struct ast_node *ast_array_access_init(char *name, struct ast_node *indices, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_array_access_init(char *name, struct ast_node *indices, uint32_t line_no, uint32_t col_no)
 {
     struct ast_array_access *ast = weak_calloc(1, sizeof (struct ast_array_access));
     ast->name = name;
@@ -50,8 +50,8 @@ struct ast_node *ast_array_decl_init(
     struct ast_node *arity,
     uint16_t         ptr_depth,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_array_decl *ast = weak_calloc(1, sizeof (struct ast_array_decl));
     ast->dt = dt;
@@ -81,8 +81,8 @@ struct ast_node *ast_binary_init(
     enum token_type  op,
     struct ast_node *lhs,
     struct ast_node *rhs,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_binary *ast = weak_calloc(1, sizeof (struct ast_binary));
     ast->op = op;
@@ -102,7 +102,7 @@ void ast_binary_cleanup(struct ast_binary *ast)
 /**********************************************
  **              Boolean                     **
  **********************************************/
-struct ast_node *ast_bool_init(bool value, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_bool_init(bool value, uint32_t line_no, uint32_t col_no)
 {
     struct ast_bool *ast = weak_calloc(1, sizeof (struct ast_bool));
     ast->value = value;
@@ -118,7 +118,7 @@ void ast_bool_cleanup(struct ast_bool *ast)
 /**********************************************
  **              Break statement             **
  **********************************************/
-struct ast_node *ast_break_init(uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_break_init(uint32_t line_no, uint32_t col_no)
 {
     struct ast_break *ast = weak_calloc(1, sizeof (struct ast_break));
     return ast_node_init(AST_BREAK_STMT, ast, line_no, col_no);
@@ -133,7 +133,7 @@ void ast_break_cleanup(struct ast_break *ast)
 /**********************************************
  **         Goto statement and label         **
  **********************************************/
-struct ast_node *ast_goto_init(char *label, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_goto_init(char *label, uint32_t line_no, uint32_t col_no)
 {
     struct ast_goto *ast = weak_calloc(1, sizeof (struct ast_goto));
     ast->label = label;
@@ -146,7 +146,7 @@ void ast_goto_cleanup(struct ast_goto *ast)
     weak_free(ast);
 }
 
-struct ast_node *ast_label_init(char *label, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_label_init(char *label, uint32_t line_no, uint32_t col_no)
 {
     struct ast_label *ast = weak_calloc(1, sizeof (struct ast_label));
     ast->label = label;
@@ -166,8 +166,8 @@ void ast_label_cleanup(struct ast_label *ast)
 struct ast_node *ast_case_init(
     struct ast_node *value,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_case *ast = weak_calloc(1, sizeof (struct ast_case));
     ast->value = value;
@@ -186,7 +186,7 @@ void ast_case_cleanup(struct ast_case *ast)
 /**********************************************
  **              Character                   **
  **********************************************/
-struct ast_node *ast_char_init(char value, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_char_init(char value, uint32_t line_no, uint32_t col_no)
 {
     struct ast_char *ast = weak_calloc(1, sizeof (struct ast_char));
     ast->value = value;
@@ -205,8 +205,8 @@ void ast_char_cleanup(struct ast_char *ast)
 struct ast_node *ast_compound_init(
     uint64_t          size,
     struct ast_node **stmts,
-    uint16_t          line_no,
-    uint16_t          col_no
+    uint32_t          line_no,
+    uint32_t          col_no
 ) {
     struct ast_compound *ast = weak_calloc(1, sizeof (struct ast_compound));
     ast->size = size;
@@ -231,8 +231,8 @@ struct ast_node *ast_conditional_init(
     struct ast_node *condition,
     struct ast_node *lhs,
     struct ast_node *rhs,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_conditional *ast = weak_calloc(1, sizeof (struct ast_conditional));
     ast->condition = condition;
@@ -253,7 +253,7 @@ void ast_conditional_cleanup(struct ast_conditional *ast)
 /**********************************************
  **              Continue statement          **
  **********************************************/
-struct ast_node *ast_continue_init(uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_continue_init(uint32_t line_no, uint32_t col_no)
 {
     struct ast_continue *ast = weak_calloc(1, sizeof (struct ast_continue));
     return ast_node_init(AST_CONTINUE_STMT, ast, line_no, col_no);
@@ -271,8 +271,8 @@ void ast_continue_cleanup(struct ast_continue *ast)
 struct ast_node *ast_do_while_init(
     struct ast_node *body,
     struct ast_node *condition,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_do_while *ast = weak_calloc(1, sizeof (struct ast_do_while));
     ast->body = body;
@@ -291,7 +291,7 @@ void ast_do_while_cleanup(struct ast_do_while *ast)
 /**********************************************
  **          Floating point literal          **
  **********************************************/
-struct ast_node *ast_float_init(double value, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_float_init(double value, uint32_t line_no, uint32_t col_no)
 {
     struct ast_float *ast = weak_calloc(1, sizeof (struct ast_float));
     ast->value = value;
@@ -312,8 +312,8 @@ struct ast_node *ast_for_init(
     struct ast_node *condition,
     struct ast_node *increment,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_for *ast = weak_calloc(1, sizeof (struct ast_for));
     ast->init = init;
@@ -340,8 +340,8 @@ struct ast_node *ast_for_range_init(
     struct ast_node *iter,
     struct ast_node *range_target,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_for_range *ast = weak_calloc(1, sizeof (struct ast_for_range));
     ast->iter = iter;
@@ -365,8 +365,8 @@ void ast_for_range_cleanup(struct ast_for_range *ast)
 struct ast_node *ast_fn_call_init(
     char            *name,
     struct ast_node *args,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     if (args->type != AST_COMPOUND_STMT)
         weak_fatal_error("Expected compound statement as function call arguments list.");
@@ -396,8 +396,8 @@ struct ast_node *ast_fn_decl_init(
     char            *name,
     struct ast_node *args,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_fn_decl *ast = weak_calloc(1, sizeof (struct ast_fn_decl));
     ast->data_type = data_type;
@@ -424,8 +424,8 @@ struct ast_node *ast_if_init(
     struct ast_node *condition,
     struct ast_node *body,
     struct ast_node *else_body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_if *ast = weak_calloc(1, sizeof (struct ast_if));
     ast->condition = condition;
@@ -450,8 +450,8 @@ void ast_if_cleanup(struct ast_if *ast)
 struct ast_node *ast_member_init(
     struct ast_node *structure,
     struct ast_node *member,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_member *ast = weak_calloc(1, sizeof (struct ast_member));
     ast->structure = structure;
@@ -469,7 +469,7 @@ void ast_member_cleanup(struct ast_member *ast)
 /**********************************************
  **              Integral literal            **
  **********************************************/
-struct ast_node *ast_int_init(int64_t value, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_int_init(int64_t value, uint32_t line_no, uint32_t col_no)
 {
     struct ast_int *ast = weak_calloc(1, sizeof (struct ast_int));
     ast->value = value;
@@ -485,7 +485,7 @@ void ast_int_cleanup(struct ast_int *ast)
 /**********************************************
  **              Return statement            **
  **********************************************/
-struct ast_node *ast_ret_init(struct ast_node *op, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_ret_init(struct ast_node *op, uint32_t line_no, uint32_t col_no)
 {
     struct ast_ret *ast = weak_calloc(1, sizeof (struct ast_ret));
     ast->op = op;
@@ -506,8 +506,8 @@ void ast_ret_cleanup(struct ast_ret *ast)
 struct ast_node *ast_string_init(
     uint64_t  len,
     char     *value,
-    uint16_t  line_no,
-    uint16_t  col_no
+    uint32_t  line_no,
+    uint32_t  col_no
 ) {
     struct ast_string *ast = weak_calloc(1, sizeof (struct ast_string));
     ast->len = len;
@@ -525,7 +525,7 @@ void ast_string_cleanup(struct ast_string *ast)
 /**********************************************
  **          Structure declaration           **
  **********************************************/
-struct ast_node *ast_struct_decl_init(char *name, struct ast_node *decls, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_struct_decl_init(char *name, struct ast_node *decls, uint32_t line_no, uint32_t col_no)
 {
     struct ast_struct_decl *ast = weak_calloc(1, sizeof (struct ast_struct_decl));
     ast->name = name;
@@ -547,8 +547,8 @@ void ast_struct_decl_cleanup(struct ast_struct_decl *ast)
 struct ast_node *ast_switch_init(
     struct ast_node *condition,
     struct ast_node *cases,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_switch *ast = weak_calloc(1, sizeof (struct ast_switch));
     ast->condition = condition;
@@ -567,7 +567,7 @@ void ast_switch_cleanup(struct ast_switch *ast)
 /**********************************************
  **              Symbol                      **
  **********************************************/
-struct ast_node *ast_sym_init(char *value, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_sym_init(char *value, uint32_t line_no, uint32_t col_no)
 {
     struct ast_sym *ast = weak_calloc(1, sizeof (struct ast_sym));
     ast->value = value;
@@ -588,8 +588,8 @@ struct ast_node *ast_unary_init(
     enum ast_type    type,
     enum token_type  op,
     struct ast_node *operand,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     if (type != AST_PREFIX_UNARY && type != AST_POSTFIX_UNARY) {
         weak_fatal_error("Expected prefix or postfix unary type.");
@@ -618,8 +618,8 @@ struct ast_node *ast_var_decl_init(
     char            *type_name,
     uint16_t         ptr_depth,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_var_decl *ast = weak_calloc(1, sizeof (struct ast_var_decl));
     ast->dt = dt;
@@ -648,8 +648,8 @@ void ast_var_decl_cleanup(struct ast_var_decl *ast)
 struct ast_node *ast_while_init(
     struct ast_node *cond,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_while *ast = weak_calloc(1, sizeof (struct ast_while));
     ast->cond = cond;
@@ -668,7 +668,7 @@ void ast_while_cleanup(struct ast_while *ast)
 /**********************************************
  **              AST Node                    **
  **********************************************/
-struct ast_node *ast_node_init(enum ast_type type, void *ast, uint16_t line_no, uint16_t col_no)
+struct ast_node *ast_node_init(enum ast_type type, void *ast, uint32_t line_no, uint32_t col_no)
 {
     struct ast_node *node = weak_calloc(1, sizeof (struct ast_node));
     node->type = type;
@@ -686,8 +686,8 @@ struct ast_node *ast_node_init(enum ast_type type, void *ast, uint16_t line_no, 
 wur struct ast_node *ast_implicit_cast_init(
     enum data_type   to,
     struct ast_node *body,
-    uint16_t         line_no,
-    uint16_t         col_no
+    uint32_t         line_no,
+    uint32_t         col_no
 ) {
     struct ast_implicit_cast *ast = weak_calloc(1, sizeof (struct ast_implicit_cast));
     ast->to = to;

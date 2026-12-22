@@ -26,6 +26,8 @@ endif # USE_BACKEND_X86_64
 ##################################
 all: $(OBJ)
 
-$(OBJ): $(SRC)
+$(OBJ): $(SRC) prelude.h
 	@echo [CC] $(@F)
 	@$(CC) $(CFLAGS) $(@:.o=.c) -o ../build/bin/fcc $(LDFLAGS)
+	@mkdir -p ../build/lib/fcc
+	@cp prelude.h ../build/lib/fcc/prelude.h

@@ -602,12 +602,21 @@ static void visit_do_while(struct ast_node *ast)
     require_last_dt_convertible_to_bool(ast);
 }
 
+/* Last `return` gives integer constant 0, which is null pointer
+   constant for function returning pointer (C11, 6.3.2.3). */
+static bool last_return_null;
+
 static void visit_return(struct ast_node *ast)
 {
     struct ast_ret *stmt = ast->ast;
     if (stmt->op)
         visit(stmt->op);
     last_return_dt = last_dt;
+
+    struct ast_node *op = stmt->op;
+    while (op && op->type == AST_IMPLICIT_CAST)
+        op = ((struct ast_implicit_cast *) op->ast)->body;
+    last_return_null = op && op->type == AST_INT && ((struct ast_int *) op->ast)->value == 0;
 }
 
 static void visit_compound(struct ast_node *ast)
@@ -738,12 +747,14 @@ static void visit_fn_decl(struct ast_node *ast)
         visit(args->stmts[i]);
 
     last_return_dt = D_T_UNKNOWN;
+    last_return_null = 0;
     visit(decl->body);
     bool string_ret = last_return_dt == D_T_STRING && dt == D_T_CHAR && decl->ptr_depth == 1;
     /* Reaching the end of main() returns 0 (C11, 5.1.2.2.3). */
     string_ret |= last_return_dt == D_T_UNKNOWN;
     /* `void *` converts to any pointer. */
     string_ret |= decl->ptr_depth > 0 && (dt == D_T_VOID || last_return_dt == D_T_VOID);
+    string_ret |= decl->ptr_depth > 0 && last_return_null;
 
     /* Value converted to `bool` is made 0 or 1 by parser. */
     string_ret |= dt == D_T_BOOL && decl->ptr_depth == 0 && data_type_is_integral(last_return_dt);

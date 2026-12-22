@@ -76,8 +76,8 @@ const char *weak_intern_filename(const char *filename);
 /** \brief Emit compile error according to \ref weak_diagnostic_streams rule
            and go out from executor function of any depth. */
 noreturn
-void weak_compile_error(uint16_t line_no, uint16_t col_no, const char *fmt, ...);
+void weak_compile_error(uint32_t line_no, uint32_t col_no, const char *fmt, ...);
 /** \brief Emit compile warning according to \ref weak_diagnostic_streams rule. */
-void weak_compile_warn (uint16_t line_no, uint16_t col_no, const char *fmt, ...);
+void weak_compile_warn (uint32_t line_no, uint32_t col_no, const char *fmt, ...);
 
 #endif // WEAK_COMPILER_UTIL_DIAGNOSTICS_H

@@ -7,14 +7,29 @@
 #include "middle_end/ir/type.h"
 #include "front_end/lex/data_type.h"
 #include "middle_end/ir/ir.h"
+#include "util/alloc.h"
 #include "util/crc32.h"
 #include "util/hashmap.h"
 #include <string.h>
 
-#define MAX_IR_STMTS 10000
+/* Types of variables of function by their indices. Grows for
+   functions with many variables. */
+static struct type *type_map;
+static uint64_t     type_map_size;
+static hashmap_t    fn_map;
 
-static struct type type_map[MAX_IR_STMTS];
-static hashmap_t   fn_map;
+static struct type *type_at(uint64_t i)
+{
+    if (i >= type_map_size) {
+        uint64_t size = type_map_size ? type_map_size : 1024;
+        while (size <= i)
+            size *= 2;
+        type_map = weak_realloc(type_map, size * sizeof (struct type));
+        memset(type_map + type_map_size, 0, (size - type_map_size) * sizeof (struct type));
+        type_map_size = size;
+    }
+    return &type_map[i];
+}
 
 
 
@@ -78,7 +93,8 @@ struct type *fn_type_lookup(const char *name)
 
 static void init_fn_state()
 {
-    memset(type_map, 0, sizeof (type_map));
+    if (type_map)
+        memset(type_map, 0, type_map_size * sizeof (struct type));
 }
 
 static void init_fn_map()
@@ -88,6 +104,9 @@ static void init_fn_map()
 
 static void reset_fn_map()
 {
+    weak_free(type_map);
+    type_map      = NULL;
+    type_map_size = 0;
     hashmap_foreach(&fn_map, k, v) {
         (void) k;
         weak_free((void *) v);
@@ -124,14 +143,14 @@ static void type_pass_alloca(struct ir_alloca *alloca)
     uint64_t i     = alloca->idx;
     uint64_t bytes = alloca_size(alloca);
 
-    type_map[i] = (struct type) {
+    *type_at(i) = (struct type) {
         .dt         = alloca->dt,
         .ptr_depth  = alloca->ptr_depth,
         .arity_size = 0,
         .bytes      = bytes
     };
 
-    memset(type_map[i].arity, 0, sizeof (type_map[i].arity));
+    memset(type_at(i)->arity, 0, sizeof (type_at(i)->arity));
 }
 
 static void type_pass_alloca_array(struct ir_alloca_array *alloca)
@@ -139,14 +158,14 @@ static void type_pass_alloca_array(struct ir_alloca_array *alloca)
     uint64_t i     = alloca->idx;
     uint64_t bytes = alloca_array_size(alloca);
 
-    type_map[i] = (struct type) {
+    *type_at(i) = (struct type) {
         .dt         = alloca->dt,
         .ptr_depth  = 0,
         .arity_size = alloca->arity_size,
         .bytes      = bytes
     };
 
-    memcpy(type_map[i].arity, alloca->arity, alloca->arity_size);
+    memcpy(type_at(i)->arity, alloca->arity, alloca->arity_size * sizeof (*alloca->arity));
 }
 
 static void type_pass_imm(struct ir_imm *i)
@@ -182,7 +201,7 @@ static void type_pass_fn_call(struct ir_fn_call *call)
 
 static void type_pass_sym(struct ir_sym *s)
 {
-    struct type *t = &type_map[s->idx];
+    struct type *t = type_at(s->idx);
 
     memcpy(&s->type_info, t, sizeof (*t));
 }

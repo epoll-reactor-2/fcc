@@ -203,6 +203,16 @@ static void assert_is_not_declared(const char *name, struct ast_node *loc)
     );
 }
 
+/* Declaration may be in other file than visited node,
+   like static variable of included header. */
+static const char *enter_decl_file(struct ast_node *decl)
+{
+    const char *file = weak_source_filename();
+    if (decl->file)
+        weak_set_source_filename(decl->file);
+    return file;
+}
+
 void make_unused_var_analysis()
 {
     ast_storage_decl_array_t set = {0};
@@ -215,6 +225,7 @@ void make_unused_var_analysis()
         if (use->ast->attr_unused)
             continue;
         if (!is_func && use->read_uses == 0) {
+            const char *file = enter_decl_file(use->ast);
             weak_compile_warn(
                 use->ast->line_no,
                 use->ast->col_no,
@@ -222,6 +233,7 @@ void make_unused_var_analysis()
                 use->name,
                 use->write_uses ? "written, but never read" : "is never used"
             );
+            weak_set_source_filename(file);
         }
     }
 
@@ -262,7 +274,8 @@ void make_unused_var_and_func_analysis()
             continue;
         if (decl_storage(use->ast) == AST_STORAGE_GLOBAL && !ana_whole_program)
             continue;
-        if (!is_main_func && use->read_uses == 0)
+        if (!is_main_func && use->read_uses == 0) {
+            const char *file = enter_decl_file(use->ast);
             weak_compile_warn(
                 use->ast->line_no,
                 use->ast->col_no,
@@ -271,6 +284,8 @@ void make_unused_var_and_func_analysis()
                 use->name,
                 use->write_uses ? "written, but never read" : "is never used"
             );
+            weak_set_source_filename(file);
+        }
     }
 
     vector_free(set);
@@ -389,7 +404,13 @@ static void visit_array_access(struct ast_node *ast)
     struct ast_array_access *stmt = ast->ast;
     collect_ast(ast);
     assert(stmt->indices->type == AST_COMPOUND_STMT);
-    visit(stmt->indices);
+    /* Indices are expressions, not statements of block. Their
+       values are read: `a[j++]`. */
+    struct ast_compound *indices = stmt->indices->ast;
+    for (uint64_t i = 0; i < indices->size; ++i) {
+        visit(indices->stmts[i]);
+        use_add_read(indices->stmts[i]);
+    }
 }
 
 static void visit_member(struct ast_node *ast)
@@ -483,12 +504,92 @@ static void visit_return(struct ast_node *ast)
     }
 }
 
+/* Expression may change something, so it is evaluated not
+   only for its value. */
+static bool has_side_effect(struct ast_node *ast)
+{
+    switch (ast->type) {
+    case AST_CHAR:
+    case AST_INT:
+    case AST_FLOAT:
+    case AST_STRING:
+    case AST_BOOL:
+    case AST_SYMBOL:
+        return false;
+    case AST_BINARY: {
+        struct ast_binary *stmt = ast->ast;
+        return is_assignment_op(stmt->op) ||
+               has_side_effect(stmt->lhs) ||
+               has_side_effect(stmt->rhs);
+    }
+    case AST_PREFIX_UNARY:
+    case AST_POSTFIX_UNARY: {
+        struct ast_unary *stmt = ast->ast;
+        return stmt->op == TOK_INC ||
+               stmt->op == TOK_DEC ||
+               has_side_effect(stmt->operand);
+    }
+    case AST_ARRAY_ACCESS: {
+        struct ast_compound *indices = ((struct ast_array_access *) ast->ast)->indices->ast;
+        for (uint64_t i = 0; i < indices->size; ++i)
+            if (has_side_effect(indices->stmts[i]))
+                return true;
+        return false;
+    }
+    case AST_MEMBER: {
+        struct ast_member *stmt = ast->ast;
+        return has_side_effect(stmt->structure);
+    }
+    case AST_CONDITIONAL: {
+        struct ast_conditional *stmt = ast->ast;
+        return has_side_effect(stmt->condition) ||
+               has_side_effect(stmt->lhs) ||
+               has_side_effect(stmt->rhs);
+    }
+    case AST_IMPLICIT_CAST: {
+        struct ast_implicit_cast *stmt = ast->ast;
+        return has_side_effect(stmt->body);
+    }
+    case AST_COMPOUND_STMT: {
+        struct ast_compound *stmt = ast->ast;
+        if (!stmt->is_comma)
+            return true;
+        for (uint64_t i = 0; i < stmt->size; ++i)
+            if (has_side_effect(stmt->stmts[i]))
+                return true;
+        return false;
+    }
+    default:
+        /* Function calls, statements, declarations. */
+        return true;
+    }
+}
+
+/* Statement `a;` computes value and does nothing with it.
+   Used for (void) a, which is fictional use of `a`. */
+static void visit_stmt(struct ast_node *ast)
+{
+    visit(ast);
+
+    if (ast->void_cast || has_side_effect(ast))
+        return;
+
+    weak_compile_warn(ast->line_no, ast->col_no, "Expression result is unused");
+    /* Variable is still used, warn only once. */
+    use_add_read(ast);
+}
+
 static void visit_compound(struct ast_node *ast)
 {
     struct ast_compound *stmt = ast->ast;
     ast_storage_start_scope(&storage);
-    for (uint64_t i = 0; i < stmt->size; ++i)
-        visit(stmt->stmts[i]);
+    for (uint64_t i = 0; i < stmt->size; ++i) {
+        /* Value of comma expression is its last operand. */
+        if (stmt->is_comma)
+            visit(stmt->stmts[i]);
+        else
+            visit_stmt(stmt->stmts[i]);
+    }
     make_unused_var_and_func_analysis();
     ast_storage_end_scope(&storage);
 }
@@ -570,6 +671,9 @@ static void visit(struct ast_node *ast)
     if (ast->file)
         weak_set_source_filename(ast->file);
     visit_node(ast);
+    /* (void) a is fictional use of `a`. */
+    if (ast->void_cast)
+        use_add_read(ast);
     weak_set_source_filename(file);
 }
 

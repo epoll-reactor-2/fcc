@@ -287,8 +287,8 @@ really_inline static struct ast_node **make_index(const char *name)
 
 really_inline static struct ast_node *make_iter_index(
     const char *__i,
-    uint16_t    line_no,
-    uint16_t    col_no
+    uint32_t    line_no,
+    uint32_t    col_no
 ) {
     return ast_var_decl_init(
         D_T_INT,
