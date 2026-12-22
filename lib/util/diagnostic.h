@@ -57,9 +57,21 @@ extern void *diag_warn_memstream;
 void weak_diag_set_config(struct diag_config *new_config);
 
 /** \brief Set source code location being analyzed. Used to display
-           warns and errors. */
+           warns and errors.
+
+    Source lines are read from the stream for file, which was
+    active when stream was set, and from file itself otherwise
+    (for example, for #include dependencies of preprocessed
+    input). Name is copied, see weak_intern_filename(). */
 void weak_set_source_filename(const char *filename);
 void weak_set_source_stream(FILE *stream);
+
+/** \brief File, which diagnostics currently refer to. */
+const char *weak_source_filename();
+
+/** \brief Copy of filename living until the program end. Equal names
+           give the same pointer. */
+const char *weak_intern_filename(const char *filename);
 
 /** \brief Emit compile error according to \ref weak_diagnostic_streams rule
            and go out from executor function of any depth. */

@@ -54,6 +54,12 @@ struct ast_node {
     void          *ast;
     uint16_t       line_no;
     uint16_t       col_no;
+    /** Declaration has __attribute__ ((unused)), so it is
+        not reported as unused. */
+    bool           attr_unused;
+    /** Source file of node, see weak_intern_filename().
+        Diagnostics about node refer to it. */
+    const char    *file;
 };
 
 /** Allocate AST node of given type. */

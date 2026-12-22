@@ -2089,7 +2089,19 @@ static void visit_fn_call(struct ast_fn_call *ast)
     ir_last_type = ret_dt;
 }
 
+static void visit_node(struct ast_node *ast);
+
+/* Diagnostics refer to the file of visited node. */
 static void visit(struct ast_node *ast)
+{
+    const char *file = weak_source_filename();
+    if (ast->file)
+        weak_set_source_filename(ast->file);
+    visit_node(ast);
+    weak_set_source_filename(file);
+}
+
+static void visit_node(struct ast_node *ast)
 {
     assert(ast);
 

@@ -29,10 +29,10 @@ static tok_array_t *front_end_pipeline_tokens(const char *filename)
         weak_unreachable("Cannot open file `%s`", filename);
     }
 
+    weak_set_source_filename(filename);
+    weak_set_source_stream(yyin);
     yylex();
     fseek(yyin, 0, SEEK_SET);
-    weak_set_source_stream(yyin);
-    weak_set_source_filename(filename);
 
     return lex_consumed_tokens();
 }

@@ -64,7 +64,11 @@ static bool          need_abort;
 /* Source file of the last consumed token. Differs from
    the lexed one only for preprocessed input. */
 static uint16_t      file_idx;
-static char          file_name[4096];
+/* Lexed file itself. */
+static const char   *lexed_file;
+/* Declarator being parsed has __attribute__ ((unused)),
+   declarations made by make_decl() are marked. */
+static bool          cur_unused;
 
 
 
@@ -95,14 +99,9 @@ static void track_file(struct token *t)
     const char *name = lex_file_name(t->file_idx);
 
     file_idx = t->file_idx;
-    if (!name)
-        return;
-
-    snprintf(file_name, sizeof (file_name), "%s", name);
-    weak_set_source_filename(file_name);
-    /* Source lines of preprocessed input don't match
-       the original file. */
-    weak_set_source_stream(NULL);
+    /* Source lines are read from file itself, since lines of
+       preprocessed input don't match the original file. */
+    weak_set_source_filename(name ?: lexed_file);
 }
 
 static struct token *peek_next()
@@ -334,6 +333,8 @@ struct ident {
     enum ident_kind  kind;
     /** Function has internal linkage. */
     bool             is_static;
+    /** Function declared with __attribute__ ((unused)). */
+    bool             is_unused;
     /** Function returns structure through hidden pointer. */
     bool             sret;
     /** Types of parameters of function, if known. */
@@ -968,6 +969,8 @@ struct decl_spec {
     bool             is_extern;
     bool             is_thread_local;
     bool             is_inline;
+    /** __attribute__ ((unused)) applied to all declarators. */
+    bool             is_unused;
     /** Structure definition met in specifiers, like
         `struct s { int a; } var;`. */
     struct ast_node *struct_decl;
@@ -978,6 +981,8 @@ struct decl_spec {
 struct declarator {
     /** NULL for abstract declarator. */
     struct token    *name;
+    /** __attribute__ ((unused)) of this declarator. */
+    bool             is_unused;
     uint16_t         ptr_depth;
     uint16_t         dims_count;
     int32_t          dims[MAX_ARRAY_DIMS];
@@ -1090,17 +1095,45 @@ static void skip_parenthesized()
     require_char(')');
 }
 
-/* GNU attributes and asm labels, which have no effect:
+static bool is_unused_attribute(struct token *t)
+{
+    return t->type == TOK_SYMBOL && (
+        !strcmp(t->data, "unused") ||
+        !strcmp(t->data, "__unused__") ||
+        !strcmp(t->data, "maybe_unused") ||
+        !strcmp(t->data, "__maybe_unused__"));
+}
+
+/* GNU attributes and asm labels. Only `unused` attribute has an
+   effect, it is reported by return value:
 
      __attribute__ ((unused)) int x __asm__ ("y"); */
-static void skip_gnu_attributes()
+static bool skip_gnu_attributes()
 {
+    bool has_unused = 0;
+
     while (is(TOK_ATTRIBUTE) || is(TOK_ASM)) {
-        peek_next();
+        bool attribute = peek_next()->type == TOK_ATTRIBUTE;
         while (is_type_qualifier(peek_current()->type))
             peek_next();
-        skip_parenthesized();
+
+        /* Attribute names are inside of double parentheses:
+           __attribute__ ((unused, aligned (8))). */
+        uint32_t depth = 0;
+        require_char('(');
+        while (depth > 0 || !is_char(')')) {
+            if (is(TOK_EOF))
+                require_char(')');
+            if (is_char('(')) ++depth;
+            if (is_char(')')) --depth;
+            if (attribute && depth == 1 && is_unused_attribute(peek_current()))
+                has_unused = 1;
+            peek_next();
+        }
+        require_char(')');
     }
+
+    return has_unused;
 }
 
 static void parse_declarator(struct declarator *d, bool abstract);
@@ -1391,7 +1424,7 @@ static void parse_decl_spec(struct decl_spec *spec)
             break;
         case TOK_ATTRIBUTE:
         case TOK_ASM:
-            skip_gnu_attributes();
+            spec->is_unused |= skip_gnu_attributes();
             break;
         case TOK_EXTENSION:
             peek_next();
@@ -1468,13 +1501,13 @@ static void parse_declarator(struct declarator *d, bool abstract)
 {
     memset(d, 0, sizeof (*d));
 
-    skip_gnu_attributes();
+    d->is_unused = skip_gnu_attributes();
 
     while (accept(TOK_STAR)) {
         ++d->ptr_depth;
         while (is_type_qualifier(peek_current()->type) || is(TOK_ATOMIC) || is(TOK_ATTRIBUTE)) {
             if (is(TOK_ATTRIBUTE))
-                skip_gnu_attributes();
+                d->is_unused |= skip_gnu_attributes();
             else
                 peek_next();
         }
@@ -1495,6 +1528,7 @@ static void parse_declarator(struct declarator *d, bool abstract)
         parse_declarator(&inner, abstract);
         require_char(')');
         parse_declarator_suffix(&outer);
+        inner.is_unused |= d->is_unused || outer.is_unused;
 
         if (!outer.is_fn && outer.dims_count > 0) {
             if (inner.ptr_depth != 1 || inner.dims_count > 0 || inner.is_fn || inner.fn_ptr || inner.row_count)
@@ -1596,7 +1630,7 @@ static void parse_declarator_suffix(struct declarator *d)
         }
 
         if (is(TOK_ATTRIBUTE)) {
-            skip_gnu_attributes();
+            d->is_unused |= skip_gnu_attributes();
             continue;
         }
 
@@ -1663,7 +1697,29 @@ static void parse_type_name(struct type *out)
     decl_spec_free(&spec);
 }
 
+static struct ast_node *make_decl_node(
+    struct type     *t,
+    struct token    *name,
+    struct ast_node *body,
+    struct token   **dims_loc,
+    uint16_t         line_no,
+    uint16_t         col_no
+);
+
 static struct ast_node *make_decl(
+    struct type     *t,
+    struct token    *name,
+    struct ast_node *body,
+    struct token   **dims_loc,
+    uint16_t         line_no,
+    uint16_t         col_no
+) {
+    struct ast_node *decl = make_decl_node(t, name, body, dims_loc, line_no, col_no);
+    decl->attr_unused = cur_unused;
+    return decl;
+}
+
+static struct ast_node *make_decl_node(
     struct type     *t,
     struct token    *name,
     struct ast_node *body,
@@ -1676,7 +1732,7 @@ static struct ast_node *make_decl(
     if (t->dt == D_T_STRUCT && t->ptr_depth == 0) {
         struct type bytes = { .dt = D_T_CHAR, .dims_count = 1 };
         bytes.dims[0] = type_size(t, name);
-        return make_decl(&bytes, name, body, NULL, line_no, col_no);
+        return make_decl_node(&bytes, name, body, NULL, line_no, col_no);
     }
 
     char *type_name = t->type_name ? strdup(t->type_name) : NULL;
@@ -1741,6 +1797,7 @@ static struct ast_node *parse_params(struct declarator *fn)
             weak_compile_error(spec.line_no, spec.col_no, "Structure cannot be defined in parameter list");
 
         parse_declarator(&d, /*abstract=*/1);
+        cur_unused = spec.is_unused || d.is_unused;
 
         /* Function parameter is adjusted to pointer to function. */
         if (d.is_fn) {
@@ -1787,6 +1844,7 @@ static struct ast_node *parse_params(struct declarator *fn)
         }
 
         vector_push_back(list, make_decl(&t, d.name ? d.name : &unnamed, NULL, NULL, spec.line_no, spec.col_no));
+        cur_unused = 0;
 
         type_free(&t);
         decl_spec_free(&spec);
@@ -2430,7 +2488,6 @@ static struct ast_node *make_copy(struct ast_node *dst, struct ast_node *src, ui
     char        s[64];
     struct type cp = { .dt = D_T_CHAR, .ptr_depth = 1 };
 
-    /* BUG: This cause `unused variable` warning. */
     snprintf(d, sizeof (d), "__dst%u", ++tmp_idx);
     snprintf(s, sizeof (s), "__src%u", tmp_idx);
 
@@ -2712,6 +2769,7 @@ static void parse_local_decl(ast_array_t *out)
         struct type       t = {0};
 
         parse_declarator(&d, /*abstract=*/0);
+        cur_unused = spec.is_unused || d.is_unused;
         type_of(&t, &spec, &d);
 
         if (spec.is_typedef && d.is_fn) {
@@ -2788,6 +2846,7 @@ static void parse_local_decl(ast_array_t *out)
         type_free(&t);
     } while (accept(TOK_COMMA));
 
+    cur_unused = 0;
     require_char(';');
     decl_spec_free(&spec);
 }
@@ -4976,9 +5035,17 @@ static void parse_stmt_inner(ast_array_t *out)
     case TOK_ATTRIBUTE:
         /* __attribute__((fallthrough)); */
         if (!is_decl_start(peek_ahead(1)) || tok_is(peek_ahead(1), '(')) {
+            struct token *rollback = tok_begin;
             skip_gnu_attributes();
             if (accept(TOK_SEMICOLON))
                 return;
+            /* Attributes of declaration are its specifiers:
+               __attribute__ ((unused)) int x; */
+            if (is_decl_start(peek_current())) {
+                tok_begin = rollback;
+                parse_local_decl(out);
+                return;
+            }
             parse_stmt(out);
             return;
         }
@@ -5165,6 +5232,7 @@ static void parse_external_decl(ast_array_t *out)
         struct type       t = {0};
 
         parse_declarator(&d, /*abstract=*/0);
+        cur_unused = spec.is_unused || d.is_unused;
         type_of(&t, &spec, &d);
 
         if (spec.is_typedef && d.is_fn) {
@@ -5247,9 +5315,13 @@ static void parse_external_decl(ast_array_t *out)
         else if (prev && prev->kind == IDENT_FUNCTION && prev->asm_name)
             snprintf(asm_name, sizeof (asm_name), "%s", prev->asm_name);
 
+        /* Attribute of prototype is kept by definition. */
+        bool fn_unused = spec.is_unused || d.is_unused || (prev && prev->kind == IDENT_FUNCTION && prev->is_unused);
+
         ident_put_typed(d.name->data, IDENT_FUNCTION, &t);
         struct ident *fn_id = ident_lookup(d.name->data);
         fn_id->is_static = is_static;
+        fn_id->is_unused = fn_unused;
         if (asm_name[0])
             fn_id->asm_name = strdup(asm_name);
         fn_id->params = d.param_types;
@@ -5279,6 +5351,7 @@ static void parse_external_decl(ast_array_t *out)
                 ((struct ast_fn_decl *) fn->ast)->storage = AST_STORAGE_STATIC;
             ((struct ast_fn_decl *) fn->ast)->variadic = d.variadic;
             ((struct ast_fn_decl *) fn->ast)->is_inline = spec.is_inline;
+            fn->attr_unused = fn_unused;
             vector_push_back(*out, fn);
             type_free(&t);
             decl_spec_free(&spec);
@@ -5298,11 +5371,13 @@ static void parse_external_decl(ast_array_t *out)
         if (is_static)
             ((struct ast_fn_decl *) vector_back(*out)->ast)->storage = AST_STORAGE_STATIC;
         ((struct ast_fn_decl *) vector_back(*out)->ast)->variadic = d.variadic;
+        vector_back(*out)->attr_unused = fn_unused;
 
         type_free(&t);
         first = 0;
     } while (accept(TOK_COMMA));
 
+    cur_unused = 0;
     require_char(';');
     decl_spec_free(&spec);
 }
@@ -5317,6 +5392,8 @@ static void reset_state(const struct token *begin, const struct token *end)
     anon_struct_idx = 0;
     init_idx        = 0;
     file_idx        = 0;
+    lexed_file      = weak_source_filename();
+    cur_unused      = 0;
     need_abort      = 0;
     tmp_idx         = 0;
 

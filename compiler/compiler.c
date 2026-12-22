@@ -941,9 +941,10 @@ static tok_array_t *gen_tokens(const char *filename)
         printf("Could not open filename %s: %s\n", filename, strerror(errno));
         exit(1);
     }
+    weak_set_source_filename(filename);
+    weak_set_source_stream(yyin);
     yylex();
     fseek(yyin, 0, SEEK_SET);
-    weak_set_source_stream(yyin);
 
     return lex_consumed_tokens();
 }

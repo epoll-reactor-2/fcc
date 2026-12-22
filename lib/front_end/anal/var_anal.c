@@ -116,7 +116,21 @@ static void add_use(struct ast_node *ast, bool is_write)
     }
     case AST_ARRAY_ACCESS: {
         struct ast_array_access *access = ast->ast;
+        /* Store through pointer `p[i] = v` writes pointed object,
+           but reads pointer itself. */
+        struct ast_storage_decl *decl = ast_storage_lookup(&storage, access->name);
+        if (is_write && decl && decl->ast->type != AST_ARRAY_DECL)
+            usage_add_fun = ast_storage_add_read_use;
         usage_add_fun(&storage, access->name);
+        break;
+    }
+    case AST_PREFIX_UNARY:
+    case AST_POSTFIX_UNARY: {
+        /* Value of `++var` or `var++` (as in `*p++`, `f(i++)`) is
+           read of var. Just `var++;` statement is only write. */
+        struct ast_unary *unary = ast->ast;
+        if (!is_write && (unary->op == TOK_INC || unary->op == TOK_DEC))
+            add_use(unary->operand, is_write);
         break;
     }
     case AST_MEMBER: {
@@ -197,6 +211,9 @@ void make_unused_var_analysis()
     for (uint64_t i = 0; i < set.count; ++i) {
         struct ast_storage_decl *use = set.data[i];
         bool is_func = use->ast->type == AST_FUNCTION_DECL;
+        /* __attribute__ ((unused)) */
+        if (use->ast->attr_unused)
+            continue;
         if (!is_func && use->read_uses == 0) {
             weak_compile_warn(
                 use->ast->line_no,
@@ -237,6 +254,9 @@ void make_unused_var_and_func_analysis()
                 (!ana_whole_program && decl->storage != AST_STORAGE_STATIC))
                 continue;
         }
+        /* __attribute__ ((unused)) */
+        if (use->ast->attr_unused)
+            continue;
         /* Object may be used in other translation unit. */
         if (decl_storage(use->ast) == AST_STORAGE_EXTERN)
             continue;
@@ -278,8 +298,11 @@ static void visit_var_decl(struct ast_node *ast)
     struct ast_var_decl *decl = ast->ast;
     assert_is_not_declared(decl->name, ast);
     ast_storage_push(&storage, decl->name, ast);
-    if (decl->body)
+    if (decl->body) {
         visit(decl->body);
+        /* Initializer value is read: `long r = q`. */
+        use_add_read(decl->body);
+    }
 }
 
 static void visit_array_decl(struct ast_node *ast)
@@ -366,7 +389,7 @@ static void visit_array_access(struct ast_node *ast)
     struct ast_array_access *stmt = ast->ast;
     collect_ast(ast);
     assert(stmt->indices->type == AST_COMPOUND_STMT);
-    visit(stmt->indices->ast);
+    visit(stmt->indices);
 }
 
 static void visit_member(struct ast_node *ast)
@@ -538,7 +561,19 @@ static void visit_fn_call(struct ast_node *ast)
     }
 }
 
-void visit(struct ast_node *ast)
+static void visit_node(struct ast_node *ast);
+
+/* Diagnostics refer to the file of visited node. */
+static void visit(struct ast_node *ast)
+{
+    const char *file = weak_source_filename();
+    if (ast->file)
+        weak_set_source_filename(ast->file);
+    visit_node(ast);
+    weak_set_source_filename(file);
+}
+
+static void visit_node(struct ast_node *ast)
 {
     assert(ast);
 

@@ -9,6 +9,7 @@
 #include "util/compiler.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 jmp_buf weak_fatal_error_buf;
@@ -16,8 +17,21 @@ jmp_buf weak_fatal_error_buf;
 extern void *diag_error_memstream;
 extern void *diag_warn_memstream;
 
+/* File, which diagnostics refer to. Names are interned, so
+   pointers to them can be stored by AST nodes and stay valid
+   for the whole program lifetime. */
 static const char *active_filename;
+/* Stream with contents of `stream_filename`. Used to show source
+   lines of lexed file itself (which may be not a regular file). */
 static FILE       *active_stream;
+static const char *stream_filename;
+/* Last file opened to show source lines of other files, like
+   #include dependencies of preprocessed input. */
+static FILE       *cached_stream;
+static const char *cached_filename;
+
+static char      **interned;
+static uint64_t    interned_count;
 
 static struct diag_config config = {
     .ignore_warns  = 1,
@@ -29,14 +43,57 @@ void weak_diag_set_config(struct diag_config *new_config)
     memcpy(&config, new_config, sizeof (config));
 }
 
+const char *weak_intern_filename(const char *filename)
+{
+    if (!filename)
+        return NULL;
+
+    for (uint64_t i = 0; i < interned_count; ++i)
+        if (interned[i] == filename || !strcmp(interned[i], filename))
+            return interned[i];
+
+    char **grown = realloc(interned, (interned_count + 1) * sizeof (char *));
+    if (!grown)
+        return NULL;
+    interned = grown;
+    interned[interned_count] = strdup(filename);
+    return interned[interned_count++];
+}
+
 void weak_set_source_filename(const char *filename)
 {
-    active_filename = filename;
+    active_filename = weak_intern_filename(filename);
+}
+
+const char *weak_source_filename()
+{
+    return active_filename;
 }
 
 void weak_set_source_stream(FILE *stream)
 {
-    active_stream = stream;
+    active_stream   = stream;
+    stream_filename = active_filename;
+}
+
+/* Stream to read source lines of active file from. */
+static FILE *source_stream()
+{
+    if (active_filename == stream_filename)
+        return active_stream;
+
+    if (!active_filename)
+        return NULL;
+
+    if (active_filename == cached_filename)
+        return cached_stream;
+
+    if (cached_stream)
+        fclose(cached_stream);
+
+    cached_filename = active_filename;
+    cached_stream   = fopen(active_filename, "r");
+    return cached_stream;
 }
 
 static noreturn void weak_terminate_compilation()
@@ -77,7 +134,8 @@ static void flush(char *buf, bool is_error)
    */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat"
-static void print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, char *err_buf, uint64_t range, bool is_error)
+/* Returns false if file has no line `line_no`, so nothing is printed. */
+static bool print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, char *err_buf, uint64_t range, bool is_error)
 {
     fseek(stream, 0, SEEK_SET);
 
@@ -97,6 +155,9 @@ static void print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
     char *msg_color = is_error ? color_red : color_yellow;
     char *line_color = color_purple;
 
+    if (active_filename)
+        w += sprintf(report + w, "%s%s:%lu:%lu:%s\n", msg_color, active_filename, line_no, col_no, color_end);
+
 #define DO() \
         { replace_newline(buf); \
           uint64_t written = sprintf(report + w, "%s|%s %s% 6lu:%s %s\n", msg_color, color_end, line_color, curr_line_no++, color_end, buf); \
@@ -113,7 +174,9 @@ static void print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
         DO()
 
     /* Error/warning line. */
+    bool found = 0;
     for (uint64_t i = line_no; i <= line_no && GET() != NULL; ++i) {
+        found = 1;
         DO()
 
         w += sprintf(report + w, "%s|%s        %-*s%s^%s\n", msg_color, color_end, (int) col_no, " ", msg_color, color_end);
@@ -125,7 +188,9 @@ static void print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
     for (uint64_t i = line_no + 1; i <= line_no + range && GET() != NULL; ++i)
         DO()
 
-    flush(report, is_error);
+    if (found)
+        flush(report, is_error);
+    return found;
 
 #undef GET
 #undef DO
@@ -146,9 +211,11 @@ static void weak_compile_diag(uint16_t line_no, uint16_t col_no, const char *fmt
     char buf[8192] = {0};
     vsnprintf(buf, sizeof (buf), fmt, args);
 
-    if (config.show_location && active_stream && line_no != 0) {
-        print_file_range(active_stream, line_no, col_no, buf, 3, is_error);
-    } else {
+    FILE *source = config.show_location && line_no != 0
+        ? source_stream()
+        : NULL;
+
+    if (!source || !print_file_range(source, line_no, col_no, buf, 3, is_error)) {
         fprintf(stream, "%s: %c<%u:%u>: %s",
             active_filename,
             is_error ? 'E' : 'W',

@@ -4,6 +4,7 @@
  * This file is distributed under the MIT license.
  */
 
+#include "util/diagnostic.h"
 #include "front_end/ast/ast.h"
 #include "front_end/anal/ast_storage.h"
 #include "front_end/anal/fn_storage.h"
@@ -756,7 +757,19 @@ static void visit_array_decl(struct ast_node *ast)
     last_ptr_depth = decl->ptr_depth + arity->size;
 }
 
+static void visit_node(struct ast_node **ast);
+
+/* Diagnostics refer to the file of visited node. */
 static void visit(struct ast_node **ast)
+{
+    const char *file = weak_source_filename();
+    if ((*ast)->file)
+        weak_set_source_filename((*ast)->file);
+    visit_node(ast);
+    weak_set_source_filename(file);
+}
+
+static void visit_node(struct ast_node **ast)
 {
     assert(ast);
 

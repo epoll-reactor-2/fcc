@@ -6,6 +6,7 @@
 
 #include "front_end/ast/ast.h"
 #include "util/alloc.h"
+#include "util/diagnostic.h"
 #include "util/unreachable.h"
 #include <stdio.h>
 
@@ -674,6 +675,7 @@ struct ast_node *ast_node_init(enum ast_type type, void *ast, uint16_t line_no, 
     node->ast = ast;
     node->line_no = line_no;
     node->col_no = col_no;
+    node->file = weak_source_filename();
     return node;
 }
 
