@@ -509,12 +509,13 @@ static void visit_fn_decl(FILE *mem, struct ast_node *ast)
 
     ast_indent += 2;
     struct ast_compound *args = decl->args->ast;
-    if (args && args->size > 0)
+    if (args && args->size > 0) {
         visit(mem, decl->args);
+    }
     ast_indent -= 2;
 
+    ast_indent -= 2;
     if (is_proto) {
-        ast_indent -= 2;
         return;
     }
 

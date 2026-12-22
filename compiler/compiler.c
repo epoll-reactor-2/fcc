@@ -1067,7 +1067,8 @@ static void dev_tools(int argc, char *argv[])
 
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
-        struct ast_node *ast = front_end_pipeline(input);
+        tok_array_t *t = gen_tokens(input);
+        struct ast_node *ast = parse(t->data, t->data + t->count);
         ast_dump(stdout, ast);
         ast_node_cleanup(ast);
         exit(0);
