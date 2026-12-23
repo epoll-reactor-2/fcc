@@ -527,56 +527,60 @@ static void ssa_rename(struct ir_node *root, struct ssa_rename_state *st, bool *
     vector_free(frames);
 }
 
+void ir_ssa_build_fn(struct ir_fn_decl *decl)
+{
+    /* Key:   sym_idx
+       Value: array of ir's */
+    hashmap_t assigns = {0};
+
+    assigns_collect(decl, &assigns);
+
+    ir_dominator_tree(decl);
+    ir_dominance_frontier(decl);
+    phi_insert(decl, &assigns);
+
+    struct ssa_rename_state st = {0};
+
+    hashmap_foreach(&assigns, sym_idx, __) {
+        (void) __;
+        if (sym_idx + 1 > st.syms) {
+            st.syms = sym_idx + 1;
+    }
+    }
+
+    st.renamed  = weak_calloc(st.syms + 1, sizeof (bool));
+    st.stacks   = weak_calloc(st.syms + 1, sizeof (ssa_stack_t));
+    st.versions = weak_calloc(st.syms + 1, sizeof (uint64_t));
+
+    hashmap_foreach(&assigns, sym_idx, __) {
+        (void) __;
+        st.renamed[sym_idx] = 1;
+    }
+
+    uint64_t  instrs  = ir_max_instr_idx(decl) + 1;
+    bool     *visited = weak_calloc(instrs, sizeof (bool));
+
+    if (decl->body && st.syms > 0) {
+        ssa_rename(decl->body, &st, visited);
+    }
+
+    for (uint64_t i = 0; i < st.syms; ++i) {
+        vector_free(st.stacks[i]);
+    }
+    weak_free(st.stacks);
+    weak_free(st.renamed);
+    weak_free(st.versions);
+    weak_free(visited);
+    assigns_destroy(&assigns);
+}
+
 void ir_ssa_build(struct ir_unit *unit)
 {
     struct ir_node *it = unit->fn_decls;
     while (it) {
         struct ir_fn_decl *decl = it->ir;
-        /* Key:   sym_idx
-           Value: array of ir's */
-        hashmap_t assigns = {0};
-
-        assigns_collect(decl, &assigns);
-
-        ir_dominator_tree(decl);
-        ir_dominance_frontier(decl);
-        phi_insert(decl, &assigns);
-
-        struct ssa_rename_state st = {0};
-
-        hashmap_foreach(&assigns, sym_idx, __) {
-            (void) __;
-            if (sym_idx + 1 > st.syms)
-                st.syms = sym_idx + 1;
-        }
-
-        st.renamed  = weak_calloc(st.syms + 1, sizeof (bool));
-        st.stacks   = weak_calloc(st.syms + 1, sizeof (ssa_stack_t));
-        st.versions = weak_calloc(st.syms + 1, sizeof (uint64_t));
-
-        hashmap_foreach(&assigns, sym_idx, __) {
-            (void) __;
-            st.renamed[sym_idx] = 1;
-        }
-
-        uint64_t  instrs  = ir_max_instr_idx(decl) + 1;
-        bool     *visited = weak_calloc(instrs, sizeof (bool));
-
-        if (decl->body && st.syms > 0) {
-            ssa_rename(decl->body, &st, visited);
-        }
-
-        for (uint64_t i = 0; i < st.syms; ++i) {
-            vector_free(st.stacks[i]);
-        }
-        weak_free(st.stacks);
-        weak_free(st.renamed);
-        weak_free(st.versions);
-        weak_free(visited);
-
+        ir_ssa_build_fn(decl);
         it = it->next;
-
-        assigns_destroy(&assigns);
     }
 }
 
@@ -699,6 +703,13 @@ void ir_ssa_restore(struct ir_unit *unit)
     } else {
         ir_ssa_destroy(unit);
     }
+}
+
+void ir_ssa_rebuild_fn(struct ir_fn_decl *decl)
+{
+    ssa_destroy(decl);
+    ir_cfg_build_fn(decl);
+    ir_ssa_build_fn(decl);
 }
 
 void ir_ssa_rebuild(struct ir_unit *unit)

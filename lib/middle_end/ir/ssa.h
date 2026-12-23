@@ -19,6 +19,9 @@ struct ir_fn_decl;
 void ir_ssa_build(struct ir_unit *unit);
 
 /** Recompute CFG, dominator tree and SSA form from scratch. */
+void ir_ssa_rebuild_fn(struct ir_fn_decl *decl);
+
+/** Recompute CFG, dominator tree and SSA form from scratch. */
 void ir_ssa_rebuild(struct ir_unit *unit);
 
 /** Drop phi nodes and versions, recompute CFG. */

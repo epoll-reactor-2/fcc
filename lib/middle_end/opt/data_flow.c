@@ -858,10 +858,12 @@ void ir_opt_data_flow(struct ir_unit *ir)
 {
     struct ir_node *it = ir->fn_decls;
 
-    changed = 0;
-
     while (it) {
+        changed = 0;
         ir_opt_data_flow_fn_decl(it->ir);
+        if (changed) {
+            ir_ssa_rebuild_fn(it->ir);
+        }
         it = it->next;
     }
 
@@ -870,10 +872,6 @@ void ir_opt_data_flow(struct ir_unit *ir)
     hashmap_destroy(&removable);
     hashmap_destroy(&ints);
     hashmap_destroy(&live);
-
-    if (changed) {
-        ir_ssa_restore(ir);
-    }
 }
 
 /*

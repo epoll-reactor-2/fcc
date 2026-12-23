@@ -937,13 +937,14 @@ void ir_opt_closed_form(struct ir_unit *ir)
 
         for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
             changed |= ir_opt_closed_form_fn_decl(it->ir);
+            if (changed) {
+                ir_ssa_rebuild_fn(it->ir);
+            }
         }
 
         if (!changed) {
             break;
         }
-
-        ir_ssa_rebuild(ir);
     }
 
     scev_cleanup();

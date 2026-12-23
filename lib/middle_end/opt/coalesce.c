@@ -565,13 +565,12 @@ static void coalesce_fn(struct ir_fn_decl *decl)
 
 void ir_opt_coalesce(struct ir_unit *ir)
 {
-    coalesce_changed = 0;
-
     for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
+        coalesce_changed = 0;
         coalesce_fn(it->ir);
+        if (coalesce_changed) {
+            ir_ssa_rebuild_fn(it->ir);
+        }
     }
 
-    if (coalesce_changed) {
-        ir_ssa_rebuild(ir);
-    }
 }

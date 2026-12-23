@@ -32,6 +32,7 @@
 #include "middle_end/opt/scev.h"
 #include "util/vector.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 /** Maximum number of statements a loop may produce when unrolled. */
@@ -151,14 +152,16 @@ void ir_opt_unroll(struct ir_unit *ir)
         bool changed = 0;
 
         for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
-            changed |= ir_opt_unroll_fn_decl(it->ir);
+            bool was_optimized = ir_opt_unroll_fn_decl(it->ir);
+            changed |= was_optimized;
+            if (was_optimized) {
+                ir_ssa_rebuild_fn(it->ir);
+            }
         }
 
         if (!changed) {
             break;
         }
-
-        ir_ssa_rebuild(ir);
     }
 
     scev_cleanup();
