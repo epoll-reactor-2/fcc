@@ -223,10 +223,10 @@ static void visit_for(FILE *mem, struct ast_node *ast)
         ast_indent -= 2;
     }
 
-    if (for_stmt->condition) {
-        ast_print_line(mem, for_stmt->condition, "ForStmtCondition");
+    if (for_stmt->cond) {
+        ast_print_line(mem, for_stmt->cond, "ForStmtCondition");
         ast_indent += 2;
-        visit(mem, for_stmt->condition);
+        visit(mem, for_stmt->cond);
         ast_indent -= 2;
     }
 
@@ -275,9 +275,9 @@ static void visit_if(FILE *mem, struct ast_node *ast)
     ast_print_line(mem, ast, "IfStmt");
     ast_indent += 2;
 
-    ast_print_line(mem, if_stmt->condition, "IfStmtCondition");
+    ast_print_line(mem, if_stmt->cond, "IfStmtCondition");
     ast_indent += 2;
-    visit(mem, if_stmt->condition);
+    visit(mem, if_stmt->cond);
     ast_indent -= 2;
 
     ast_print_line(mem, if_stmt->body, "IfStmtThenBody");
@@ -301,7 +301,7 @@ static void visit_conditional(FILE *mem, struct ast_node *ast)
 
     ast_print_line(mem, ast, "ConditionalOperator");
     ast_indent += 2;
-    visit(mem, cond->condition);
+    visit(mem, cond->cond);
     visit(mem, cond->lhs);
     visit(mem, cond->rhs);
     ast_indent -= 2;
@@ -314,9 +314,9 @@ static void visit_switch(FILE *mem, struct ast_node *ast)
     ast_print_line(mem, ast, "SwitchStmt");
     ast_indent += 2;
 
-    ast_print_line(mem, stmt->condition, "SwitchStmtCondition");
+    ast_print_line(mem, stmt->cond, "SwitchStmtCondition");
     ast_indent += 2;
-    visit(mem, stmt->condition);
+    visit(mem, stmt->cond);
     ast_indent -= 2;
 
     ast_print_line(mem, stmt->cases, "SwitchStmtBody");
@@ -583,9 +583,9 @@ static void visit_do_while(FILE *mem, struct ast_node *ast)
     ast_indent -= 2;
 
     ast_indent += 2;
-    ast_print_line(mem, stmt->condition, "DoWhileStmtCond");
+    ast_print_line(mem, stmt->cond, "DoWhileStmtCond");
     ast_indent += 2;
-    visit(mem, stmt->condition);
+    visit(mem, stmt->cond);
     ast_indent -= 2;
     ast_indent -= 2;
 }

@@ -506,7 +506,7 @@ static void require_last_dt_convertible_to_bool(struct ast_node *location)
 static void visit_if(struct ast_node *ast)
 {
     struct ast_if *stmt = ast->ast;
-    visit(stmt->condition);
+    visit(stmt->cond);
     require_last_dt_convertible_to_bool(ast);
 
     visit(stmt->body);
@@ -519,8 +519,8 @@ static void visit_for(struct ast_node *ast)
     struct ast_for *stmt = ast->ast;
     if (stmt->init)
         visit(stmt->init);
-    if (stmt->condition) {
-        visit(stmt->condition);
+    if (stmt->cond) {
+        visit(stmt->cond);
         require_last_dt_convertible_to_bool(ast);
     }
     if (stmt->increment)
@@ -531,7 +531,7 @@ static void visit_for(struct ast_node *ast)
 static void visit_conditional(struct ast_node *ast)
 {
     struct ast_conditional *stmt = ast->ast;
-    visit(stmt->condition);
+    visit(stmt->cond);
     require_last_dt_convertible_to_bool(ast);
 
     visit(stmt->lhs);
@@ -569,7 +569,7 @@ static void visit_conditional(struct ast_node *ast)
 static void visit_switch(struct ast_node *ast)
 {
     struct ast_switch *stmt = ast->ast;
-    visit(stmt->condition);
+    visit(stmt->cond);
     if (last_indir_lvl > 0 || !data_type_is_integral(last_dt))
         weak_compile_error(
             ast->line_no,
@@ -598,7 +598,7 @@ static void visit_do_while(struct ast_node *ast)
 {
     struct ast_do_while *stmt = ast->ast;
     visit(stmt->body);
-    visit(stmt->condition);
+    visit(stmt->cond);
     require_last_dt_convertible_to_bool(ast);
 }
 

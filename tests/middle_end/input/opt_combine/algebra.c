@@ -1,9 +1,9 @@
 //fun f(int t0):
-//       0:   int t8
-//       1:   int t12
-//       2:   t12 = t0 << 3
-//       3:   t8 = t12 << 2
-//       4:   ret t8
+//       0:   int t7
+//       1:   int t10
+//       2:   t10 = t0 << 3
+//       3:   t7 = t10 << 2
+//       4:   ret t7
 //fun main():
 //       0:   int t0
 //       1:   t0 = call f(5)

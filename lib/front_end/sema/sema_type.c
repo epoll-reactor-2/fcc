@@ -352,8 +352,8 @@ static void visit_conditional(struct ast_node *ast)
 {
     struct ast_conditional *cond = ast->ast;
 
-    visit(&cond->condition);
-    type_promote_char(&cond->condition);
+    visit(&cond->cond);
+    type_promote_char(&cond->cond);
 
     visit(&cond->lhs);
     enum data_type l    = last_type;
@@ -383,10 +383,10 @@ static void visit_switch(struct ast_node *ast)
 {
     struct ast_switch *stmt = ast->ast;
 
-    visit(&stmt->condition);
+    visit(&stmt->cond);
     /* Case values are int, condition is promoted as well. */
     if (last_ptr_depth == 0 && type_promoted(last_type) != last_type)
-        type_cast_to(&stmt->condition, D_T_INT);
+        type_cast_to(&stmt->cond, D_T_INT);
 
     visit(&stmt->cases);
 }
@@ -647,8 +647,8 @@ static void visit_if(struct ast_node *ast)
 {
     struct ast_if *stmt = ast->ast;
 
-    visit(&stmt->condition);
-    type_promote_char(&stmt->condition);
+    visit(&stmt->cond);
+    type_promote_char(&stmt->cond);
 
     visit(&stmt->body);
     if (stmt->else_body)
@@ -669,8 +669,8 @@ static void visit_do_while(struct ast_node *ast)
     struct ast_do_while *stmt = ast->ast;
 
     visit(&stmt->body);
-    visit(&stmt->condition);
-    type_promote_char(&stmt->condition);
+    visit(&stmt->cond);
+    type_promote_char(&stmt->cond);
 }
 
 static void visit_for(struct ast_node *ast)
@@ -680,9 +680,9 @@ static void visit_for(struct ast_node *ast)
     if (stmt->init)
         visit(&stmt->init);
 
-    if (stmt->condition) {
-        visit(&stmt->condition);
-        type_promote_char(&stmt->condition);
+    if (stmt->cond) {
+        visit(&stmt->cond);
+        type_promote_char(&stmt->cond);
     }
 
     if (stmt->increment)

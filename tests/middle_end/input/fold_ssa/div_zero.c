@@ -3,16 +3,14 @@
 //       1:   t1 = 0
 //       2:   int t2
 //       3:   t2 = 7
-//       4:   | int t3
-//       5:   | t3 = t0 > 0
-//       6:   | if t3 != 0 goto L8
-//       7:   | jmp L11
-//       8:   | int t4
-//       9:   | t4 = 7 / 0
-//      10:   | ret t4
-//      11:   int t5
-//      12:   t5 = t2 % 3
-//      13:   ret t5
+//       4:   | if t0 > 0 goto L6
+//       5:   | jmp L9
+//       6:   | int t3
+//       7:   | t3 = 7 / 0
+//       8:   | ret t3
+//       9:   int t4
+//      10:   t4 = t2 % 3
+//      11:   ret t4
 int main(int a) {
     int z = 0;
     int k = 7;

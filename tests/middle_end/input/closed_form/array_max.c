@@ -17,11 +17,10 @@
 //      15:   int t6
 //      16:   t6 = 0
 //      17:   int t7
-//      18:   int t8
+//      18:   int * t8
 //      19:   int * t9
-//      20:   int * t10
-//      21:   t5 = 17
-//      22:   ret t5
+//      20:   t5 = 17
+//      21:   ret t5
 int main() {
     int mem[4];
     mem[0] = 4;

@@ -3,16 +3,14 @@
 //       1:   t0 = 0
 //       2:   int t1
 //       3:   t1 = 0
-//       4:   | int t2
-//       5:   | t2 = t0 < 10
-//       6:   | if t2 != 0 goto L8
-//       7:   | jmp L13
-//       8:   | int t3
-//       9:   | t3 = t0
-//      10:   | t3 = t3 + 1
-//      11:   | t0 = t0 + 1
-//      12:   | jmp L4
-//      13:   ret 0
+//       4:   | if t0 < 10 goto L6
+//       5:   | jmp L11
+//       6:   | int t2
+//       7:   | t2 = t0
+//       8:   | t2 = t2 + 1
+//       9:   | t0 = t0 + 1
+//      10:   | jmp L4
+//      11:   ret 0
 int main() {
     int i = 0;
     int unused = 0;

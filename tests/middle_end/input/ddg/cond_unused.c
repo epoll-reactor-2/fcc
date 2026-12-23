@@ -9,17 +9,15 @@
 //       7:   | jmp L9
 //       8:   | t1 = t1 - 1
 //       9:   | if t2 != 0 goto L11
-//      10:   | jmp L20
+//      10:   | jmp L18
 //      11:   | int t3
 //      12:   | t3 = 0
-//      13:   | | int t4
-//      14:   | | t4 = t3 < 10
-//      15:   | | if t4 != 0 goto L17
-//      16:   | | jmp L20
-//      17:   | | t3 = t3 + 1
-//      18:   | | t2 = t2 + 1
-//      19:   | | jmp L13
-//      20:   ret t1
+//      13:   | | if t3 < 10 goto L15
+//      14:   | | jmp L18
+//      15:   | | t3 = t3 + 1
+//      16:   | | t2 = t2 + 1
+//      17:   | | jmp L13
+//      18:   ret t1
 //--------
 //instr  0: depends on ()
 //instr  1: depends on ()
@@ -34,14 +32,12 @@
 //instr 10: depends on ()
 //instr 11: depends on ()
 //instr 12: depends on ()
-//instr 13: depends on ()
-//instr 14: depends on (11, 12)
-//instr 15: depends on (13, 14)
-//instr 16: depends on ()
-//instr 17: depends on (11, 12, 17)
-//instr 18: depends on (2, 3, 18)
-//instr 19: depends on ()
-//instr 20: depends on (0, 1, 6, 8)
+//instr 13: depends on (11, 12)
+//instr 14: depends on ()
+//instr 15: depends on (11, 12, 15)
+//instr 16: depends on (2, 3, 16)
+//instr 17: depends on ()
+//instr 18: depends on (0, 1, 6, 8)
 int main(int arg) {
     int a = 1;
     int b = 2;

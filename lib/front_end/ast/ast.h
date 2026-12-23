@@ -278,13 +278,13 @@ void ast_compound_cleanup(struct ast_compound *ast);
  **           Conditional operator           **
  **********************************************/
 struct ast_conditional {
-    struct ast_node *condition;
+    struct ast_node *cond;
     struct ast_node *lhs; /** Evaluated if condition is true. */
     struct ast_node *rhs; /** Evaluated otherwise. */
 };
 
 wur struct ast_node *ast_conditional_init(
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *lhs,
     struct ast_node *rhs,
     uint32_t         line_no,
@@ -310,12 +310,12 @@ void             ast_continue_cleanup(struct ast_continue *ast);
  **********************************************/
 struct ast_do_while {
     struct ast_node *body;
-    struct ast_node *condition;
+    struct ast_node *cond;
 };
 
 wur struct ast_node *ast_do_while_init(
     struct ast_node *body,
-    struct ast_node *condition,
+    struct ast_node *cond,
     uint32_t         line_no,
     uint32_t         col_no
 );
@@ -339,14 +339,14 @@ void             ast_float_cleanup(struct ast_float *ast);
  **********************************************/
 struct ast_for {
     struct ast_node *init;      /** \note May be NULL. */
-    struct ast_node *condition; /** \note May be NULL. */
+    struct ast_node *cond;      /** \note May be NULL. */
     struct ast_node *increment; /** \note May be NULL. */
     struct ast_node *body;
 };
 
 wur struct ast_node *ast_for_init(
     struct ast_node *init,
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *increment,
     struct ast_node *body,
     uint32_t         line_no,
@@ -431,13 +431,13 @@ void ast_fn_decl_cleanup(struct ast_fn_decl *ast);
  **              If statement                **
  **********************************************/
 struct ast_if {
-    struct ast_node *condition;
+    struct ast_node *cond;
     struct ast_node *body;
     struct ast_node *else_body; /** \note May be NULL. */
 };
 
 wur struct ast_node *ast_if_init(
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *body,
     struct ast_node *else_body,
     uint32_t         line_no,
@@ -533,7 +533,7 @@ void ast_struct_decl_cleanup(struct ast_struct_decl *ast);
  **              Switch statement            **
  **********************************************/
 struct ast_switch {
-    struct ast_node *condition;
+    struct ast_node *cond;
     /** Labels in order of appearance. Control falls
         through from one label body to the next one.
 
@@ -542,7 +542,7 @@ struct ast_switch {
 };
 
 wur struct ast_node *ast_switch_init(
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *cases,
     uint32_t         line_no,
     uint32_t         col_no

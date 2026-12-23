@@ -199,7 +199,6 @@ static void ir_opt_unit(struct ir_unit *ir)
     for (int round = 0; round < MAX_ROUNDS; ++round) {
         uint32_t curr = 0;
 
-        puts("ir_opt_coalesce");
         ir_opt_coalesce(ir);
         ir_opt_fold(ir);
         ir_opt_arith(ir);

@@ -6,8 +6,11 @@
 
 #include "middle_end/ir/gen.h"
 #include "front_end/ast/ast.h"
+#include "front_end/ast/ast_dump.h"
+#include "front_end/ast/ast_type.h"
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/storage.h"
 #include "util/crc32.h"
 #include "util/diagnostic.h"
@@ -15,6 +18,7 @@
 #include "util/unreachable.h"
 #include "util/vector.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Total list of functions. */
@@ -441,7 +445,7 @@ static bool const_int(struct ast_node *ast, int64_t *out)
     }
     case AST_CONDITIONAL: {
         struct ast_conditional *c = ast->ast;
-        if (!const_int(c->condition, &l))
+        if (!const_int(c->cond, &l))
             return 0;
         return const_int(l ? c->lhs : c->rhs, out);
     }
@@ -968,13 +972,9 @@ static void emit_assign_arith(struct ast_binary *ast, enum token_type op)
     ir_last = ir_sym_init(sym->idx);
 }
 
-static void visit_binary(struct ast_binary *ast)
+static bool is_assign_arith(enum token_type t)
 {
-    /* Symbol. */
-    switch (ast->op) {
-    case TOK_ASSIGN:
-        emit_assign(ast);
-        break;
+    switch (t) {
     case TOK_MUL_ASSIGN:
     case TOK_DIV_ASSIGN:
     case TOK_MOD_ASSIGN:
@@ -985,12 +985,25 @@ static void visit_binary(struct ast_binary *ast)
     case TOK_BIT_AND_ASSIGN:
     case TOK_BIT_OR_ASSIGN:
     case TOK_XOR_ASSIGN:
-        emit_assign_arith(ast, ast->op);
-        break;
+        return 1;
     default:
-        emit_bin(ast, ast->op);
-        break;
+        return 0;
     }
+}
+
+static void visit_binary(struct ast_binary *ast)
+{
+    if (ast->op == TOK_ASSIGN) {
+        emit_assign(ast);
+        return;
+    }
+
+    if (is_assign_arith(ast->op)) {
+        emit_assign_arith(ast, ast->op);
+        return;
+    }
+
+    emit_bin(ast, ast->op);
 }
 
 static void visit_break(unused struct ast_break *ast)
@@ -1097,6 +1110,82 @@ static struct ir_node *zero_cond_immediate()
     }
 }
 
+static bool is_leaf(enum ast_type t)
+{
+    switch (t) {
+    case AST_INT:
+    case AST_FLOAT:
+    case AST_CHAR:
+    case AST_SYMBOL:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Accepted:
+
+    - 1, 2.3, etc.
+    - (1 + 2)
+
+   Not accepted:
+
+    - (a + (2 + 3))
+    - (a + (b + c)) */
+static bool is_leaf_expression(struct ast_node *ast)
+{
+    switch (ast->type) {
+    case AST_INT:
+    case AST_FLOAT:
+    case AST_CHAR:
+    case AST_SYMBOL:
+        return 1;
+    case AST_BINARY: {
+        struct ast_binary *bin = ast->ast;
+        return is_leaf(bin->lhs->type)
+            && is_leaf(bin->rhs->type);
+    }
+    default:
+        return 0;
+    }
+}
+
+static struct ir_node *emit_leaf(struct ast_node *ast)
+{
+    switch (ast->type) {
+    case AST_BINARY: {
+        struct ast_binary *bin = ast->ast;
+        if (is_assign_arith(bin->op)) {
+            emit_assign_arith(bin, bin->op);
+            return ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate());
+        }
+        visit(bin->lhs);
+        struct ir_node *l = ir_last;
+        visit(bin->rhs);
+        struct ir_node *r = ir_last;
+        return ir_bin_init(bin->op, l, r);
+    }
+    default:
+        visit(ast);
+        return ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate());
+    }
+}
+
+/* This emits a statement-agnostic optimized condition.
+ * Suitable for constructs: if, for, while, do-while. */
+static struct ir_node *emit_condition(struct ast_node *cond, uint64_t goto_label)
+{
+    struct ir_node *branch = NULL;
+    if (is_leaf_expression(cond)) {
+        branch = ir_cond_init(emit_leaf(cond), goto_label);
+    } else {
+        visit(cond);
+        branch = ir_cond_init(ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate()), goto_label);
+    }
+    return branch;
+}
+
+
 static void visit_for(struct ast_for *ast)
 {
     /* Schema:
@@ -1116,7 +1205,9 @@ static void visit_for(struct ast_for *ast)
        `break` jumps to L7. */
 
     ir_meta_is_loop = 1;
-    if (ast->init) visit_discarded(ast->init);
+    if (ast->init) {
+        visit_discarded(ast->init);
+    }
     ir_meta_is_loop = 0;
 
     /* Body starts with condition that is checked on each
@@ -1129,16 +1220,15 @@ static void visit_for(struct ast_for *ast)
     struct ir_jump *exit_jmp_ptr        = NULL;
     struct ir_node *body_start          = NULL;
 
-    if (ir_block_depth == 0)
+    if (ir_block_depth == 0) {
         ++ir_loop_idx;
+    }
 
     ++ir_block_depth;
     /* Condition is optional. */
-    if (ast->condition) {
+    if (ast->cond) {
         next_iter_jump_idx       = next_instr_idx();
-        visit(ast->condition);
-        struct ir_node *cond_bin = ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate());
-        cond                     = ir_cond_init(cond_bin, /* Not used for now. */-1);
+        cond                     = emit_condition(ast->cond, -1);
         exit_jmp                 = ir_jump_init(/* Not used for now. */-1);
         exit_jmp_ptr             = exit_jmp->ir;
         struct ir_cond *cond_ptr = cond->ir;
@@ -1153,23 +1243,27 @@ static void visit_for(struct ast_for *ast)
 
     body_start = ir_last;
     visit(ast->body);
-    if (body_start != ir_last)
+    if (body_start != ir_last) {
         body_start = body_start->next;
-    else
+    } else {
         body_start = NULL;
+    }
 
     /* The increment, or the jump to the condition if there is none. */
     resolve_loop_jumps(&ir_continue_stack, continues_mark, next_instr_idx());
 
     /* Increment is optional. */
     ir_meta_is_loop = 1;
-    if (ast->increment) visit_discarded(ast->increment);
+    if (ast->increment) {
+        visit_discarded(ast->increment);
+    }
     ir_meta_is_loop = 0;
 
     ir_last = ir_jump_init(next_iter_jump_idx);
 
-    if (ast->condition)
+    if (ast->cond) {
         exit_jmp_ptr->idx = ir_last->instr_idx + 1;
+    }
 
     insert_last();
     --ir_block_depth;
@@ -1194,16 +1288,16 @@ static void visit_while(struct ast_while *ast)
     uint64_t breaks_mark    = ir_break_stack.count;
     uint64_t continues_mark = ir_continue_stack.count;
 
-    if (ir_block_depth == 0)
+    if (ir_block_depth == 0) {
         ++ir_loop_idx;
+    }
 
     ++ir_block_depth;
+
     ir_meta_is_loop = 1;
-    visit(ast->cond);
+    struct ir_node *cond = emit_condition(ast->cond, -1);
     ir_meta_is_loop = 0;
 
-    struct ir_node *cond_bin      = ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate());
-    struct ir_node *cond          = ir_cond_init(cond_bin, /*Not used for now.*/-1);
     struct ir_cond *cond_ptr      = cond->ir;
     struct ir_node *exit_jmp      = ir_jump_init(/*Not used for now.*/-1);
     struct ir_jump *exit_jmp_ptr  = exit_jmp->ir;
@@ -1243,8 +1337,9 @@ static void visit_do_while(struct ast_do_while *ast)
     uint64_t breaks_mark    = ir_break_stack.count;
     uint64_t continues_mark = ir_continue_stack.count;
 
-    if (ir_block_depth == 0)
+    if (ir_block_depth == 0) {
         ++ir_loop_idx;
+    }
 
     ++ir_block_depth;
     visit(ast->body);
@@ -1252,17 +1347,8 @@ static void visit_do_while(struct ast_do_while *ast)
     resolve_loop_jumps(&ir_continue_stack, continues_mark, next_instr_idx());
 
     ir_meta_is_loop = 1;
-    visit(ast->condition);
+    struct ir_node *cond = emit_condition(ast->cond, stmt_begin);
     ir_meta_is_loop = 0;
-
-    struct ir_node *cond = ir_cond_init(
-        ir_bin_init(
-            TOK_NEQ,
-            ir_last,
-            zero_cond_immediate()
-        ),
-        stmt_begin
-    );
 
     insert(cond);
     --ir_block_depth;
@@ -1291,23 +1377,8 @@ static void visit_if(struct ast_if *ast)
        L6:  after if */
 
     ++ir_block_depth;
-    visit(ast->condition);
-    assert((
-        ir_last->type == IR_IMM ||
-        ir_last->type == IR_SYM
-    ) && ("Immediate value or symbol required."));
 
-    /* Condition always looks like comparison with 0.
-
-       Possible cases:
-                          v Binary operation result.
-       - if (1 + 1) -> if sym neq $0 goto ...
-       - if (1    ) -> if imm neq $0 goto ...
-       - if (var  ) -> if sym neq $0 goto ... */
-
-    ir_last = ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate());
-
-    struct ir_node *cond         = ir_cond_init(ir_last, /*Not used for now.*/-1);
+    struct ir_node *cond         = emit_condition(ast->cond, -1);
     struct ir_cond *cond_ptr     = cond->ir;
     struct ir_node *exit_jmp     = ir_jump_init(/*Not used for now.*/-1);
     struct ir_jump *exit_jmp_ptr = exit_jmp->ir;
@@ -1331,7 +1402,9 @@ static void visit_if(struct ast_if *ast)
        on the return type) function. */
     exit_jmp_ptr->idx = ir_last->instr_idx + 1;
 
-    if (!ast->else_body) return;
+    if (!ast->else_body) {
+        return;
+    }
     ++ir_block_depth;
     struct ir_node *else_jmp = ir_jump_init(/*Not used for now.*/-1);
     struct ir_jump *else_jmp_ptr = else_jmp->ir;
@@ -1373,12 +1446,7 @@ static void visit_conditional(struct ast_conditional *ast)
     insert_last();
 
     ++ir_block_depth;
-    visit(ast->condition);
-
-    struct ir_node *cond         = ir_cond_init(
-        ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate()),
-        /*Not used for now.*/-1
-    );
+    struct ir_node *cond         = emit_condition(ast->cond, -1);
     struct ir_cond *cond_ptr     = cond->ir;
     struct ir_node *else_jmp     = ir_jump_init(/*Not used for now.*/-1);
     struct ir_jump *else_jmp_ptr = else_jmp->ir;
@@ -1438,7 +1506,7 @@ static void visit_switch(struct ast_switch *ast)
     if (!dispatch && cases->size > 0)
         weak_unreachable("Something funny happened.");
 
-    visit(ast->condition);
+    visit(ast->cond);
     struct ir_node *value = ir_last;
 
     ir_last = ir_alloca_init(ir_last_type, /*ptr_depth=*/0, idx);

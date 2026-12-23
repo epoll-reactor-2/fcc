@@ -1,26 +1,26 @@
 //fun collatz(int t0):
 //       0:   int t1
-//       1:   int t4
-//       2:   int t7
+//       1:   int t3
+//       2:   int t6
 //       3:   t1 = 0
 //       4:   | if t0 != 1 goto L6
 //       5:   | jmp L15
-//       6:   | | t4 = t0 % 2
-//       7:   | | if t4 == 0 goto L9
+//       6:   | | t3 = t0 % 2
+//       7:   | | if t3 == 0 goto L9
 //       8:   | | jmp L11
 //       9:   | | t0 = t0 / 2
 //      10:   | | jmp L13
-//      11:   | | t7 = 3 * t0
-//      12:   | | t0 = t7 + 1
+//      11:   | | t6 = 3 * t0
+//      12:   | | t0 = t6 + 1
 //      13:   | t1 = t1 + 1
 //      14:   | jmp L4
 //      15:   ret t1
 //fun main():
-//       0:   int t8
-//       1:   int t9
-//       2:   t9 = call collatz(27)
-//       3:   t8 = 111 == t9
-//       4:   ret t8
+//       0:   int t7
+//       1:   int t8
+//       2:   t8 = call collatz(27)
+//       3:   t7 = 111 == t8
+//       4:   ret t7
 int collatz(int n) {
     int steps = 0;
 

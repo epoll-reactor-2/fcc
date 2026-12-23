@@ -5,18 +5,14 @@
 //fun g(int t0):
 //       0:   int t1
 //       1:   t1 = 0
-//       2:   | int t2
-//       3:   | t2 = t1 < 4
-//       4:   | if t2 != 0 goto L6
-//       5:   | jmp L13
-//       6:   | | int t3
-//       7:   | | t3 = t1 > 1
-//       8:   | | if t3 != 0 goto L10
-//       9:   | | jmp L11
-//      10:   | | t0 = t0 + t1
-//      11:   | t1 = t1 + 1
-//      12:   | jmp L2
-//      13:   ret t0
+//       2:   | if t1 < 4 goto L4
+//       3:   | jmp L9
+//       4:   | | if t1 > 1 goto L6
+//       5:   | | jmp L7
+//       6:   | | t0 = t0 + t1
+//       7:   | t1 = t1 + 1
+//       8:   | jmp L2
+//       9:   ret t0
 //fun main():
 //       0:   int t0
 //       1:   int t1
@@ -24,16 +20,14 @@
 //       3:   t0 = t1
 //       4:   int t2
 //       5:   t2 = 0
-//       6:   | int t3
-//       7:   | t3 = t2 < 4
-//       8:   | if t3 != 0 goto L10
-//       9:   | jmp L15
-//      10:   | int t4
-//      11:   | t4 = call f(t2)
-//      12:   | t0 = t0 + t4
-//      13:   | t2 = t2 + 1
-//      14:   | jmp L6
-//      15:   ret t0
+//       6:   | if t2 < 4 goto L8
+//       7:   | jmp L13
+//       8:   | int t3
+//       9:   | t3 = call f(t2)
+//      10:   | t0 = t0 + t3
+//      11:   | t2 = t2 + 1
+//      12:   | jmp L6
+//      13:   ret t0
 int f(int x) {
     return x + 1;
 }

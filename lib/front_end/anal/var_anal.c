@@ -422,7 +422,7 @@ static void visit_if(struct ast_node *ast)
 {
     struct ast_if *stmt = ast->ast;
     use_start_scope();
-    visit(stmt->condition);
+    visit(stmt->cond);
     uses_mark_top_scope_as_read();
     use_end_scope();
     visit(stmt->body);
@@ -433,8 +433,8 @@ static void visit_if(struct ast_node *ast)
 static void visit_conditional(struct ast_node *ast)
 {
     struct ast_conditional *stmt = ast->ast;
-    visit(stmt->condition);
-    use_add_read(stmt->condition);
+    visit(stmt->cond);
+    use_add_read(stmt->cond);
     visit(stmt->lhs);
     use_add_read(stmt->lhs);
     visit(stmt->rhs);
@@ -445,7 +445,7 @@ static void visit_switch(struct ast_node *ast)
 {
     struct ast_switch *stmt = ast->ast;
     use_start_scope();
-    visit(stmt->condition);
+    visit(stmt->cond);
     uses_mark_top_scope_as_read();
     use_end_scope();
     visit(stmt->cases);
@@ -463,9 +463,9 @@ static void visit_for(struct ast_node *ast)
     ast_storage_start_scope(&storage);
     if (stmt->init)
         visit(stmt->init);
-    if (stmt->condition) {
+    if (stmt->cond) {
         use_start_scope();
-        visit(stmt->condition);
+        visit(stmt->cond);
         uses_mark_top_scope_as_read();
         use_end_scope();
     }
@@ -489,7 +489,7 @@ static void visit_do_while(struct ast_node *ast)
 {
     struct ast_do_while *stmt = ast->ast;
     use_start_scope();
-    visit(stmt->condition);
+    visit(stmt->cond);
     uses_mark_top_scope_as_read();
     use_end_scope();
     visit(stmt->body);
@@ -542,7 +542,7 @@ static bool has_side_effect(struct ast_node *ast)
     }
     case AST_CONDITIONAL: {
         struct ast_conditional *stmt = ast->ast;
-        return has_side_effect(stmt->condition) ||
+        return has_side_effect(stmt->cond) ||
                has_side_effect(stmt->lhs) ||
                has_side_effect(stmt->rhs);
     }

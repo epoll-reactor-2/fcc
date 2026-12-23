@@ -8,9 +8,8 @@
 //       6:   int t4
 //       7:   int t5
 //       8:   int t6
-//       9:   int t7
-//      10:   t1 = 111
-//      11:   ret t1
+//       9:   t1 = 111
+//      10:   ret t1
 int main() {
     int n = 27;
     int steps = 0;

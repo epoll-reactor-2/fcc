@@ -228,14 +228,14 @@ void ast_compound_cleanup(struct ast_compound *ast)
  **           Conditional operator           **
  **********************************************/
 struct ast_node *ast_conditional_init(
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *lhs,
     struct ast_node *rhs,
     uint32_t         line_no,
     uint32_t         col_no
 ) {
     struct ast_conditional *ast = weak_calloc(1, sizeof (struct ast_conditional));
-    ast->condition = condition;
+    ast->cond = cond;
     ast->lhs = lhs;
     ast->rhs = rhs;
     return ast_node_init(AST_CONDITIONAL, ast, line_no, col_no);
@@ -243,7 +243,7 @@ struct ast_node *ast_conditional_init(
 
 void ast_conditional_cleanup(struct ast_conditional *ast)
 {
-    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->cond);
     ast_node_cleanup(ast->lhs);
     ast_node_cleanup(ast->rhs);
     weak_free(ast);
@@ -270,20 +270,20 @@ void ast_continue_cleanup(struct ast_continue *ast)
  **********************************************/
 struct ast_node *ast_do_while_init(
     struct ast_node *body,
-    struct ast_node *condition,
+    struct ast_node *cond,
     uint32_t         line_no,
     uint32_t         col_no
 ) {
     struct ast_do_while *ast = weak_calloc(1, sizeof (struct ast_do_while));
     ast->body = body;
-    ast->condition = condition;
+    ast->cond = cond;
     return ast_node_init(AST_DO_WHILE_STMT, ast, line_no, col_no);
 }
 
 void ast_do_while_cleanup(struct ast_do_while *ast)
 {
     ast_node_cleanup(ast->body);
-    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->cond);
     weak_free(ast);
 }
 
@@ -309,7 +309,7 @@ void ast_float_cleanup(struct ast_float *ast)
  **********************************************/
 struct ast_node *ast_for_init(
     struct ast_node *init,
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *increment,
     struct ast_node *body,
     uint32_t         line_no,
@@ -317,7 +317,7 @@ struct ast_node *ast_for_init(
 ) {
     struct ast_for *ast = weak_calloc(1, sizeof (struct ast_for));
     ast->init = init;
-    ast->condition = condition;
+    ast->cond = cond;
     ast->increment = increment;
     ast->body = body;
     return ast_node_init(AST_FOR_STMT, ast, line_no, col_no);
@@ -326,7 +326,7 @@ struct ast_node *ast_for_init(
 void ast_for_cleanup(struct ast_for *ast)
 {
     ast_node_cleanup(ast->init);
-    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->cond);
     ast_node_cleanup(ast->increment);
     ast_node_cleanup(ast->body);
     weak_free(ast);
@@ -421,14 +421,14 @@ void ast_fn_decl_cleanup(struct ast_fn_decl *ast)
  **              If statement                **
  **********************************************/
 struct ast_node *ast_if_init(
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *body,
     struct ast_node *else_body,
     uint32_t         line_no,
     uint32_t         col_no
 ) {
     struct ast_if *ast = weak_calloc(1, sizeof (struct ast_if));
-    ast->condition = condition;
+    ast->cond = cond;
     ast->body = body;
     ast->else_body = else_body;
     return ast_node_init(AST_IF_STMT, ast, line_no, col_no);
@@ -436,7 +436,7 @@ struct ast_node *ast_if_init(
 
 void ast_if_cleanup(struct ast_if *ast)
 {
-    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->cond);
     ast_node_cleanup(ast->body);
     ast_node_cleanup(ast->else_body);
 
@@ -545,20 +545,20 @@ void ast_struct_decl_cleanup(struct ast_struct_decl *ast)
  **              Switch statement            **
  **********************************************/
 struct ast_node *ast_switch_init(
-    struct ast_node *condition,
+    struct ast_node *cond,
     struct ast_node *cases,
     uint32_t         line_no,
     uint32_t         col_no
 ) {
     struct ast_switch *ast = weak_calloc(1, sizeof (struct ast_switch));
-    ast->condition = condition;
+    ast->cond = cond;
     ast->cases = cases;
     return ast_node_init(AST_SWITCH_STMT, ast, line_no, col_no);
 }
 
 void ast_switch_cleanup(struct ast_switch *ast)
 {
-    ast_node_cleanup(ast->condition);
+    ast_node_cleanup(ast->cond);
     ast_node_cleanup(ast->cases);
     weak_free(ast);
 }

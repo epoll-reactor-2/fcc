@@ -37,7 +37,6 @@
 #include "util/alloc.h"
 #include "util/crc32.h"
 #include "util/diagnostic.h"
-#include "util/unreachable.h"
 #include "util/vector.h"
 #include <assert.h>
 #include <errno.h>
@@ -892,7 +891,7 @@ static bool const_eval(struct ast_node *ast, int64_t *out)
     }
     case AST_CONDITIONAL: {
         struct ast_conditional *cond = ast->ast;
-        if (!const_eval(cond->condition, &l))
+        if (!const_eval(cond->cond, &l))
             return 0;
         return const_eval(l ? cond->lhs : cond->rhs, out);
     }

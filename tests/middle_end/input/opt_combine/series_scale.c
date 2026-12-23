@@ -1,7 +1,7 @@
 //fun quarter_pi_times(float t0):
-//       0:   float t10
-//       1:   t10 = t0 * 0.785148
-//       2:   ret t10
+//       0:   float t9
+//       1:   t9 = t0 * 0.785148
+//       2:   ret t9
 //fun main():
 //       0:   int t0
 //       1:   float t1
