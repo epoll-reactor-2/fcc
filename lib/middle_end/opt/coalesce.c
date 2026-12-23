@@ -11,6 +11,8 @@
 #include "middle_end/ir/ir_ops.h"
 #include "middle_end/ir/ssa.h"
 #include "util/alloc.h"
+#include "util/compiler.h"
+#include <stdio.h>
 #include <string.h>
 
 #define NONE UINT64_MAX
@@ -31,6 +33,8 @@ struct coalesce_func {
     uint64_t             vars_count;
     bool                 supported;
 };
+
+static bool coalesce_changed;
 
 typedef void (*sym_fn_t)(struct coalesce_func *f, struct ir_sym *sym, void *arg);
 
@@ -409,6 +413,12 @@ static bool coalesce_simplify_bool(struct coalesce_func *f, struct ir_node *ir)
     return 1;
 }
 
+really_inline static void coalesce_remove(struct ir_fn_decl *decl, struct ir_node *ir)
+{
+    ir_stmt_remove(decl, ir);
+    coalesce_changed = 1;
+}
+
 /* a = expr; b = a  -->  b = expr */
 static bool coalesce_forward(struct coalesce_func *f, uint64_t i)
 {
@@ -440,7 +450,7 @@ static bool coalesce_forward(struct coalesce_func *f, uint64_t i)
     struct ir_node *tmp = copy->body;
     copy->body = def->body;
     def->body  = tmp;
-    ir_stmt_remove(f->decl, it);
+    coalesce_remove(f->decl, it);
     return 1;
 }
 
@@ -474,7 +484,7 @@ static bool coalesce(struct coalesce_func *f, struct ir_node *ir)
     uint64_t src = coalesce_sym_of(store->body);
 
     if (dst == src) {
-        ir_stmt_remove(f->decl, ir);
+        coalesce_remove(f->decl, ir);
         return 1;
     }
 
@@ -499,7 +509,7 @@ static bool coalesce(struct coalesce_func *f, struct ir_node *ir)
         }
     }
 
-    ir_stmt_remove(f->decl, ir);
+    coalesce_remove(f->decl, ir);
     return 1;
 }
 
@@ -530,7 +540,7 @@ static void coalesce_allocas_remove(struct coalesce_func *f)
         }
 
         if (!used) {
-            ir_stmt_remove(f->decl, it);
+            coalesce_remove(f->decl, it);
         }
     }
 }
@@ -555,10 +565,13 @@ static void coalesce_fn(struct ir_fn_decl *decl)
 
 void ir_opt_coalesce(struct ir_unit *ir)
 {
+    coalesce_changed = 0;
+
     for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
         coalesce_fn(it->ir);
     }
 
-    /* Renumber and relink SSA. */
-    ir_ssa_rebuild(ir);
+    if (coalesce_changed) {
+        ir_ssa_rebuild(ir);
+    }
 }
