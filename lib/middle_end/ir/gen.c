@@ -10,7 +10,6 @@
 #include "front_end/ast/ast_type.h"
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"
-#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/storage.h"
 #include "util/crc32.h"
 #include "util/diagnostic.h"

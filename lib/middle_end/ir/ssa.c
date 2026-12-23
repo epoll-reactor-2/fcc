@@ -13,6 +13,7 @@
 #include "util/hashmap.h"
 #include "util/vector.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 static void assigns_collect(struct ir_fn_decl *decl, hashmap_t *out)
@@ -407,21 +408,34 @@ static void ssa_rename_ret(struct ir_node *ir, struct ssa_rename_state *st)
    `ir` with the version which is live at the end of `ir`. */
 static void ssa_rename_phi_operands(struct ir_node *ir, struct ssa_rename_state *st)
 {
+    if (ir->type == IR_PHI) {
+        return;
+    }
+
     vector_foreach(ir->cfg.succs, i) {
-        struct ir_node *it = vector_at(ir->cfg.succs, i);
+        struct ir_node *head = vector_at(ir->cfg.succs, i);
 
-        while (it && it->type == IR_PHI) {
-            struct ir_phi *phi = it->ir;
+        if (!head || head->type != IR_PHI) {
+            continue;
+        }
 
-            if (ssa_renamed(st, phi->sym_idx)) {
-                for (uint64_t j = 0; j < phi->args_count; ++j) {
-                    if (phi->args[j].instr_idx == ir->instr_idx) {
-                        phi->args[j].ssa_idx = ssa_stack_top(st, phi->sym_idx);
-                    }
-                }
+        struct ir_phi *first = head->ir;
+
+        for (uint64_t j = 0; j < first->args_count; ++j) {
+            if (first->args[j].instr_idx != ir->instr_idx) {
+                continue;
             }
 
-            it = it->next;
+            for (struct ir_node *it = head; it && it->type == IR_PHI; it = it->next) {
+                struct ir_phi *phi = it->ir;
+
+                assert(j < phi->args_count);
+                assert(phi->args[j].instr_idx == ir->instr_idx);
+
+                if (ssa_renamed(st, phi->sym_idx)) {
+                    phi->args[j].ssa_idx = ssa_stack_top(st, phi->sym_idx);
+                }
+            }
         }
     }
 }

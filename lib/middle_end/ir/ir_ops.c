@@ -27,6 +27,7 @@ struct ir_node *ir_remove(struct ir_node *ir, struct ir_node **list_head)
 
     return next;
 }
+
 /* Jumps and conditions landing on `from` land on `to` instead. */
 static void jumps_retarget(
     struct ir_fn_decl *decl,
