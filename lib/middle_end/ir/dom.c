@@ -70,8 +70,9 @@ struct edge least_semidom(uint64_t u)
     uint64_t p      = got.from;
     union_find[u]   = got.to;
 
-    if (semidom[p] < semidom[path_compression[u]])
+    if (semidom[p] < semidom[path_compression[u]]) {
         path_compression[u] = p;
+    }
 
     struct edge e = {
         .from = path_compression[u],
@@ -134,13 +135,15 @@ static void dom_tree()
 
             /* Predecessor unreachable from the entry (not visited by
                DFS). It does not constrain dominance. */
-            if (v == 0)
+            if (v == 0) {
                 continue;
+            }
 
-            if (v < u)
+            if (v < u) {
                 semidom[u] = MIN(semidom[u], semidom[v]);
-            else
+            } else {
                 semidom[u] = MIN(semidom[u], semidom[least_semidom(v).from]);
+            }
         }
         vector_push_back(semidoms[semidom[u]], u);
 
@@ -149,10 +152,11 @@ static void dom_tree()
             uint64_t v    = vector_at(semidoms[u], i);
             uint64_t best = least_semidom(v).from;
 
-            if (semidom[best] >= u)
+            if (semidom[best] >= u) {
                 idom[v] = u;
-            else
+            } else {
                 idom[v] = best;
+            }
         }
 
         vector_foreach(graph[inverse_visit_time[u]], i) {
@@ -161,18 +165,22 @@ static void dom_tree()
 
             /* Predecessor unreachable from the entry (not visited by
                DFS). It does not constrain dominance. */
-            if (v == 0)
+            if (v == 0) {
                 continue;
+            }
 
-            if (parent_in_dfs_tree[v] == u)
+            if (parent_in_dfs_tree[v] == u) {
                 union_find[v] = u;
+            }
         }
     }
 
     /* Step 4: ??? */
-    for (uint64_t i = 1; i <= dfs_index; ++i)
-        if (idom[i] != semidom[i])
+    for (uint64_t i = 1; i <= dfs_index; ++i) {
+        if (idom[i] != semidom[i]) {
             idom[i]  = idom[idom[i]];
+        }
+    }
 }
 
 /* Put IR nodes to static array. Used in this specific dominator
@@ -184,11 +192,12 @@ static uint64_t dom_tree_fill(struct ir_node *it, struct ir_node **stmts)
     uint64_t cnt = 0;
 
     while (it) {
-        if (it->instr_idx >= MAX_VERTICES)
+        if (it->instr_idx >= MAX_VERTICES) {
             weak_fatal_error(
                 "Function is too large for dominator tree (%d statements max)",
                 MAX_VERTICES
             );
+        }
 
         stmts[it->instr_idx] = it;
 
@@ -246,8 +255,9 @@ void ir_dominance_frontier(struct ir_fn_decl *decl)
                     vector_push_back(runner->df, b);
 
                     /* Upper statement is reached. */
-                    if (runner == runner->idom)
+                    if (runner == runner->idom) {
                         break;
+                    }
 
                     runner = runner->idom;
                 }

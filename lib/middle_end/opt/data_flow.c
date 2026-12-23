@@ -94,8 +94,9 @@ typedef void (*sym_fn_t)(struct ir_sym *sym, void *arg);
 
 static void expr_syms(struct ir_node *ir, sym_fn_t fn, void *arg)
 {
-    if (!ir)
+    if (!ir) {
         return;
+    }
 
     switch (ir->type) {
     case IR_SYM:
@@ -109,8 +110,9 @@ static void expr_syms(struct ir_node *ir, sym_fn_t fn, void *arg)
     }
     case IR_FN_CALL: {
         struct ir_fn_call *call = ir->ir;
-        for (struct ir_node *arg_ = call->args; arg_; arg_ = arg_->next)
+        for (struct ir_node *arg_ = call->args; arg_; arg_ = arg_->next) {
             expr_syms(arg_, fn, arg);
+        }
         break;
     }
     default:
@@ -129,8 +131,9 @@ static void stmt_used_syms(struct ir_node *ir, sym_fn_t fn, void *arg)
         expr_syms(store->body, fn, arg);
 
         /* `*p = x` reads `p`. */
-        if (dst->deref)
+        if (dst->deref) {
             fn(dst, arg);
+        }
         break;
     }
     case IR_COND:
@@ -153,22 +156,25 @@ static void stmt_used_syms(struct ir_node *ir, sym_fn_t fn, void *arg)
 static void removable_add(struct ir_node *ir)
 {
     /* Arrays are accessed by address. */
-    if (ir->type != IR_ALLOCA)
+    if (ir->type != IR_ALLOCA) {
         return;
+    }
 
     struct ir_alloca *alloca = ir->ir;
 
     hashmap_put(&removable, alloca->idx, 1);
 
-    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0)
+    if (alloca->dt == D_T_INT && alloca->ptr_depth == 0) {
         hashmap_put(&ints, alloca->idx, 1);
+    }
 }
 
 static void removable_drop(struct ir_sym *sym, unused void *arg)
 {
     /* Accessed through memory, or read in a way SSA does not see. */
-    if (sym->deref || sym->addr_of || sym->ssa_idx == IR_NO_SSA_IDX)
+    if (sym->deref || sym->addr_of || sym->ssa_idx == IR_NO_SSA_IDX) {
         hashmap_remove(&removable, sym->idx);
+    }
 }
 
 static void removable_collect(struct ir_fn_decl *decl)
@@ -176,11 +182,13 @@ static void removable_collect(struct ir_fn_decl *decl)
     hashmap_reset_mixed(&removable, 256);
     hashmap_reset_mixed(&ints, 256);
 
-    for (struct ir_node *it = decl->args; it; it = it->next)
+    for (struct ir_node *it = decl->args; it; it = it->next) {
         removable_add(it);
+    }
 
-    for (struct ir_node *it = decl->body; it; it = it->next)
+    for (struct ir_node *it = decl->body; it; it = it->next) {
         removable_add(it);
+    }
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
         stmt_used_syms(it, removable_drop, NULL);
@@ -210,8 +218,9 @@ static bool expr_pure(struct ir_node *ir)
             if (bin->rhs->type != IR_IMM ||
                 imm->type != IMM_INT ||
                 imm->imm.__int == 0 ||
-                imm->imm.__int == -1)
+                imm->imm.__int == -1) {
                 return 0;
+            }
         }
 
         return expr_pure(bin->lhs) && expr_pure(bin->rhs);
@@ -224,8 +233,9 @@ static bool expr_pure(struct ir_node *ir)
 /* Store whose only effect is to define a version of a symbol. */
 static bool store_removable(struct ir_node *ir)
 {
-    if (ir->type != IR_STORE)
+    if (ir->type != IR_STORE) {
         return 0;
+    }
 
     struct ir_store *store = ir->ir;
     struct ir_sym   *dst   = store->idx->ir;
@@ -242,8 +252,9 @@ static void use_count(struct ir_sym *sym, unused void *arg)
     uint64_t key = 0;
     uint64_t cnt = 0;
 
-    if (sym->ssa_idx == IR_NO_SSA_IDX)
+    if (sym->ssa_idx == IR_NO_SSA_IDX) {
         return;
+    }
 
     key = ver_key(sym->idx, sym->ssa_idx);
     cnt = hashmap_get(&uses, key, &ok);
@@ -259,15 +270,17 @@ static void defs_collect(struct ir_fn_decl *decl)
             struct ir_store *store = it->ir;
             struct ir_sym   *dst   = store->idx->ir;
 
-            if (!dst->deref && dst->ssa_idx != IR_NO_SSA_IDX)
+            if (!dst->deref && dst->ssa_idx != IR_NO_SSA_IDX) {
                 hashmap_put(&defs, ver_key(dst->idx, dst->ssa_idx), (uint64_t) it);
+            }
         }
 
         if (it->type == IR_PHI) {
             struct ir_phi *phi = it->ir;
 
-            if (phi->ssa_idx != IR_NO_SSA_IDX)
+            if (phi->ssa_idx != IR_NO_SSA_IDX) {
                 hashmap_put(&defs, ver_key(phi->sym_idx, phi->ssa_idx), (uint64_t) it);
+            }
         }
     }
 }
@@ -288,8 +301,9 @@ static void phi_args(struct ir_phi *phi, sym_fn_t fn, void *arg)
  **********************************************/
 static void live_mark(struct ir_node *ir, ir_vector_t *w)
 {
-    if (!ir || hashmap_has(&live, (uint64_t) ir))
+    if (!ir || hashmap_has(&live, (uint64_t) ir)) {
         return;
+    }
 
     hashmap_put(&live, (uint64_t) ir, 1);
     vector_push_back(*w, ir);
@@ -300,13 +314,15 @@ static void live_mark_def(struct ir_sym *sym, void *w)
     bool     ok   = 0;
     uint64_t addr = 0;
 
-    if (sym->ssa_idx == IR_NO_SSA_IDX)
+    if (sym->ssa_idx == IR_NO_SSA_IDX) {
         return;
+    }
 
     addr = hashmap_get(&defs, ver_key(sym->idx, sym->ssa_idx), &ok);
 
-    if (ok)
+    if (ok) {
         live_mark((struct ir_node *) addr, w);
+    }
 }
 
 /* A statement is live if it has an effect besides defining a version
@@ -339,10 +355,11 @@ static void live_compute(struct ir_fn_decl *decl)
         struct ir_node *n = vector_back(w);
         vector_pop_back(w);
 
-        if (n->type == IR_PHI)
+        if (n->type == IR_PHI) {
             phi_args(n->ir, live_mark_def, &w);
-        else
+        } else {
             stmt_used_syms(n, live_mark_def, &w);
+        }
     }
 
     vector_free(w);
@@ -357,20 +374,23 @@ static void uses_collect(struct ir_fn_decl *decl)
     hashmap_reset_mixed(&uses, 256);
 
     for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (!hashmap_has(&live, (uint64_t) it))
+        if (!hashmap_has(&live, (uint64_t) it)) {
             continue;
+        }
 
-        if (it->type == IR_PHI)
+        if (it->type == IR_PHI) {
             phi_args(it->ir, use_count, NULL);
-        else
+        } else {
             stmt_used_syms(it, use_count, NULL);
+        }
     }
 }
 
 static uint64_t uses_of(struct ir_sym *sym)
 {
-    if (sym->ssa_idx == IR_NO_SSA_IDX)
+    if (sym->ssa_idx == IR_NO_SSA_IDX) {
         return UINT64_MAX;
+    }
 
     bool     ok  = 0;
     uint64_t cnt = hashmap_get(&uses, ver_key(sym->idx, sym->ssa_idx), &ok);
@@ -410,8 +430,9 @@ static void unreachable_remove(struct ir_fn_decl *decl)
     hashmap_t       seen = {0};
     struct ir_node *it   = decl->body;
 
-    if (!it)
+    if (!it) {
         return;
+    }
 
     hashmap_reset_mixed(&seen, 256);
     reachable_mark(decl->body, &seen);
@@ -425,8 +446,9 @@ static void unreachable_remove(struct ir_fn_decl *decl)
         if (!hashmap_has(&seen, (uint64_t) it) &&
             it->type != IR_ALLOCA &&
             it->type != IR_ALLOCA_ARRAY &&
-            it->type != IR_RET)
+            it->type != IR_RET) {
             stmt_remove(decl, it);
+        }
 
         it = next;
     }
@@ -465,13 +487,15 @@ static struct ir_node *only_successor(struct ir_node *def)
     struct ir_node *it = def;
 
     do {
-        if (it->cfg.succs.count != 1)
+        if (it->cfg.succs.count != 1) {
             return NULL;
+        }
 
         it = vector_at(it->cfg.succs, 0);
 
-        if (it->cfg.preds.count != 1)
+        if (it->cfg.preds.count != 1) {
             return NULL;
+        }
     } while (it->type == IR_ALLOCA);
 
     return it->type == IR_PHI ? NULL : it;
@@ -479,8 +503,9 @@ static struct ir_node *only_successor(struct ir_node *def)
 
 static bool is_version(struct ir_node *ir, struct ir_sym *of)
 {
-    if (!ir || ir->type != IR_SYM)
+    if (!ir || ir->type != IR_SYM) {
         return 0;
+    }
 
     struct ir_sym *sym = ir->ir;
 
@@ -503,8 +528,9 @@ static bool forward_into(
     case IR_STORE: {
         struct ir_store *store = use->ir;
 
-        if (((struct ir_sym *) store->idx->ir)->deref)
+        if (((struct ir_sym *) store->idx->ir)->deref) {
             return 0;
+        }
 
         /* Plain copy, any value fits. */
         if (is_version(store->body, def)) {
@@ -597,23 +623,26 @@ static bool forward(struct ir_fn_decl *decl)
         struct ir_sym   *dst   = NULL;
         struct ir_node  *use   = NULL;
 
-        if (!store_removable(it))
+        if (!store_removable(it)) {
             goto next;
+        }
 
         store = it->ir;
         dst   = store->idx->ir;
 
         if (uses_of(dst) != 1 ||
             !hashmap_has(&ints, dst->idx) ||
-            !int_valued(store->body))
+            !int_valued(store->body)) {
             goto next;
+        }
 
         use = only_successor(it);
 
         /* Only reads by live statements are counted, so the single
            counted read is in `use` only if `use` is live. */
-        if (!use || !hashmap_has(&live, (uint64_t) use))
+        if (!use || !hashmap_has(&live, (uint64_t) use)) {
             goto next;
+        }
 
         /* The value moves to `use`; `it` defines a version nobody
            reads now and is removed. */
@@ -656,8 +685,9 @@ static void dead_remove(struct ir_fn_decl *decl)
         struct ir_node *next = it->next;
 
         if ((it->type == IR_PHI || it->type == IR_STORE) &&
-            !hashmap_has(&live, (uint64_t) it))
+            !hashmap_has(&live, (uint64_t) it)) {
             stmt_remove(decl, it);
+        }
 
         it = next;
     }
@@ -671,8 +701,9 @@ static void dead_remove(struct ir_fn_decl *decl)
             hashmap_put(&referenced, ((struct ir_sym *) store->idx->ir)->idx, 1);
         }
 
-        if (it->type == IR_PHI)
+        if (it->type == IR_PHI) {
             hashmap_put(&referenced, ((struct ir_phi *) it->ir)->sym_idx, 1);
+        }
 
         stmt_used_syms(it, referenced_add, &referenced);
     }
@@ -685,8 +716,9 @@ static void dead_remove(struct ir_fn_decl *decl)
             struct ir_alloca *alloca = it->ir;
 
             if (hashmap_has(&removable, alloca->idx) &&
-                !hashmap_has(&referenced, alloca->idx))
+                !hashmap_has(&referenced, alloca->idx)) {
                 stmt_remove(decl, it);
+            }
         }
 
         /* An array is accessed only through its symbol, so nobody
@@ -694,8 +726,9 @@ static void dead_remove(struct ir_fn_decl *decl)
         if (it->type == IR_ALLOCA_ARRAY) {
             struct ir_alloca_array *alloca = it->ir;
 
-            if (!hashmap_has(&referenced, alloca->idx))
+            if (!hashmap_has(&referenced, alloca->idx)) {
                 stmt_remove(decl, it);
+            }
         }
 
         it = next;
@@ -711,8 +744,9 @@ static struct ir_node *real_next(struct ir_node *ir)
 {
     struct ir_node *it = ir->next;
 
-    while (it && it->type == IR_PHI)
+    while (it && it->type == IR_PHI) {
         it = it->next;
+    }
 
     return it;
 }
@@ -724,8 +758,9 @@ static struct ir_node *jump_chain_end(struct ir_node *target)
     for (int i = 0; i < 64 && target->type == IR_JUMP; ++i) {
         struct ir_jump *jump = target->ir;
 
-        if (jump->target == target)
+        if (jump->target == target) {
             break;
+        }
 
         target = jump->target;
     }
@@ -759,8 +794,9 @@ static void jumps_simplify(struct ir_fn_decl *decl)
                 changed      = 1;
             }
 
-            if (jump->target == real_next(it))
+            if (jump->target == real_next(it)) {
                 stmt_remove(decl, it);
+            }
         }
 
         if (it->type == IR_COND) {
@@ -773,8 +809,9 @@ static void jumps_simplify(struct ir_fn_decl *decl)
                 changed          = 1;
             }
 
-            if (cond->target == real_next(it) && expr_pure(cond->cond))
+            if (cond->target == real_next(it) && expr_pure(cond->cond)) {
                 stmt_remove(decl, it);
+            }
         }
 
         it = next;
@@ -787,15 +824,17 @@ static void jumps_simplify(struct ir_fn_decl *decl)
 static bool ssa_computed(struct ir_fn_decl *decl)
 {
     for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (it->type == IR_PHI)
+        if (it->type == IR_PHI) {
             return 1;
+        }
 
         if (it->type == IR_STORE) {
             struct ir_store *store = it->ir;
             struct ir_sym   *sym   = store->idx->ir;
 
-            if (!sym->deref && sym->ssa_idx != IR_NO_SSA_IDX)
+            if (!sym->deref && sym->ssa_idx != IR_NO_SSA_IDX) {
                 return 1;
+            }
         }
     }
 
@@ -804,8 +843,9 @@ static bool ssa_computed(struct ir_fn_decl *decl)
 
 static void ir_opt_data_flow_fn_decl(struct ir_fn_decl *decl)
 {
-    if (!ssa_computed(decl))
+    if (!ssa_computed(decl)) {
         return;
+    }
 
     unreachable_remove(decl);
     removable_collect(decl);
@@ -831,6 +871,18 @@ void ir_opt_data_flow(struct ir_unit *ir)
     hashmap_destroy(&ints);
     hashmap_destroy(&live);
 
-    if (changed)
+    if (changed) {
         ir_ssa_restore(ir);
+    }
 }
+
+/*
+I'm always goin thru the model
+Get defiled, to make it
+Pullin out bottles of faces
+You gotta have it, to fake it
+And every line that I crossed
+I've always learned to embrace it
+So burning bodies in basements
+And seein death on their faces
+*/
