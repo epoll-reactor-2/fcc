@@ -30,6 +30,8 @@ struct ast_storage_decl {
 struct ast_storage {
     uint64_t         scope_depth;
     hashmap_t        scopes;
+    vector_t(struct ast_storage_decl *)
+                     decls;
 };
 
 typedef vector_t(struct ast_storage_decl *) ast_storage_decl_array_t;

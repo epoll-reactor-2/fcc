@@ -1,5 +1,5 @@
-//W<22:5>: Variable `arr` written, but never read
 //W<27:5>: Variable `j` written, but never read
+//W<22:5>: Variable `arr` written, but never read
 void f(long *q) {
     long *p = q;
     p[1] = 5;

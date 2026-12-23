@@ -8,6 +8,7 @@
 #include "util/alloc.h"
 #include "util/crc32.h"
 #include "util/hashmap.h"
+#include "util/vector.h"
 #include <assert.h>
 #include <string.h>
 
@@ -39,37 +40,27 @@ void ast_storage_start_scope(struct ast_storage *s)
 
 void ast_storage_end_scope(struct ast_storage *s)
 {
-    vector_t(uint64_t) keys = {0};
+    while (vector_size(s->decls) > 0) {
+        struct ast_storage_decl *decl = vector_back(s->decls);
 
-    /* Hashmap is not modified while iterating. */
-    hashmap_foreach(&s->scopes, k, v) {
-        struct ast_storage_decl *decl = (struct ast_storage_decl *) v;
-        if (decl->depth == s->scope_depth)
-            vector_push_back(keys, k);
-    }
+        if (decl->depth != s->scope_depth) {
+            break;
+        }
 
-    vector_foreach(keys, i) {
-        uint64_t                 k     = vector_at(keys, i);
-        bool                     ok    = 0;
-        struct ast_storage_decl *decl  = (struct ast_storage_decl *) hashmap_get(&s->scopes, k, &ok);
+        vector_pop_back(s->decls);
+
+        uint64_t hash = crc32_string(decl->name);
         struct ast_storage_decl *outer = decl->shadowed;
 
-        /* Several declarations in one scope may hide each other. */
-        while (outer && outer->depth == s->scope_depth) {
-            struct ast_storage_decl *next = outer->shadowed;
-            weak_free(outer);
-            outer = next;
+        if (outer) {
+            hashmap_put(&s->scopes, hash, (uint64_t) outer);
+        } else {
+            hashmap_remove(&s->scopes, hash);
         }
 
         weak_free(decl);
-
-        if (outer)
-            hashmap_put(&s->scopes, k, (uint64_t) outer);
-        else
-            hashmap_remove(&s->scopes, k);
     }
 
-    vector_free(keys);
     --s->scope_depth;
 }
 
@@ -99,6 +90,7 @@ void ast_storage_push_typed(
     decl->shadowed = ok ? (struct ast_storage_decl *) prev : NULL;
 
     hashmap_put(&s->scopes, crc32_string(var_name), (uint64_t) decl);
+    vector_push_back(s->decls, decl);
 }
 
 struct ast_storage_decl *ast_storage_lookup(struct ast_storage *s, const char *var_name)
@@ -107,13 +99,15 @@ struct ast_storage_decl *ast_storage_lookup(struct ast_storage *s, const char *v
     bool ok       = 0;
     int64_t addr  = hashmap_get(&s->scopes, hash, &ok);
 
-    if (!ok || addr == 0)
+    if (!ok || addr == 0) {
         return NULL;
+    }
 
     struct ast_storage_decl *decl = (struct ast_storage_decl *) addr;
 
-    if (decl->depth > s->scope_depth)
+    if (decl->depth > s->scope_depth) {
         return NULL;
+    }
 
     return decl;
 }
@@ -136,10 +130,18 @@ void ast_storage_add_write_use(struct ast_storage *s, const char *var_name)
 
 void ast_storage_current_scope_uses(struct ast_storage *s, ast_storage_decl_array_t *out_set)
 {
-    hashmap_foreach(&s->scopes, k, v) {
-        (void) k;
-        struct ast_storage_decl *decl = (struct ast_storage_decl *) v;
-        if (decl->depth == s->scope_depth)
+    vector_foreach_back(s->decls, i) {
+        struct ast_storage_decl *decl = vector_at(s->decls, i);
+
+        if (decl->depth != s->scope_depth) {
+            break;
+        }
+
+        bool ok = false;
+        uint64_t current = hashmap_get(&s->scopes, crc32_string(decl->name), &ok);
+
+        if (ok && current == (uint64_t) decl) {
             vector_push_back(*out_set, decl);
+        }
     }
 }
