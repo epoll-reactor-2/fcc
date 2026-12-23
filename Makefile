@@ -13,7 +13,7 @@ CC                  ?= gcc
 LD                  ?= ld
 \t                  := $(info)	$(info)
 
-DEBUG_BUILD          := 0
+DEBUG_BUILD          := 1
 SANITIZE             := 0
 
 USE_LOG              := 0
