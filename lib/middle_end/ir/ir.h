@@ -153,6 +153,8 @@ struct ir_node {
     /** Used by register allocator. */
     int                 claimed_reg;
     int                 line_no;
+
+    ir_vector_t         jump_refs;
 };
 
 /** All information contained about processed file.

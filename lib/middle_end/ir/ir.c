@@ -369,8 +369,9 @@ static void ir_cond_cleanup(struct ir_cond *ir)
 
 static void ir_ret_cleanup(struct ir_ret *ir)
 {
-    if (ir->body)
+    if (ir->body) {
         ir_node_cleanup(ir->body);
+    }
 }
 
 static void ir_type_decl_cleanup(struct ir_type_decl *ir)
@@ -426,26 +427,36 @@ void ir_node_cleanup(struct ir_node *ir)
     case IR_MEMBER: /* Fall through. */
         /* Nothing to clean except ir->ir itself. */
         break;
-    case IR_PHI:          weak_free(((struct ir_phi *) ir->ir)->args); break;
-    case IR_STRING:       ir_string_cleanup(ir->ir); break;
-    case IR_ADDR:         weak_free(((struct ir_addr *) ir->ir)->name); break;
-    case IR_STORE:        ir_store_cleanup(ir->ir); break;
-    case IR_BIN:          ir_bin_cleanup(ir->ir); break;
-    case IR_COND:         ir_cond_cleanup(ir->ir); break;
-    case IR_RET:          ir_ret_cleanup(ir->ir); break;
-    case IR_TYPE_DECL:    ir_type_decl_cleanup(ir->ir); break;
+    case IR_STRING:
+        ir_string_cleanup(ir->ir); break;
+    case IR_STORE:
+        ir_store_cleanup(ir->ir); break;
+    case IR_BIN:
+        ir_bin_cleanup(ir->ir); break;
+    case IR_COND:
+        ir_cond_cleanup(ir->ir); break;
+    case IR_RET:
+        ir_ret_cleanup(ir->ir); break;
+    case IR_TYPE_DECL:
+        ir_type_decl_cleanup(ir->ir); break;
     case IR_FN_DECL:
         ir_fn_decl_cleanup(ir->ir); break;
     case IR_FN_CALL:
         ir_fn_call_cleanup(ir->ir); break;
+    case IR_PHI:
+        weak_free(((struct ir_phi *) ir->ir)->args); break;
+    case IR_ADDR:
+        weak_free(((struct ir_addr *) ir->ir)->name); break;
     default:
         weak_unreachable("Unknown IR type (numeric: %d).", ir->type);
     }
 
-    if (ir->idom_back.count > 0 || ir->idom)
+    if (ir->idom_back.count > 0 || ir->idom) {
         ir_dominator_tree_changed();
+    }
     vector_clear(ir->idom_back);
     vector_clear(ir->ddg_stmts);
+    vector_clear(ir->jump_refs);
     vector_clear(ir->df);
     weak_free(ir->ir);
     weak_free(ir);
@@ -471,8 +482,9 @@ void ir_unit_cleanup(struct ir_unit *ir)
 
     for (uint64_t i = 0; i < ir->globals_count; ++i) {
         struct ir_global *g = &ir->globals[i];
-        for (uint64_t j = 0; j < g->relocs_count; ++j)
+        for (uint64_t j = 0; j < g->relocs_count; ++j) {
             weak_free(g->relocs[j].sym);
+        }
         weak_free(g->relocs);
         weak_free(g->data);
         weak_free(g->name);

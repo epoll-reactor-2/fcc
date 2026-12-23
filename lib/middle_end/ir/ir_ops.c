@@ -12,14 +12,17 @@ struct ir_node *ir_remove(struct ir_node *ir, struct ir_node **list_head)
 {
     struct ir_node *next = ir->next;
 
-    if (ir->prev)
+    if (ir->prev) {
         ir->prev->next = ir->next;
+    }
 
-    if (ir->next)
+    if (ir->next) {
         ir->next->prev = ir->prev;
+    }
 
-    if (ir == *list_head)
+    if (ir == *list_head) {
         *list_head = next;
+    }
 
     /* We don't clear the IR value since it is spread
        across DDG/CFG arrays. After IR processing will
@@ -29,30 +32,30 @@ struct ir_node *ir_remove(struct ir_node *ir, struct ir_node **list_head)
 }
 
 /* Jumps and conditions landing on `from` land on `to` instead. */
-static void jumps_retarget(
-    struct ir_fn_decl *decl,
-    struct ir_node    *from,
-    struct ir_node    *to
-) {
-    for (struct ir_node *it = decl->body; it; it = it->next) {
-        if (it->type == IR_JUMP) {
-            struct ir_jump *jump = it->ir;
-
-            if (jump->target == from) {
-                jump->target = to;
-                jump->idx    = to->instr_idx;
-            }
+static void jumps_retarget(struct ir_node *from, struct ir_node *to)
+{
+    vector_foreach(from->jump_refs, i) {
+        struct ir_node *ref = vector_at(from->jump_refs, i);
+        switch (ref->type) {
+        case IR_JUMP: {
+            struct ir_jump *jump = ref->ir;
+            jump->target = to;
+            jump->idx = to->instr_idx;
+            break;
         }
-
-        if (it->type == IR_COND) {
-            struct ir_cond *cond = it->ir;
-
-            if (cond->target == from) {
-                cond->target     = to;
-                cond->goto_label = to->instr_idx;
-            }
+        case IR_COND: {
+            struct ir_cond *cond = ref->ir;
+            cond->target = to;
+            cond->goto_label = to->instr_idx;
+            break;
         }
+        default:
+            break;
+        }
+        vector_push_back(to->jump_refs, ref);
     }
+
+    vector_clear(from->jump_refs);
 }
 
 struct ir_node *ir_stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
@@ -66,7 +69,7 @@ struct ir_node *ir_stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
     }
 
     if (to) {
-        jumps_retarget(decl, ir, to);
+        jumps_retarget(ir, to);
     }
 
     return ir_remove(ir, &decl->body);
@@ -80,18 +83,20 @@ void ir_stmt_replace(
     new->prev = old->prev;
     new->next = old->next;
 
-    if (old->prev)
+    if (old->prev) {
         old->prev->next = new;
-    else
+    } else {
         decl->body = new;
+    }
 
-    if (old->next)
+    if (old->next) {
         old->next->prev = new;
+    }
 
     new->instr_idx = old->instr_idx;
     memcpy(&new->meta, &old->meta, sizeof (new->meta));
 
-    jumps_retarget(decl, old, new);
+    jumps_retarget(old, new);
 
     old->prev = NULL;
     old->next = NULL;

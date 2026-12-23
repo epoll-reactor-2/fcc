@@ -2238,6 +2238,7 @@ really_inline static void link_stmt_map(hashmap_t *stmt_map, struct ir_node *ir)
         /* Clear all CFG information. */
         vector_free(ir->cfg.preds);
         vector_free(ir->cfg.succs);
+        vector_free(ir->jump_refs);
         ir = ir->next;
     }
 }
@@ -2260,6 +2261,7 @@ really_inline static void link_jmp(hashmap_t *stmt_map, struct ir_node *stmt)
     ir_vector_t *prevs = &jump->target->cfg.preds;
     vector_push_back(stmt->cfg.succs, jump->target);
     vector_push_back(*prevs, stmt);
+    vector_push_back(jump->target->jump_refs, stmt);
 }
 
 /* Return statement cannot have control flow successors.
@@ -2294,6 +2296,7 @@ really_inline static void link_cond(hashmap_t *stmt_map, struct ir_node *stmt)
 
     ir_vector_t *prevs = &cond->target->cfg.preds;
     vector_push_back(*prevs, stmt);
+    vector_push_back(cond->target->jump_refs, stmt);
 }
 
 really_inline static void link_stmt(struct ir_node *stmt)
