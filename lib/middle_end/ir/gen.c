@@ -10,6 +10,7 @@
 #include "front_end/ast/ast_type.h"
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/storage.h"
 #include "util/crc32.h"
 #include "util/diagnostic.h"
@@ -2258,9 +2259,9 @@ really_inline static void link_jmp(hashmap_t *stmt_map, struct ir_node *stmt)
     struct ir_jump *jump = stmt->ir;
     jump->target = link_target(stmt_map, jump->idx);
 
-    ir_vector_t *prevs = &jump->target->cfg.preds;
+    ir_vector_t *preds = &jump->target->cfg.preds;
     vector_push_back(stmt->cfg.succs, jump->target);
-    vector_push_back(*prevs, stmt);
+    vector_push_back(*preds, stmt);
     vector_push_back(jump->target->jump_refs, stmt);
 }
 
@@ -2291,8 +2292,22 @@ really_inline static void link_cond(hashmap_t *stmt_map, struct ir_node *stmt)
     uint64_t to = cond->goto_label;
     cond->target = link_target(stmt_map, to);
 
-    vector_push_back(stmt->cfg.succs, cond->target);
-    vector_push_back(stmt->cfg.succs, stmt->next);
+    /* Condition's successor could point to nowhere if placed as
+       last IR statement in the function.
+
+       Example:
+       void f() {
+           ...
+           do {
+               ...
+           } while (0); // ir_cond is a last statement in the program.
+       }*/
+    if (cond->target) {
+        vector_push_back(stmt->cfg.succs, cond->target);
+    }
+    if (stmt->next) {
+        vector_push_back(stmt->cfg.succs, stmt->next);
+    }
 
     ir_vector_t *prevs = &cond->target->cfg.preds;
     vector_push_back(*prevs, stmt);

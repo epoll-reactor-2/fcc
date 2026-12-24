@@ -58,24 +58,27 @@ static void vector_replace_node(
     struct ir_node *to
 ) {
     vector_foreach(*v, i) {
-        if (vector_at(*v, i) == from)
+        if (vector_at(*v, i) == from) {
             v->data[i] = to;
+        }
     }
 }
 
 static void vector_remove_node(ir_vector_t *v, struct ir_node *n)
 {
     vector_foreach_back(*v, i) {
-        if (vector_at(*v, i) == n)
+        if (vector_at(*v, i) == n) {
             vector_erase(*v, i);
+        }
     }
 }
 
 static bool vector_has_node(ir_vector_t *v, struct ir_node *n)
 {
     vector_foreach(*v, i) {
-        if (vector_at(*v, i) == n)
+        if (vector_at(*v, i) == n) {
             return 1;
+        }
     }
 
     return 0;
@@ -112,24 +115,26 @@ static void defs_collect(struct ir_fn_decl *decl, hashmap_t *out)
             if (store->idx->type == IR_SYM) {
                 struct ir_sym *sym = store->idx->ir;
 
-                if (sym->ssa_idx != IR_NO_SSA_IDX)
+                if (sym->ssa_idx != IR_NO_SSA_IDX) {
                     hashmap_put(
                         out,
                         def_key(sym->idx, sym->ssa_idx),
                         (uint64_t) it
                     );
+                }
             }
             break;
         }
         case IR_PHI: {
             struct ir_phi *phi = it->ir;
 
-            if (phi->ssa_idx != IR_NO_SSA_IDX)
+            if (phi->ssa_idx != IR_NO_SSA_IDX) {
                 hashmap_put(
                     out,
                     def_key(phi->sym_idx, phi->ssa_idx),
                     (uint64_t) it
                 );
+            }
             break;
         }
         default:
@@ -173,8 +178,9 @@ static struct ir_node *def_of(hashmap_t *defs, struct ir_sym *sym)
     /* A symbol without a version is never stored to: a function
        parameter, or a variable which is only declared. Such a value
        cannot change inside a loop. */
-    if (sym->ssa_idx == IR_NO_SSA_IDX)
+    if (sym->ssa_idx == IR_NO_SSA_IDX) {
         return NULL;
+    }
 
     addr = hashmap_get(defs, def_key(sym->idx, sym->ssa_idx), &ok);
 
@@ -190,15 +196,17 @@ static struct ir_node *def_of(hashmap_t *defs, struct ir_sym *sym)
    another name, which this pass does not track. */
 static void aliased_collect_expr(struct ir_node *ir, hashmap_t *out)
 {
-    if (!ir)
+    if (!ir) {
         return;
+    }
 
     switch (ir->type) {
     case IR_SYM: {
         struct ir_sym *sym = ir->ir;
 
-        if (sym->deref || sym->addr_of)
+        if (sym->deref || sym->addr_of) {
             hashmap_put(out, sym->idx, 1);
+        }
         break;
     }
     case IR_BIN: {
@@ -270,8 +278,9 @@ static uint64_t max_instr_idx(struct ir_fn_decl *decl)
     uint64_t        max = 0;
 
     while (it) {
-        if (it->instr_idx > max)
+        if (it->instr_idx > max) {
             max = it->instr_idx;
+        }
         it = it->next;
     }
 
@@ -319,8 +328,9 @@ static void loop_collect(
    besides producing a value. */
 static bool expr_hoistable(struct ir_node *ir, hashmap_t *aliased)
 {
-    if (!ir)
+    if (!ir) {
         return 0;
+    }
 
     switch (ir->type) {
     case IR_IMM:
@@ -328,8 +338,9 @@ static bool expr_hoistable(struct ir_node *ir, hashmap_t *aliased)
     case IR_SYM: {
         struct ir_sym *sym = ir->ir;
 
-        if (sym->deref || sym->addr_of)
+        if (sym->deref || sym->addr_of) {
             return 0;
+        }
 
         return !hashmap_has(aliased, sym->idx);
     }
@@ -341,8 +352,9 @@ static bool expr_hoistable(struct ir_node *ir, hashmap_t *aliased)
            previously did not. That is unobservable for arithmetic
            which cannot fail, but division and remainder can raise,
            so they stay inside the loop. */
-        if (bin->op == TOK_SLASH || bin->op == TOK_MOD)
+        if (bin->op == TOK_SLASH || bin->op == TOK_MOD) {
             return 0;
+        }
 
         return expr_hoistable(bin->lhs, aliased)
             && expr_hoistable(bin->rhs, aliased);
@@ -360,8 +372,9 @@ static bool expr_invariant(
     hashmap_t      *defs,
     bool           *in_loop
 ) {
-    if (!ir)
+    if (!ir) {
         return 0;
+    }
 
     switch (ir->type) {
     case IR_IMM:
@@ -502,7 +515,7 @@ static bool dst_sound_in_loop(
     struct ir_fn_decl *decl,
     struct ir_node    *def,
     uint64_t           sym_idx,
-    bool              *in_loop
+    const bool        *in_loop
 ) {
     struct ir_node *it = decl->body;
 
@@ -514,13 +527,15 @@ static bool dst_sound_in_loop(
                 if (store->idx->type == IR_SYM) {
                     struct ir_sym *sym = store->idx->ir;
 
-                    if (sym->idx == sym_idx)
+                    if (sym->idx == sym_idx) {
                         return 0;
+                    }
                 }
             }
 
-            if (stmt_uses_sym(it, sym_idx) && !ir_dominates(def, it))
+            if (stmt_uses_sym(it, sym_idx) && !ir_dominates(def, it)) {
                 return 0;
+            }
         }
 
         it = it->next;
@@ -539,16 +554,18 @@ static bool expr_reads_merged(
     struct ir_node *def,
     hashmap_t      *defs
 ) {
-    if (!ir)
+    if (!ir) {
         return 0;
+    }
 
     switch (ir->type) {
     case IR_SYM: {
         struct ir_sym  *sym = ir->ir;
         struct ir_node *got = NULL;
 
-        if (sym->idx != sym_idx)
+        if (sym->idx != sym_idx) {
             return 0;
+        }
 
         got = def_of(defs, sym);
 
@@ -563,9 +580,11 @@ static bool expr_reads_merged(
     case IR_FN_CALL: {
         struct ir_fn_call *call = ir->ir;
 
-        for (struct ir_node *arg = call->args; arg; arg = arg->next)
-            if (expr_reads_merged(arg, sym_idx, def, defs))
+        for (struct ir_node *arg = call->args; arg; arg = arg->next) {
+            if (expr_reads_merged(arg, sym_idx, def, defs)) {
                 return 1;
+            }
+        }
 
         return 0;
     }
@@ -591,13 +610,14 @@ static bool dst_dead_outside_loop(
     struct ir_node    *def,
     uint64_t           sym_idx,
     hashmap_t         *defs,
-    bool              *in_loop
+    const bool        *in_loop
 ) {
     for (struct ir_node *it = decl->body; it; it = it->next) {
         struct ir_node *expr[2] = {0};
 
-        if (in_loop[it->instr_idx])
+        if (in_loop[it->instr_idx]) {
             continue;
+        }
 
         switch (it->type) {
         case IR_STORE: {
@@ -622,9 +642,11 @@ static bool dst_dead_outside_loop(
             break;
         }
 
-        for (int i = 0; i < 2; ++i)
-            if (expr_reads_merged(expr[i], sym_idx, def, defs))
+        for (int i = 0; i < 2; ++i) {
+            if (expr_reads_merged(expr[i], sym_idx, def, defs)) {
                 return 0;
+            }
+        }
     }
 
     return 1;
@@ -643,35 +665,41 @@ static bool stmt_invariant(
     struct ir_store *store = NULL;
     struct ir_sym   *dst   = NULL;
 
-    if (ir == header)
+    if (ir == header) {
         return 0;
+    }
 
     /* A declaration computes nothing, so it is invariant by itself.
        Moving it out matters twice over: it lets the definitions which
        use the slot follow, and the interpreter reserves a fresh slot
        on every execution (see push()), so a declaration left inside a
        loop consumes stack proportional to the iteration count. */
-    if (ir->type == IR_ALLOCA)
+    if (ir->type == IR_ALLOCA) {
         return stmt_movable(ir, latch, in_loop);
+    }
 
-    if (ir->type != IR_STORE)
+    if (ir->type != IR_STORE) {
         return 0;
+    }
 
     store = ir->ir;
 
-    if (store->idx->type != IR_SYM)
+    if (store->idx->type != IR_SYM) {
         return 0;
+    }
 
     dst = store->idx->ir;
 
     /* Without a version we cannot prove single assignment, which the
        whole reasoning of this pass rests on. This is also what makes
        the optimization a no-op when SSA was not computed. */
-    if (dst->ssa_idx == IR_NO_SSA_IDX)
+    if (dst->ssa_idx == IR_NO_SSA_IDX) {
         return 0;
+    }
 
-    if (dst->deref || dst->addr_of || hashmap_has(aliased, dst->idx))
+    if (dst->deref || dst->addr_of || hashmap_has(aliased, dst->idx)) {
         return 0;
+    }
 
     /* The declaration of the symbol must already be in scope in the
        preheader. A declaration still inside the loop is hoisted on
@@ -684,24 +712,29 @@ static bool stmt_invariant(
         if (ok) {
             struct ir_node *alloca = (struct ir_node *) addr;
 
-            if (in_loop[alloca->instr_idx])
+            if (in_loop[alloca->instr_idx]) {
                 return 0;
+            }
         }
     }
 
-    if (!expr_hoistable(store->body, aliased))
+    if (!expr_hoistable(store->body, aliased)) {
         return 0;
+    }
 
-    if (!expr_invariant(store->body, defs, in_loop))
+    if (!expr_invariant(store->body, defs, in_loop)) {
         return 0;
+    }
 
     /* Position checks are cheap, scans of the whole function below
        are done only for statements which may move. */
-    if (!stmt_movable(ir, latch, in_loop))
+    if (!stmt_movable(ir, latch, in_loop)) {
         return 0;
+    }
 
-    if (!dst_sound_in_loop(decl, ir, dst->idx, in_loop))
+    if (!dst_sound_in_loop(decl, ir, dst->idx, in_loop)) {
         return 0;
+    }
 
     return dst_dead_outside_loop(decl, ir, dst->idx, defs, in_loop);
 }
@@ -709,46 +742,76 @@ static bool stmt_invariant(
 /**********************************************
  **              Transformation              **
  **********************************************/
-/* Detach `ir` from the IR list, the CFG and the dominator tree.
-   Its control flow predecessor is connected to its successor, and
-   the nodes it immediately dominated are given to its own immediate
-   dominator. */
-/* Jumps and conditions which used to land on `from` land on `to`.
-   Both the index and the resolved pointer are updated, so the IR
-   stays consistent for the dump and for any later pass. */
+
+static void jump_unref(struct ir_node *target, struct ir_node *ref)
+{
+    for (uint64_t i = 0; i < target->jump_refs.count; ) {
+        if (vector_at(target->jump_refs, i) == ref) {
+            vector_at(target->jump_refs, i) = vector_back(target->jump_refs);
+            vector_pop_back(target->jump_refs);
+        } else {
+            ++i;
+        }
+    }
+}
+
+static void jump_retarget(
+    struct ir_node *ref,
+    struct ir_node *from,
+    struct ir_node *to
+) {
+    if (from == to) {
+        return;
+    }
+
+    jump_unref(from, ref);
+    vector_push_back(to->jump_refs, ref);
+
+    switch (ref->type) {
+    case IR_JUMP: {
+        struct ir_jump *jump = ref->ir;
+        jump->target = to;
+        jump->idx = to->instr_idx;
+        break;
+    }
+    case IR_COND: {
+        struct ir_cond *cond = ref->ir;
+        cond->target = to;
+        cond->goto_label = to->instr_idx;
+        break;
+    }
+    default:
+        __builtin_unreachable();
+    }
+}
+
 static void jumps_retarget(
     struct ir_fn_decl *decl,
-    struct ir_node    *from,
-    struct ir_node    *to
+    struct ir_node *from,
+    struct ir_node *to
 ) {
-    struct ir_node *it = decl->body;
-
-    /* Phi nodes carry an instruction index which does not denote a
-       position in the list, so they are never jump targets. Land on
-       the first real statement instead, the way the generated jumps
-       around a phi chain already do. */
-    while (to && to->type == IR_PHI)
+    while (to && to->type == IR_PHI) {
         to = to->next;
+    }
 
-    if (!to)
+    if (!to || from == to) {
         return;
+    }
+
+    struct ir_node *it = decl->body;
 
     while (it) {
         if (it->type == IR_JUMP) {
             struct ir_jump *jump = it->ir;
 
             if (jump->target == from) {
-                jump->target = to;
-                jump->idx    = to->instr_idx;
+                jump_retarget(it, from, to);
             }
-        }
-
-        if (it->type == IR_COND) {
+        } else if (it->type == IR_COND) {
             struct ir_cond *cond = it->ir;
 
             if (cond->target == from) {
-                cond->target     = to;
-                cond->goto_label = to->instr_idx;
+                jump_retarget(it, from, to);
             }
         }
 
@@ -770,13 +833,15 @@ static void stmt_detach(struct ir_fn_decl *decl, struct ir_node *ir)
         vector_foreach(ir->idom_back, i) {
             struct ir_node *child = vector_at(ir->idom_back, i);
 
-            if (child == ir)
+            if (child == ir) {
                 continue;
+            }
 
             child->idom = idom;
 
-            if (!vector_has_node(&idom->idom_back, child))
+            if (!vector_has_node(&idom->idom_back, child)) {
                 vector_push_back(idom->idom_back, child);
+            }
         }
 
         vector_remove_node(&idom->idom_back, ir);
@@ -790,8 +855,9 @@ static void stmt_detach(struct ir_fn_decl *decl, struct ir_node *ir)
 
         vector_replace_node(&p->cfg.succs, ir, next);
 
-        if (!vector_has_node(&next->cfg.preds, p))
+        if (!vector_has_node(&next->cfg.preds, p)) {
             vector_push_back(next->cfg.preds, p);
+        }
     }
 
     vector_remove_node(&next->cfg.preds, ir);
@@ -829,17 +895,19 @@ static void stmt_attach_preheader(
     ir->next = header;
     header->prev = ir;
 
-    if (h_prev)
+    if (h_prev) {
         h_prev->next = ir;
-    else
+    } else {
         decl->body = ir;
+    }
 
     /* CFG: take over the predecessors which are not part of the loop. */
     vector_foreach(header->cfg.preds, i) {
         struct ir_node *p = vector_at(header->cfg.preds, i);
 
-        if (!in_loop[p->instr_idx])
+        if (!in_loop[p->instr_idx]) {
             vector_push_back(entry, p);
+        }
     }
 
     vector_foreach(entry, i) {
@@ -914,8 +982,9 @@ static uint64_t loop_hoist(
                 again = 1;
             }
 
-            if (last)
+            if (last) {
                 break;
+            }
 
             it = next;
         }
@@ -952,8 +1021,9 @@ static uint64_t ir_opt_motion_fn_decl(struct ir_fn_decl *decl)
                 struct ir_node *succ = vector_at(it->cfg.succs, i);
                 uint64_t        got  = 0;
 
-                if (succ == it || !ir_dominates(succ, it))
+                if (succ == it || !ir_dominates(succ, it)) {
                     continue;
+                }
 
                 memset(in_loop, 0, instrs * sizeof (bool));
                 loop_collect(succ, it, in_loop);
@@ -968,8 +1038,9 @@ static uint64_t ir_opt_motion_fn_decl(struct ir_fn_decl *decl)
                 }
             }
 
-            if (again)
+            if (again) {
                 break;
+            }
 
             it = it->next;
         }

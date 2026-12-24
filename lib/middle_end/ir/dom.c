@@ -6,11 +6,13 @@
 
 #include "middle_end/ir/dom.h"
 #include "middle_end/ir/ir.h"
+#include "middle_end/ir/ir_dump.h"
 #include "util/unreachable.h"
+#include <stdio.h>
 #include <string.h>
 
 /* Statements of a function, including phi nodes. */
-#define MAX_VERTICES 8192
+#define MAX_VERTICES 65536
 
 #define MIN(a,b) (((a)<(b))?(a):(b))
 
