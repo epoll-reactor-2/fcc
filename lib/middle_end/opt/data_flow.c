@@ -105,10 +105,6 @@ static struct ir_node *stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
         break;
     }
 
-    if (ir->next) {
-        ir_jumps_retarget(ir, ir->next);
-    }
-
     return ir_stmt_remove(decl, ir);
 }
 
