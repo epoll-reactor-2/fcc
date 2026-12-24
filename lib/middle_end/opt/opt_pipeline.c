@@ -148,18 +148,18 @@ static void ir_opt_unit(struct ir_unit *ir)
     /* Declarations first: motion can then hoist definitions without
        moving their declarations, and nothing else cares about their
        position. */
-    ir_opt_reorder(ir);
-    ir_ssa_rebuild(ir);
+    // ir_opt_reorder(ir);
+    // ir_ssa_rebuild(ir);
 
     for (int round = 0; round < MAX_ROUNDS; ++round) {
         uint32_t curr = 0;
 
-        ir_opt_coalesce(ir);
-        ir_opt_fold(ir);
-        ir_opt_arith(ir);
-        ir_opt_data_flow(ir);
-        ir_opt_motion(ir);
-        ir_opt_loops(ir);
+        // ir_opt_coalesce(ir);
+        // ir_opt_fold(ir);
+        // ir_opt_arith(ir);
+        // ir_opt_data_flow(ir);
+        // ir_opt_motion(ir);
+        // ir_opt_loops(ir);
 
         curr = fingerprint(ir);
         if (round > 0 && curr == prev) {

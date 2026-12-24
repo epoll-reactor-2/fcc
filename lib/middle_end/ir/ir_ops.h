@@ -40,6 +40,8 @@ void ir_stmt_replace(
     struct ir_node    *new
 );
 
+void ir_jumps_retarget(struct ir_node *from, struct ir_node *to);
+
 really_inline static bool ir_eval_bin_imm(enum token_type op, int32_t l, int32_t r, int32_t *out)
 {
     uint32_t ul = (uint32_t) l;

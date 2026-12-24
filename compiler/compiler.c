@@ -759,8 +759,8 @@ static void compile_object(const char *preprocessed, const char *object)
 
     ir_type_pass(&ir);
     ir_cfg_build(&ir);
-    if (opts.optimize)
-        ir_opt(&ir);
+    // if (opts.optimize)
+    ir_opt(&ir);
 
     struct codegen_output out = {0};
     back_end_init(&out);

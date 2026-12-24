@@ -73,9 +73,42 @@ static hashmap_t live;
 /* Was anything removed? */
 static bool      changed;
 
+static void jump_unref(struct ir_node *target, struct ir_node *ref)
+{
+    for (uint64_t i = 0; i < target->jump_refs.count; ) {
+        if (vector_at(target->jump_refs, i) == ref) {
+            vector_at(target->jump_refs, i) = vector_back(target->jump_refs);
+            vector_pop_back(target->jump_refs);
+        } else {
+            ++i;
+        }
+    }
+}
+
 static struct ir_node *stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
 {
     changed = 1;
+
+    /* The removed statement no longer refers to its target. */
+    switch (ir->type) {
+    case IR_JUMP: {
+        struct ir_jump *jmp = ir->ir;
+        jump_unref(jmp->target, ir);
+        break;
+    }
+    case IR_COND: {
+        struct ir_cond *cond = ir->ir;
+        jump_unref(cond->target, ir);
+        break;
+    }
+    default:
+        break;
+    }
+
+    if (ir->next) {
+        ir_jumps_retarget(ir, ir->next);
+    }
+
     return ir_stmt_remove(decl, ir);
 }
 
@@ -723,7 +756,7 @@ static void dead_remove(struct ir_fn_decl *decl)
 
         /* An array is accessed only through its symbol, so nobody
            can reach an array whose symbol is not mentioned. */
-        if (it->type == IR_ALLOCA_ARRAY) {
+        else if (it->type == IR_ALLOCA_ARRAY) {
             struct ir_alloca_array *alloca = it->ir;
 
             if (!hashmap_has(&referenced, alloca->idx)) {
@@ -789,6 +822,8 @@ static void jumps_simplify(struct ir_fn_decl *decl)
             struct ir_node *to   = jump_chain_end(jump->target);
 
             if (to != jump->target) {
+                jump_unref(jump->target, it);
+                vector_push_back(to->jump_refs, it);
                 jump->target = to;
                 jump->idx    = to->instr_idx;
                 changed      = 1;
@@ -797,13 +832,13 @@ static void jumps_simplify(struct ir_fn_decl *decl)
             if (jump->target == real_next(it)) {
                 stmt_remove(decl, it);
             }
-        }
-
-        if (it->type == IR_COND) {
+        } else if (it->type == IR_COND) {
             struct ir_cond *cond = it->ir;
             struct ir_node *to   = jump_chain_end(cond->target);
 
             if (to != cond->target) {
+                jump_unref(cond->target, it);
+                vector_push_back(to->jump_refs, it);
                 cond->target     = to;
                 cond->goto_label = to->instr_idx;
                 changed          = 1;

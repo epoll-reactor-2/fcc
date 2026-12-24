@@ -65,7 +65,7 @@ $(LEX_OBJ): $(LEX_SRC)
 
 %.o: %.c
 	@echo [CC] $(@F)
-	@$(CC) -c $(CFLAGS) $(SANITIZE_CFLAGS) $(COV_CFLAGS) $^ -o ../build/obj/$(@F)
+	$(CC) -c $(CFLAGS) $(SANITIZE_CFLAGS) $(COV_CFLAGS) $^ -o ../build/obj/$(@F)
 
 $(LIB): $(OBJ) $(LEX_OBJ)
 	@echo [LD] $@

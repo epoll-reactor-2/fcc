@@ -32,7 +32,7 @@ struct ir_node *ir_remove(struct ir_node *ir, struct ir_node **list_head)
 }
 
 /* Jumps and conditions landing on `from` land on `to` instead. */
-static void jumps_retarget(struct ir_node *from, struct ir_node *to)
+void ir_jumps_retarget(struct ir_node *from, struct ir_node *to)
 {
     vector_foreach(from->jump_refs, i) {
         struct ir_node *ref = vector_at(from->jump_refs, i);
@@ -69,7 +69,7 @@ struct ir_node *ir_stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
     }
 
     if (to) {
-        jumps_retarget(ir, to);
+        ir_jumps_retarget(ir, to);
     }
 
     return ir_remove(ir, &decl->body);
@@ -96,7 +96,7 @@ void ir_stmt_replace(
     new->instr_idx = old->instr_idx;
     memcpy(&new->meta, &old->meta, sizeof (new->meta));
 
-    jumps_retarget(old, new);
+    ir_jumps_retarget(old, new);
 
     old->prev = NULL;
     old->next = NULL;
