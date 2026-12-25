@@ -82,8 +82,13 @@ D                      [0-9]
 O                      [0-7]
 H                      [a-fA-F0-9]
 E                      ([Ee][+-]?{D}+)
-FS                     (f|F|l|L)
+FS                     [fFlL]
 IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
+P                      ([Pp][+-]?{D}+)
+
+/* C11 6.4.4.2 */
+HEX_FLOAT              0[xX](({H}+\.?{H}*)|\.{H}+){P}{FS}?
+DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
 
 %%
  int lex_lineno, lex_colno;
@@ -110,14 +115,13 @@ IS                     ((u|U)|(u|U)?(l|L|ll|LL)|(l|L|ll|LL)(u|U))
 
 [ \t\v\f\r\n]          /* Ignore whitespace. */
 
+{HEX_FLOAT}            LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
+{DEC_FLOAT}            LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
+
 0[xX]{H}+{IS}?         LEX_CONSUME_WORD(TOK_INT_LITERAL)
 0[bB][01]+{IS}?        LEX_CONSUME_WORD(TOK_INT_LITERAL)
 0{O}*{IS}?             LEX_CONSUME_WORD(TOK_INT_LITERAL)
 [1-9]{D}*{IS}?         LEX_CONSUME_WORD(TOK_INT_LITERAL)
-
-{D}+{E}{FS}?           LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
-{D}*"."{D}+{E}?{FS}?   LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
-{D}+"."{D}*{E}?{FS}?   LEX_CONSUME_WORD(TOK_FLOAT_LITERAL)
 
 \"([^\"\\\n]|\\.)*\"   LEX_CONSUME_QUOTED_LITERAL(TOK_STRING_LITERAL)
 \'([^\'\\\n]|\\.)+\'   LEX_CONSUME_QUOTED_LITERAL(TOK_CHAR_LITERAL)

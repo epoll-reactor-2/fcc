@@ -10,8 +10,8 @@
 #include "front_end/ast/ast_type.h"
 #include "front_end/lex/tok_type.h"
 #include "middle_end/ir/ir.h"
-#include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/storage.h"
+#include "middle_end/ir/type.h"
 #include "util/crc32.h"
 #include "util/diagnostic.h"
 #include "util/hashmap.h"
@@ -36,6 +36,7 @@ static struct ir_node    *ir_prev;
    and mapping between symbol index and type. */
 static enum data_type     ir_last_type;
 static struct type        ir_type_map[65536];
+static uint64_t           ir_type_map_occupied;
 /* Used to count alloca instructions.
    Conditions:
    - reset_state at the start of each function declaration,
@@ -101,6 +102,13 @@ static vector_t(struct ir_global *)      ir_globals;
 static vector_t(struct ir_gen_global *) ir_global_names;
 /* Counter of names of string literals and static locals. */
 static uint64_t                          ir_static_idx;
+
+static void ir_type_map_update_max(uint64_t max)
+{
+    ir_type_map_occupied = ir_type_map_occupied < max
+                         ? max
+                         : ir_type_map_occupied;
+}
 
 static void store_return_type(const char *name, enum data_type dt, uint64_t ptr_depth)
 {
@@ -176,7 +184,9 @@ static void reset_fn_state()
 {
     ir_storage_init();
 
-    memset(ir_type_map, 0, sizeof (ir_type_map));
+    memset(ir_type_map, 0, sizeof (struct type) * (ir_type_map_occupied + 1));
+    ir_type_map_occupied = 0;
+
     ir_last_type = D_T_UNKNOWN;
     ir_var_idx = 0;
     ir_loop_idx = 0;
@@ -315,6 +325,7 @@ static uint64_t emit_global_addr(struct ir_gen_global *g)
     ir_last = ir_alloca_init(g->dt, g->ptr_depth + 1, idx);
     ir_type_map[idx].dt = g->dt;
     ir_type_map[idx].ptr_depth = g->ptr_depth + 1;
+    ir_type_map_update_max(idx);
     insert_last();
 
     ir_last = ir_store_sym_init(idx, ir_addr_init(strdup(g->sym)));
@@ -754,6 +765,7 @@ static void visit_cast(struct ast_implicit_cast *ast)
         ir_last = ir_alloca_init(ast->to, ast->ptr_depth, idx);
         ir_type_map[idx].dt = ast->to;
         ir_type_map[idx].ptr_depth = ast->ptr_depth;
+        ir_type_map_update_max(idx);
         insert_last();
         ir_last = ir_store_sym_init(idx, value);
         insert_last();
@@ -868,6 +880,7 @@ static void emit_logical(struct ast_binary *ast, enum token_type op)
 
     ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, idx);
     ir_type_map[idx].dt = D_T_INT;
+    ir_type_map_update_max(idx);
     insert_last();
 
     visit(ast->lhs);
@@ -925,6 +938,7 @@ static void emit_bin(struct ast_binary *ast, enum token_type op)
         alloca->ptr_depth = lptr > 0 ? lptr : rptr;
         ir_type_map[alloca_idx].dt = alloca->dt;
         ir_type_map[alloca_idx].ptr_depth = alloca->ptr_depth;
+        ir_type_map_update_max(alloca_idx);
         ir_last_type = alloca->dt;
     } else
         alloca->dt = ir_last_type;
@@ -1488,6 +1502,7 @@ static void visit_conditional(struct ast_conditional *ast)
 
     ir_type_map[idx].dt = alloca->dt;
     ir_type_map[idx].ptr_depth = alloca->ptr_depth;
+    ir_type_map_update_max(idx);
     ir_last = ir_sym_init(idx);
     ir_last_type = alloca->dt;
 }
@@ -1523,6 +1538,7 @@ static void visit_switch(struct ast_switch *ast)
 
     ir_last = ir_alloca_init(ir_last_type, /*ptr_depth=*/0, idx);
     ir_type_map[idx].dt = ir_last_type;
+    ir_type_map_update_max(idx);
     insert_last();
     ir_last = ir_store_sym_init(idx, value);
     insert_last();
@@ -1624,6 +1640,7 @@ really_inline static void visit_unary_arith(enum token_type op, bool postfix, in
         ir_last = ir_alloca_init(dt, depth, old);
         ir_type_map[old] = ir_type_map[sym->idx];
         ir_type_map[old].ptr_depth = depth;
+        ir_type_map_update_max(old);
         insert_last();
         ir_last = ir_store_sym_init(old, sym_reload(sym_node));
         insert_last();
@@ -1671,11 +1688,14 @@ really_inline static void visit_unary_pointer(enum token_type op, bool immediate
         ir_last = ir_sym_init(next_idx);
         ir_type_map[next_idx].dt = ir_type_map[sym->idx].dt;
         ir_type_map[next_idx].ptr_depth = depth;
+        ir_type_map_update_max(next_idx);
     }
 
     struct ir_sym *new_s = ir_last->ir;
-    if (immediate)
+    if (immediate) {
         ir_type_map[new_s->idx] = ir_type_map[sym->idx];
+        ir_type_map_update_max(new_s->idx);
+    }
     new_s->deref   = op == TOK_STAR;
     new_s->addr_of = op == TOK_BIT_AND;
 }
@@ -1708,6 +1728,7 @@ static void emit_unary_arith(enum token_type op)
 
     ir_last = ir_alloca_init(dt, /*ptr_depth=*/0, idx);
     ir_type_map[idx].dt = dt;
+    ir_type_map_update_max(idx);
     insert_last();
 
     ir_last = ir_store_sym_init(idx, bin);
@@ -1780,6 +1801,7 @@ static void emit_var(struct ast_var_decl *ast)
     ir_last = ir_alloca_init(ast->dt, ast->ptr_depth, next_idx);
     ir_type_map[next_idx].dt = ast->dt;
     ir_type_map[next_idx].ptr_depth = ast->ptr_depth;
+    ir_type_map_update_max(next_idx);
 
     /* Used as function argument or as function body statement. */
     insert_last();
@@ -1858,6 +1880,7 @@ static void visit_array_decl(struct ast_array_decl *ast)
     /* Array used as value is pointer to its first element. */
     ir_type_map[next_idx].dt = ast->dt;
     ir_type_map[next_idx].ptr_depth = ast->ptr_depth + 1;
+    ir_type_map_update_max(next_idx);
 
     ir_storage_push(ast->name, next_idx, ast->dt, ast->ptr_depth, ir_last);
 }
@@ -1886,6 +1909,7 @@ static void visit_global_access(struct ir_gen_global *g, struct ast_compound *in
 
         ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, off_idx);
         ir_type_map[off_idx].dt = D_T_INT;
+        ir_type_map_update_max(off_idx);
         insert_last();
         ir_last = ir_store_sym_init(
             off_idx,
@@ -1900,6 +1924,7 @@ static void visit_global_access(struct ir_gen_global *g, struct ast_compound *in
     ir_last = ir_alloca_init(g->dt, elem_ptr + 1, next_idx);
     ir_type_map[next_idx].dt = g->dt;
     ir_type_map[next_idx].ptr_depth = elem_ptr + 1;
+    ir_type_map_update_max(next_idx);
     insert_last();
     ir_last = ir_store_init(ir_sym_init(next_idx), ir_bin_init(TOK_PLUS, base, idx));
     insert_last();
@@ -1941,6 +1966,7 @@ static void visit_array_access(struct ast_array_access *ast)
 
             ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, off_idx);
             ir_type_map[off_idx].dt = D_T_INT;
+            ir_type_map_update_max(off_idx);
             insert_last();
             ir_last = ir_store_sym_init(
                 off_idx,
@@ -1960,6 +1986,7 @@ static void visit_array_access(struct ast_array_access *ast)
         ir_last = ir_alloca_init(record->dt, elem_ptr, next_idx);
         ir_type_map[next_idx].dt = record->dt;
         ir_type_map[next_idx].ptr_depth = elem_ptr;
+        ir_type_map_update_max(next_idx);
         insert_last();
         ir_last = ir_store_init(
             ir_sym_init(next_idx),
@@ -2165,6 +2192,7 @@ static void visit_fn_call(struct ast_fn_call *ast)
         ir_last = ir_alloca_init(ret_dt, ret_ptr, next_idx);
         ir_type_map[next_idx].dt = ret_dt;
         ir_type_map[next_idx].ptr_depth = ret_ptr;
+        ir_type_map_update_max(next_idx);
         insert_last();
 
         ir_last = ir_indirect_call_init(fcall_name, args_start, ret_dt, ret_ptr);

@@ -8,6 +8,8 @@
 #include "back_end/back_end.h"
 #include "back_end/emit.h"
 #include "front_end/ast/ast_dump.h"
+#include "front_end/sema/sema.h"
+#include "middle_end/ir/gen.h"
 #include "middle_end/ir/ir.h"
 #include "middle_end/opt/opt.h"
 #include "util/io.h"
@@ -43,11 +45,10 @@ static int32_t run_executable(const char *elf_path)
         "timeout %d %s %s", __target_exec_timeout, __back_end_tool_exec, elf_path
     );
 
-    printf("Running: %s\n", cmd);
-
     proc = popen(cmd, "r");
-    if (!proc)
+    if (!proc) {
         weak_fatal_error("Cannot run `%s`", cmd);
+    }
 
     got = fread(ret.bytes, 1, sizeof (ret.bytes), proc);
     rc  = pclose(proc);
@@ -64,6 +65,13 @@ static int32_t run_executable(const char *elf_path)
     return ret.value;
 }
 
+struct ir_unit gen_ir_no_frontend_analysis(const char *filename)
+{
+    struct ast_node *ast = gen_ast(filename);
+    sema_type(&ast);
+    return ir_gen(ast);
+}
+
 /* Manual run: qemu-riscv64-static build/outputs/gen/fib.c.elf | od -An -td4 */
 void __gen_test(const char *path, const char *filename, FILE *out_stream)
 {
@@ -76,7 +84,7 @@ void __gen_test(const char *path, const char *filename, FILE *out_stream)
     struct codegen_output output = {0};
     back_end_init(&output);
 
-    struct ir_unit ir = gen_ir(path);
+    struct ir_unit ir = gen_ir_no_frontend_analysis(path);
     ir_type_pass(&ir);
     ir_cfg_build(&ir);
     ir_opt(&ir);
@@ -88,12 +96,12 @@ void __gen_test(const char *path, const char *filename, FILE *out_stream)
     if (chmod(elf_path, 0755) < 0)
         weak_fatal_errno("chmod()");
 
-    char buf[8192 * 16];
+    /* char buf[8192 * 16];
     system_read(buf, "%s -D --section=.text %s", __back_end_tool_objdump, elf_path);
-    fputs(buf, stdout);
+    fputs(buf, stdout); */
 
     int return_code = run_executable(elf_path);
-    printf("Returned code: %d\n", return_code);
+    /* printf("Returned code: %d\n", return_code); */
     fprintf(out_stream, "%d\n", return_code);
 }
 
