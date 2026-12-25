@@ -369,9 +369,12 @@ static bool coalesce_is_bool(struct coalesce_func *f, uint64_t idx, int depth)
         }
 
         switch (((struct ir_bin *) body->ir)->op) {
-        case TOK_EQ: case TOK_NEQ:
-        case TOK_LT: case TOK_LE:
-        case TOK_GT: case TOK_GE:
+        case TOK_EQ:
+        case TOK_NEQ:
+        case TOK_LT:
+        case TOK_LE:
+        case TOK_GT:
+        case TOK_GE:
             break;
         default:
             return 0;

@@ -600,9 +600,12 @@ static bool forward_into(
             struct ir_bin *cmp = value->ir;
 
             switch (cmp->op) {
-            case TOK_EQ: case TOK_NEQ:
-            case TOK_LT: case TOK_LE:
-            case TOK_GT: case TOK_GE:
+            case TOK_EQ:
+            case TOK_NEQ:
+            case TOK_LT:
+            case TOK_LE:
+            case TOK_GT:
+            case TOK_GE:
                 ir_node_cleanup(cond->cond);
                 cond->cond = value;
                 return 1;

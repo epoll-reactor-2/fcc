@@ -825,10 +825,22 @@ static bool is_safe_operand(struct ast_node *ast)
     case AST_BINARY: {
         struct ast_binary *bin = ast->ast;
         switch (bin->op) {
-        case TOK_EQ: case TOK_NEQ: case TOK_LT: case TOK_GT: case TOK_LE: case TOK_GE:
-        case TOK_PLUS: case TOK_MINUS: case TOK_STAR:
-        case TOK_BIT_AND: case TOK_BIT_OR: case TOK_XOR: case TOK_SHL: case TOK_SHR:
-        case TOK_AND: case TOK_OR:
+        case TOK_EQ:
+        case TOK_NEQ:
+        case TOK_LT:
+        case TOK_GT:
+        case TOK_LE:
+        case TOK_GE:
+        case TOK_PLUS:
+        case TOK_MINUS:
+        case TOK_STAR:
+        case TOK_BIT_AND:
+        case TOK_BIT_OR:
+        case TOK_XOR:
+        case TOK_SHL:
+        case TOK_SHR:
+        case TOK_AND:
+        case TOK_OR:
             return is_safe_operand(bin->lhs) && is_safe_operand(bin->rhs);
         default:
             return 0;
