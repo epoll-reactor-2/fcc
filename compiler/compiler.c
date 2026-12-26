@@ -591,7 +591,6 @@ static void preprocess(const char *input, const char *output, const char *object
         "-D__STDC_NO_COMPLEX__=1",
         "-D__STDC_NO_THREADS__=1",
         "-D__STDC_NO_VLA__=1",
-        "-D__FLT_EPSILON__=1.19209290e-7F",
         /* System preprocessor advertises features of GCC, which
            fcc does not have: 128-bit integers, vector extensions,
            asm flag outputs. __atomic and __sync builtins are in
