@@ -4500,16 +4500,20 @@ static struct ast_node *address_of(struct ast_node *operand, struct token *t)
 {
     struct type ot = {0};
 
-    /* Address of function is pointer to it, as is function
-       designator. */
-    if (operand->type == AST_IMPLICIT_CAST && is_fn_pointer(operand) &&
-        ((struct ast_implicit_cast *) operand->ast)->body->type == AST_SYMBOL) {
-        return operand;
-    }
-
-    /* Address of array member or row is its value, which
-       is pointer to the first element. */
     if (operand->type == AST_IMPLICIT_CAST) {
+        struct ast_node *body = ((struct ast_implicit_cast *) operand->ast)->body;
+
+        /* Function designators and arrays of structures are
+           already converted to pointers, `&` keeps the value. */
+        if (body->type == AST_SYMBOL &&
+            (is_fn_pointer(operand) ||
+             (expr_type(body, &ot) && ot.dt == D_T_STRUCT &&
+              ot.ptr_depth == 0 && ot.dims_count == 1))) {
+            return operand;
+        }
+
+        /* Address of array member or row is its value, which
+           is pointer to the first element. */
         vector_foreach_back(array_values, i) {
             struct array_value *a = &vector_at(array_values, i);
             if (a->node != operand) {
@@ -4536,12 +4540,6 @@ static struct ast_node *address_of(struct ast_node *operand, struct token *t)
        pointer to structure. */
     if (operand->type == AST_SYMBOL && expr_type(operand, &ot) &&
         ot.dt == D_T_STRUCT && ot.ptr_depth == 0) {
-        if (ot.dims_count > 0) {
-            type_deref(&ot);
-        }
-        if (ot.dims_count > 0) {
-            parse_error_unsupported(t, "Address of multidimensional array of structures");
-        }
         ++ot.ptr_depth;
         return cast_to_type(operand, &ot, t);
     }
