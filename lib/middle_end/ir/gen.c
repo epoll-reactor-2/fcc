@@ -1136,19 +1136,6 @@ static struct ir_node *zero_cond_immediate()
     }
 }
 
-static bool is_leaf(enum ast_type t)
-{
-    switch (t) {
-    case AST_INT:
-    case AST_FLOAT:
-    case AST_CHAR:
-    case AST_SYMBOL:
-        return 1;
-    default:
-        return 0;
-    }
-}
-
 /* Accepted:
 
     - 1, 2.3, etc.
@@ -1161,15 +1148,22 @@ static bool is_leaf(enum ast_type t)
 static bool is_leaf_expression(struct ast_node *ast)
 {
     switch (ast->type) {
+    case AST_CHAR:
     case AST_INT:
     case AST_FLOAT:
-    case AST_CHAR:
     case AST_SYMBOL:
+    case AST_BOOL:
         return 1;
+    case AST_PREFIX_UNARY:
+    case AST_POSTFIX_UNARY: {
+        struct ast_unary *unary = ast->ast;
+        return is_leaf_expression(unary->operand);
+    }
     case AST_BINARY: {
         struct ast_binary *bin = ast->ast;
-        return is_leaf(bin->lhs->type)
-            && is_leaf(bin->rhs->type);
+        return logical(bin->op)
+            && is_leaf_expression(bin->lhs)
+            && is_leaf_expression(bin->rhs);
     }
     default:
         return 0;
