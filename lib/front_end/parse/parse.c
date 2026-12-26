@@ -3453,7 +3453,7 @@ static struct ast_node *parse_sizeof()
         /* Array of structures is not converted to pointer. */
         if (expr->type == AST_IMPLICIT_CAST) {
             struct ast_implicit_cast *cast = expr->ast;
-            if (cast->body->type == AST_SYMBOL) {
+            if (cast->body->type == AST_SYMBOL && cast->ptr_depth > 0) {
                 ok = expr_type(cast->body, &t);
             }
         }
@@ -4594,9 +4594,20 @@ static struct ast_node *parse_unary()
     case TOK_TILDE: /* Fall through. */
         peek_next();
         return ast_unary_init(AST_PREFIX_UNARY, t->type, parse_cast(), t->line_no, t->col_no);
-    case TOK_PLUS:
+    case TOK_PLUS: {
         peek_next();
-        return parse_cast();
+        struct ast_node *operand = parse_cast();
+        struct type      from    = {0};
+        /* Integral promotion (C11, 6.5.3.3). */
+        if (expr_type(operand, &from)) {
+            struct type to = from;
+            type_promote(&to);
+            if (to.dt != from.dt) {
+                return ast_implicit_cast_init(to.dt, operand, t->line_no, t->col_no);
+            }
+        }
+        return operand;
+    }
     case TOK_MINUS: {
         peek_next();
         struct ast_node *operand = parse_cast();
