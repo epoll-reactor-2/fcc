@@ -1529,6 +1529,8 @@ static void visit_switch(struct ast_switch *ast)
 
     visit(ast->cond);
     struct ir_node *value = ir_last;
+    /* Case values are compared at width of condition. */
+    bool            wide  = data_type_size[ir_last_type] == 8;
 
     ir_last = ir_alloca_init(ir_last_type, /*ptr_depth=*/0, idx);
     ir_type_map[idx].dt = ir_last_type;
@@ -1548,9 +1550,16 @@ static void visit_switch(struct ast_switch *ast)
             continue;
         }
 
-        struct ast_int *v = label->value->ast;
+        int64_t v = 0;
+        if (!const_int(label->value, &v)) {
+            weak_unreachable("Case value is not constant.");
+        }
+
+        struct ir_node *imm = wide
+            ? ir_imm_long_init(v)
+            : ir_imm_int_init((int32_t) v);
         dispatch[i] = ir_cond_init(
-            ir_bin_init(TOK_EQ, ir_sym_init(idx), ir_imm_int_init(v->value)),
+            ir_bin_init(TOK_EQ, ir_sym_init(idx), imm),
             /*Not used for now.*/-1
         );
         insert(dispatch[i]);

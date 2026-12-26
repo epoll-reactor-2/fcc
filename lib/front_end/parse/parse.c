@@ -42,6 +42,7 @@
 #include "util/vector.h"
 #include <assert.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -795,7 +796,7 @@ static struct ast_node *parse_int_literal(struct token *t)
     errno = 0;
     /* Binary literal 0b101 (GNU, C23). */
     bool binary = t->data[0] == '0' && (t->data[1] == 'b' || t->data[1] == 'B');
-    unsigned long long value = binary ? strtoull(t->data + 2, &end, 2) : strtoull(t->data, &end, 0);
+    uint64_t value = binary ? strtoull(t->data + 2, &end, 2) : strtoull(t->data, &end, 0);
 
     /* Only suffix is allowed after number, which is checked by lexer. */
     if (end == t->data || (*end != '\0' && strchr("uUlL", *end) == NULL)) {
@@ -819,6 +820,8 @@ static struct ast_node *parse_int_literal(struct token *t)
         dt = D_T_UINT;
     } else if (!is_unsigned && value <= INT64_MAX) {
         dt = D_T_LONG;
+    } else if (is_unsigned && value <= UINT64_MAX) {
+        dt = D_T_ULONG;
     }
 
     struct ast_node *num = ast_int_init((int64_t) value, t->line_no, t->col_no);
@@ -874,6 +877,21 @@ static struct ast_node *parse_unary();
 static void             parse_stmt(ast_array_t *out);
 static struct ast_node *parse_compound();
 
+/* Truncate or extend value to size and signedness of integral type. */
+static int64_t int_convert(int64_t value, enum data_type dt)
+{
+    int bits = data_type_size[dt] * 8;
+    if (bits >= 64) {
+        return value;
+    }
+    uint64_t mask = (1ULL << bits) - 1;
+    uint64_t v    = (uint64_t) value & mask;
+    if (!data_type_is_unsigned(dt) && (v >> (bits - 1))) {
+        v |= ~mask;
+    }
+    return (int64_t) v;
+}
+
 /* Evaluate integer constant expression (C11, 6.6).
 
    \return Whether expression is constant. */
@@ -904,17 +922,7 @@ static bool const_eval(struct ast_node *ast, int64_t *out)
         if (!data_type_is_integral(cast->to)) {
             return 0;
         }
-        /* Truncation to size of type. */
-        int bits = data_type_size[cast->to] * 8;
-        if (bits < 64) {
-            uint64_t mask = (1ULL << bits) - 1;
-            uint64_t v    = (uint64_t) l & mask;
-            if (!data_type_is_unsigned(cast->to) && (v >> (bits - 1))) {
-                v |= ~mask;
-            }
-            l = (int64_t) v;
-        }
-        *out = l;
+        *out = int_convert(l, cast->to);
         return 1;
     }
     case AST_PREFIX_UNARY: {
@@ -972,7 +980,7 @@ static bool const_eval(struct ast_node *ast, int64_t *out)
     }
 }
 
-static int32_t parse_const_expr()
+static int64_t parse_const_expr()
 {
     struct token    *start = peek_current();
     struct ast_node *expr  = parse_conditional();
@@ -986,7 +994,7 @@ static int32_t parse_const_expr()
     }
 
     ast_node_cleanup(expr);
-    return (int32_t) value;
+    return value;
 }
 
 /* _Static_assert ( constant-expression , string-literal ) ; */
@@ -995,7 +1003,7 @@ static void parse_static_assert()
     struct token *start = require_token(TOK_STATIC_ASSERT);
 
     require_char('(');
-    int32_t value = parse_const_expr();
+    int64_t value = parse_const_expr();
     require_char(',');
     struct ast_node *msg = parse_string_literal();
     require_char(')');
@@ -5278,16 +5286,19 @@ struct case_label {
 };
 
 struct switch_ctx {
-    uint32_t          idx;
-    vector_t(int32_t) values;
-    bool              has_dflt;
+    uint32_t           idx;
+    /** Promoted type of controlling expression, case values
+        are converted to it. */
+    enum data_type     dt;
+    vector_t(int64_t)  values;
+    bool               has_default;
     /** Labels in order of appearance. */
     vector_t(struct case_label) labels;
     /** Some label is inside nested statement. */
-    bool              nested;
+    bool               nested;
     /** `break` statements of this switch, which are not
         inside loops or other switches. */
-    ast_array_t       breaks;
+    ast_array_t        breaks;
 };
 
 /* Switches being parsed, the last one is innermost. */
@@ -5299,29 +5310,38 @@ static uint32_t                      switch_idx;
 
 /* Values of `case` label, `case` is consumed. GNU case range
    `case lo ... hi:` is labels lo, lo + 1, ..., hi. */
-static void parse_case_values(struct switch_ctx *sw, struct token *t, int32_t *first, int32_t *last)
+static uint64_t parse_case_values(struct switch_ctx *sw, struct token *t, int64_t *first, int64_t *last)
 {
-    *first = parse_const_expr();
+    *first = int_convert(parse_const_expr(), sw->dt);
     *last  = *first;
 
     if (accept(TOK_ELLIPSIS)) {
-        *last = parse_const_expr();
-        if (*last < *first) {
+        *last = int_convert(parse_const_expr(), sw->dt);
+        bool empty = data_type_is_unsigned(sw->dt)
+            ? (uint64_t) *last < (uint64_t) *first
+            : *last < *first;
+        if (empty) {
             weak_compile_error(t->line_no, t->col_no, "Empty case range");
         }
-        if ((int64_t) *last - *first > 1024) {
+        if ((uint64_t) *last - (uint64_t) *first > 1024) {
             parse_error_unsupported(t, "Case ranges of more than 1024 values");
         }
     }
 
-    for (int64_t c = *first; c <= *last; ++c) {
+    /* Counted loop: `*last` may be the maximal value of type. */
+    uint64_t count = (uint64_t) *last - (uint64_t) *first + 1;
+
+    for (uint64_t n = 0; n < count; ++n) {
+        int64_t c = (int64_t) ((uint64_t) *first + n);
         vector_foreach(sw->values, i) {
             if (vector_at(sw->values, i) == c) {
-                weak_compile_error(t->line_no, t->col_no, "Duplicate case value %d", (int32_t) c);
+                weak_compile_error(t->line_no, t->col_no, "Duplicate case value %lu", c);
             }
         }
-        vector_push_back(sw->values, (int32_t) c);
+        vector_push_back(sw->values, c);
     }
+
+    return count;
 }
 
 /* Labels of `case`/`default` at `t`. They are added to switch,
@@ -5330,31 +5350,40 @@ static struct case_label *parse_case_label(struct switch_ctx *sw, bool nested)
 {
     struct token *t     = peek_next();
     struct token *v_tok = peek_current();
-    int32_t       first = 0;
-    int32_t       last  = -1;
+    int64_t       first = 0;
+    int64_t       last  = 0;
+    uint64_t      count = 0;
 
     if (t->type == TOK_DEFAULT) {
-        if (sw->has_dflt) {
+        if (sw->has_default) {
             weak_compile_error(t->line_no, t->col_no, "Multiple default labels in one switch");
         }
-        sw->has_dflt = 1;
+        sw->has_default = 1;
     } else {
-        parse_case_values(sw, t, &first, &last);
+        count = parse_case_values(sw, t, &first, &last);
     }
     require_char(':');
 
     /* Labels before the last one of case range have empty body. */
-    int64_t c = first;
+    uint64_t n = 0;
     do {
         struct case_label label = {0};
         label.start  = t;
         label.nested = nested;
-        if (c <= last) {
+
+        if (n < count) {
+            int64_t c = (int64_t) ((uint64_t) first + n);
             label.value = ast_int_init(c, v_tok->line_no, v_tok->col_no);
+            /* Literal is `int`, other types are casts of it. */
+            if (sw->dt != D_T_INT) {
+                label.value = ast_implicit_cast_init(sw->dt, label.value, v_tok->line_no, v_tok->col_no);
+            }
         }
-        snprintf(label.name, sizeof (label.name), "__switch%u_%u", sw->idx, (uint32_t) sw->labels.count);
+
+        snprintf(label.name, sizeof (label.name), "__switch%u_%lu",
+                 sw->idx, sw->labels.count);
         vector_push_back(sw->labels, label);
-    } while (++c <= last);
+    } while (++n < count);
 
     return &vector_back(sw->labels);
 }
@@ -5466,6 +5495,16 @@ static struct ast_node *parse_switch()
     require_char('(');
     struct ast_node *cond = parse_expr();
     require_char(')');
+
+    struct type ct = {0};
+    if (!expr_type(cond, &ct) || ct.ptr_depth > 0 || ct.dims_count > 0 ||
+        !(data_type_is_integral(ct.dt) || ct.dt == D_T_BOOL)) {
+        ct.dt = D_T_INT;
+    } else {
+        type_promote(&ct);
+    }
+    sw.dt = ct.dt;
+    type_free(&ct);
 
     if (!is_char('{')) {
         parse_error_unsupported(peek_current(), "Switch statements without compound body");
