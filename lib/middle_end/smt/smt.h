@@ -11,44 +11,75 @@
 #include <stdint.h>
 #include <stdio.h>
 
-/* An optimization is not proved correct once and for all. Instead,
-   each time it changes the IR, the code before and after the change
-   is translated to SMT-LIB (theory of 32-bit vectors, QF_BV) and a
-   solver is asked for an input on which they differ. No such input
-   (unsat) proves this particular change. An input found (sat) is a
-   counterexample, which is reported.
+/* An optimization is not proved correct once and for all. Instead the
+   function is modeled before and after each change of the IR
 
-   Semantics are those of the back ends: one storage slot per symbol,
-   32-bit two's complement arithmetic, arithmetic shift right, shift
-   amounts taken modulo 32. Division by zero and INT_MIN / -1 trap.
-   SSA versions and phi nodes are ignored, they only annotate stores.
+       struct smt_model before = {0};
+       struct smt_model after  = {0};
 
-   Code which is not modeled (calls, pointers, arrays, floats) makes
-   the proof SMT_UNSUPPORTED, never SMT_PROVED.
+       smt_build(decl, &before);
+       any_optimization(decl);
+       smt_build(decl, &after);
+       smt_verify(&before, &after);
 
-   Three proof shapes cover the optimizations:
+       smt_free(&before);
+       smt_free(&after);
 
-   - smt_verify_region_equiv()  a piece of loop free code replaced
-                                with another (fold, arith, motion);
-   - smt_verify_fn_equiv()      a whole loop free function before and
-                                after a pass;
-   - smt_verify_loop()          a loop replaced with code computing
-                                its result (closed form, unrolling).
+   or, for a pass over the whole unit, in one call:
+
+       smt_verify_pass(ir, any_optimization, "name");
+
+   A solver is asked for an input, on which the functions differ: the
+   returned value is not the same, or only the new code traps. Nothing
+   has to be known about the optimization.
+
+   Semantics are those of the x86_64 back end. Values are 64-bit
+   registers, extended according to the signedness of their type and
+   truncated by stores. The shift amount is taken modulo 64. Only
+   division by zero traps. SSA versions and phi nodes are ignored.
+
+   Modeled are `bool`, integer types, `float` and pointers. Memory is
+   an array of bytes, its final contents must be the same, as well as
+   the returned value. Loads never trap, so a load which a pass adds
+   on some path is not reported. Pointers and addresses of globals may
+   alias in any way.
+
+   Local arrays and locals whose address is taken live in that memory
+   at symbolic bases `|&Lidx|`. A use of an array name is its base
+   address. A call may do anything: it changes all of memory, and its
+   result depends on the calls made before and on the memory. Both
+   sides must make the same calls in the same order, with the same
+   arguments and memory. Removing or merging calls is refuted, even
+   if the callee happens to be pure. Float values are IEEE-754
+   bit patterns in the low 32 bits of a register; arithmetic,
+   comparisons and conversions are IEEE-754 single precision, as done
+   by SSE. All NaNs produced by arithmetic have the same pattern.
+   `fp.to_ieee_bv` is used, which is an extension of z3.
+   Aggregates by value make the result SMT_UNSUPPORTED, never
+   SMT_PROVED.
+
+   Loops are unrolled: a loop may jump back `bound` times. If some
+   input needs more, the result is at most SMT_BOUNDED, which says
+   nothing about such inputs. In particular an error, which shows only
+   after many iterations (an overflow in a closed form), is not found.
 
    Verification is enabled by smt_verify_enable(), or by environment:
 
        FCC_VERIFY=1        verify, report to stderr;
        FCC_VERIFY=strict   also abort on a counterexample;
+       FCC_SMT_BOUND       loop bound, 8 by default;
        FCC_SMT_SOLVER      solver command, "z3 -T:10" by default. The
                            query file name is appended;
        FCC_SMT_DIR         directory to keep the queries in. */
 
 enum smt_result {
-    /** No input on which the code differs. */
+    /** No input on which the functions differ. */
     SMT_PROVED,
+    /** No such input among those within the loop bound. */
+    SMT_BOUNDED,
     /** Counterexample found. */
     SMT_REFUTED,
-    /** Solver gave up (timeout). */
+    /** Solver gave up (timeout), or no input is within the bound. */
     SMT_UNKNOWN,
     /** Code which is not modeled. */
     SMT_UNSUPPORTED,
@@ -58,20 +89,77 @@ enum smt_result {
 
 struct smt_stats {
     uint64_t proved;
+    uint64_t bounded;
     uint64_t refuted;
     uint64_t unknown;
     uint64_t unsupported;
     uint64_t no_solver;
+    /** Models were identical, the solver was not asked. */
+    uint64_t unchanged;
+};
+
+#define SMT_TERM_SIZE 24
+
+/** Meaning of a function. Does not refer to the IR, which may be
+    changed or destroyed after smt_build(). */
+struct smt_model {
+    /** Function name. */
+    char       *name;
+    /** Optional, shown in reports. */
+    const char *pass;
+    /** SMT-LIB definitions. '@' stands for the side of the query. */
+    char       *defs;
+    /** Why the code is not modeled, NULL if it is. */
+    char       *unsupported;
+    /** Values the function reads: arguments and variables, which are
+        read before any store. */
+    uint64_t   *inputs;
+    uint64_t    inputs_count;
+    /** Names of global objects and local bases, whose address is taken. */
+    char      **addrs;
+    uint64_t    addrs_count;
+    /** Uninterpreted functions used for calls. */
+    char      **ufs;
+    uint32_t   *uf_arities;
+    uint64_t    ufs_count;
+    /** Memory is read or written. */
+    bool        memory;
+    /** Floating point theory is used. */
+    bool        fp;
+    /** Returned value. */
+    char        ret[SMT_TERM_SIZE];
+    /** The function traps. */
+    char        trap[SMT_TERM_SIZE];
+    /** Some loop needs more iterations than the bound. */
+    char        cut[SMT_TERM_SIZE];
+    /** Memory on return. */
+    char        mem[SMT_TERM_SIZE];
+    /** History of calls on return. */
+    char        trace[SMT_TERM_SIZE];
 };
 
 struct ir_fn_decl;
-struct ir_node;
+struct ir_unit;
+
+/** \return 0 if the function is not modeled. The model is to be
+    released with smt_free() in any case. */
+bool smt_build(struct ir_fn_decl *decl, struct smt_model *smt);
+void smt_free(struct smt_model *smt);
+
+/** Check that `after` does what `before` does, and print the result. */
+enum smt_result smt_verify(const struct smt_model *before, const struct smt_model *after);
+
+/** Run `pass`, then verify each function of the unit, if verification
+    is enabled. Otherwise only run `pass`. */
+void smt_verify_pass(struct ir_unit *ir, void (*pass)(struct ir_unit *), const char *name);
 
 /** Is verification on? Reads the environment on the first call. */
 bool smt_verify_enabled(void);
 void smt_verify_enable(bool on);
 /** Abort on a counterexample. */
 void smt_verify_strict(bool on);
+/** Loop bound, used by smt_build(). */
+void smt_verify_bound(uint64_t bound);
 /** Where reports go, NULL for nowhere. stderr by default. */
 void smt_verify_report_to(FILE *stream);
 /** Solver command, the query file is appended to it. */
@@ -82,91 +170,5 @@ void smt_verify_dump_dir(const char *dir);
 struct smt_stats smt_verify_stats(void);
 void smt_verify_stats_reset(void);
 const char *smt_result_str(enum smt_result r);
-
-/** Region [from, to): code from `from`, following branches, until
-    `to` is reached. Every path must reach `to`. */
-struct smt_region {
-    struct ir_node *from;
-    struct ir_node *to;
-};
-
-/** Region `a` replaced with region `b`. Symbols `observed` must hold
-    the same values at the end of both, given the same values at the
-    beginning, unless `a` traps. */
-struct smt_region_spec {
-    const char       *name;
-    struct smt_region a;
-    struct smt_region b;
-    const uint64_t   *observed;
-    uint64_t          observed_count;
-};
-
-enum smt_result smt_verify_region_equiv(const struct smt_region_spec *spec);
-
-/** Loop free functions with the same arguments return the same value,
-    unless `before` traps. */
-enum smt_result smt_verify_fn_equiv(const char *name, struct ir_fn_decl *before, struct ir_fn_decl *after);
-
-/** A loop
-
-           header code, branches to `body` or to `exit`
-       body:
-           body code, falls to `latch`
-       latch:
-           jmp header
-       exit:
-
-    replaced with `repl`, which is executed in place of `body`, when the
-    loop is entered (the header is kept). It computes the values of the
-    `observed` symbols after the last iteration.
-
-    The proof is by induction on the number of iterations `j`, the
-    invariant being given by `summary`: the same computation as `repl`,
-    but for `j` iterations instead of all of them, `j` being the value
-    of the symbol `summary_count`. Stores to `summary_count` in `summary`
-    are ignored. Then, if the loop is entered, M being the number of
-    iterations computed by `repl`:
-
-       base   the observed values satisfy the invariant for j = 0;
-       trip   for j <= M, the header enters the body iff j < M;
-       step   one more iteration keeps the invariant, and does not trap;
-       exit   at j = M, the invariant gives the values `repl` computes;
-       safe   `repl` does not trap.
-
-    `pre` are facts about the values on entry to the header, which the
-    transformation relies on (the counter starts at a known value).
-
-    The invariant need not be correct for the proof to be sound, `repl`
-    and the loop are what is compared. */
-/** Symbol `sym` holds `value`. */
-struct smt_fact {
-    uint64_t sym;
-    uint32_t value;
-};
-
-struct smt_loop_spec {
-    const char       *name;
-    struct ir_node   *header;
-    struct ir_node   *body;
-    struct ir_node   *latch;
-    struct ir_node   *exit;
-    struct smt_region summary;
-    uint64_t          summary_count;
-    struct smt_region repl;
-    /* Number of iterations: immediate, or value of `trip_sym` after
-       `repl`. */
-    bool              trip_imm;
-    uint32_t          trip;
-    uint64_t          trip_sym;
-    const uint64_t   *observed;
-    uint64_t          observed_count;
-    const struct smt_fact *pre;
-    uint64_t          pre_count;
-    /* If > 1, the step is proved for each residue of j modulo `split`
-       on its own. The solver handles periodic code much better then. */
-    uint32_t          split;
-};
-
-enum smt_result smt_verify_loop(const struct smt_loop_spec *spec);
 
 #endif // WEAK_COMPILER_MIDDLE_END_SMT_SMT_H

@@ -39,6 +39,9 @@
    after the sixth one. The order of the passes inside a round makes
    almost no difference once they are repeated.
 
+   With FCC_VERIFY=1 each pass is checked by an SMT solver, see
+   middle_end/smt/smt.h.
+
    The order around the loop does matter:
 
      - declarations go first, so that motion does not have to move
@@ -53,6 +56,7 @@
 #include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/ssa.h"
 #include "middle_end/opt/scev.h"
+#include "middle_end/smt/smt.h"
 #include "util/crc32.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,7 +152,7 @@ static void ir_opt_unit(struct ir_unit *ir)
     /* Declarations first: motion can then hoist definitions without
        moving their declarations, and nothing else cares about their
        position. */
-    ir_opt_reorder(ir);
+    smt_verify_pass(ir, ir_opt_reorder, "reorder");
     ir_ssa_rebuild(ir);
 
     for (int round = 0; round < MAX_ROUNDS; ++round) {
@@ -161,6 +165,13 @@ static void ir_opt_unit(struct ir_unit *ir)
         ir_opt_motion(ir);
         ir_opt_loops(ir);
 
+        // smt_verify_pass(ir, ir_opt_coalesce,  "coalesce");
+        // smt_verify_pass(ir, ir_opt_fold,      "fold");
+        // smt_verify_pass(ir, ir_opt_arith,     "arith");
+        // smt_verify_pass(ir, ir_opt_data_flow, "data_flow");
+        // smt_verify_pass(ir, ir_opt_motion,    "motion");
+        // smt_verify_pass(ir, ir_opt_loops,     "loops");
+
         curr = fingerprint(ir);
         if (round > 0 && curr == prev) {
             break;
@@ -168,5 +179,5 @@ static void ir_opt_unit(struct ir_unit *ir)
         prev = curr;
     }
 
-    ir_ssa_destroy(ir);
+    smt_verify_pass(ir, ir_ssa_destroy, "ssa_destroy");
 }

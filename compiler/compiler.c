@@ -47,6 +47,7 @@
 #include "middle_end/ir/ssa.h"
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
+#include "middle_end/smt/smt.h"
 #include "util/alloc.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
@@ -968,8 +969,9 @@ static void opt(struct ir_unit *ir)
 {
     ir_cfg_build(ir);
     ir_type_pass(ir);
-    if (opts.optimize)
-        ir_opt(ir);
+    if (opts.optimize) {
+        smt_verify_pass(ir, ir_opt, "opt");
+    }
 }
 
 #ifdef CONFIG_USE_BACKEND_EVAL
@@ -1009,6 +1011,17 @@ static void configure_ast(bool simple)
    compilation (with prelude, -I, -D and -U options), unless
    --no-preprocess is given. Program, which is produced, writes
    result of `main` to stdout, as test programs do. */
+static void print_verify_summary()
+{
+    struct smt_stats s = smt_verify_stats();
+
+    fprintf(stderr,
+        "[z3] total: %lu proved, %lu bounded, %lu refuted, %lu unknown, "
+        "%lu unsupported, %lu no solver, %lu unchanged\n",
+        s.proved, s.bounded, s.refuted, s.unknown,
+        s.unsupported, s.no_solver, s.unchanged);
+}
+
 static void dev_tools(int argc, char *argv[])
 {
     bool  no_cpp      = 0;
@@ -1081,10 +1094,21 @@ static void dev_tools(int argc, char *argv[])
         struct ir_unit unit = gen_ir(input);
         printf("%sRaw IR:%s\n", color_light_yellow, color_end);
         ir_dump_unit(stdout, &unit);
-        if (opts.optimize) {
+        /* With FCC_VERIFY each optimization pass is checked, see
+           middle_end/smt/smt.h. Without optimizations there is
+           nothing to check, so they are enabled. */
+        bool verify = smt_verify_enabled();
+        if (opts.optimize || verify) {
+            opts.optimize = 1;
+            /* Reports go to stderr, keep them after the dump. */
+            fflush(stdout);
             opt(&unit);
             printf("\n%sOptimized IR:%s\n", color_light_yellow, color_end);
             ir_dump_unit(stdout, &unit);
+        }
+        if (verify) {
+            fflush(stdout);
+            print_verify_summary();
         }
         ir_unit_cleanup(&unit);
         exit(0);
@@ -1148,7 +1172,10 @@ static void help()
         "as for compilation, -I, -D, -U are accepted, IR is optimized with -O1+):\n"
         "  --input <file> [--output <file>] [--no-preprocess]\n"
         "  --dump-tokens, --dump-ast, --dump-ast-simple, --dump-ir,\n"
-        "  --read-ir, --godbolt\n",
+        "  --read-ir, --godbolt\n"
+        "\n"
+        "FCC_VERIFY=1 with --dump-ir checks every optimization with z3,\n"
+        "FCC_VERIFY=strict also aborts on a counterexample.\n",
         prog
     );
 }

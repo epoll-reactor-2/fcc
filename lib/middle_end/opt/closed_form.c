@@ -59,7 +59,6 @@
 #include "middle_end/opt/loop_emit.h"
 #include "middle_end/opt/loop_eval.h"
 #include "middle_end/opt/scev.h"
-#include "middle_end/smt/smt.h"
 #include "util/unreachable.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -799,8 +798,6 @@ static void closed_form_emit(struct closed_form *c, const bool *live)
     }
 }
 
-static void closed_form_smt(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c);
-
 static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live)
 {
     /* What is left is a block guarded by the loop condition, as deep
@@ -852,10 +849,6 @@ static void closed_form(struct ir_fn_decl *decl, struct scev_loop *l, bool *live
     }
 
     closed_form_emit(&c, live);
-
-    if (smt_verify_enabled()) {
-        closed_form_smt(decl, l, live, &c);
-    }
 
     /* The body runs once now and falls through to the exit. */
     struct ir_node *it = l->body;
@@ -949,70 +942,6 @@ void ir_opt_closed_form(struct ir_unit *ir)
 
     scev_cleanup();
     local_arrays_cleanup();
-}
-
-/**********************************************
- **               SMT routine                **
- **********************************************/
-
-/* The emitted code, put in front of the body, is compared with the
-   loop, see smt_verify_loop(). The invariant is the same formula for
-   j iterations instead of M, emitted aside, in a scratch function. */
-static void closed_form_smt(struct ir_fn_decl *decl, struct scev_loop *l, bool *live, struct closed_form *c)
-{
-    uint64_t          mark     = loop_emit_mark();
-    struct ir_node   *end      = ir_jump_init(0);
-    struct ir_fn_decl scratch  = { .name = decl->name, .body = end };
-    uint64_t          observed[SCEV_MAX_VARS] = {0};
-    uint64_t          observed_count          =  0;
-    char              name[128]               = {0};
-    struct closed_form s = {
-        .l = l,
-        .e = { .decl = &scratch, .pos = end, .depth = c->e.depth },
-        .m = loop_sym(loop_emit_fresh())
-    };
-
-    closed_form_emit(&s, live);
-
-    for (uint64_t k = 0; k < l->vars_count; ++k) {
-        if (l->vars[k] == l->i || live[k]) {
-            observed[observed_count++] = l->vars[k];
-        }
-    }
-
-    /* What the analysis knows about the counter on entry. */
-    struct smt_fact pre = { .sym = l->i, .value = (uint32_t) l->init };
-
-    snprintf(name, sizeof (name), "closed_form %s line %d", decl->name, l->cond->line_no);
-
-    struct smt_loop_spec spec = {
-        .name           = name,
-        .header         = l->header,
-        .body           = l->body,
-        .latch          = l->latch,
-        .exit           = l->after,
-        .summary        = { scratch.body, end },
-        .summary_count  = s.m.sym,
-        .repl           = { c->e.first, l->body },
-        .trip_imm       = c->m.imm,
-        .trip           = c->m.value,
-        .trip_sym       = c->m.sym,
-        .observed       = observed,
-        .observed_count = observed_count,
-        .pre            = &pre,
-        .pre_count      = l->init_known,
-        .split          = l->period
-    };
-
-    smt_verify_loop(&spec);
-
-    for (struct ir_node *it = scratch.body; it;) {
-        struct ir_node *next = it->next;
-        ir_node_cleanup(it);
-        it = next;
-    }
-
-    loop_emit_rewind(mark);
 }
 
 /*
