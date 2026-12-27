@@ -813,6 +813,9 @@ static bool logical(enum token_type t)
     case TOK_GE:
     case TOK_LT:
     case TOK_GT:
+    case TOK_BIT_AND:
+    case TOK_BIT_OR:
+    case TOK_XOR:
         return 1;
     default:
         return 0;
