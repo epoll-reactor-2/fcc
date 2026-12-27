@@ -1266,7 +1266,7 @@ static void visit_for(struct ast_for *ast)
 
     body_start = ir_last;
     visit(ast->body);
-    if (body_start != ir_last) {
+    if (body_start && body_start != ir_last) {
         body_start = body_start->next;
     } else {
         body_start = NULL;
