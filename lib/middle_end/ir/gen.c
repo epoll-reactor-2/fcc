@@ -1241,8 +1241,6 @@ static void visit_for(struct ast_for *ast)
     struct ir_node *cond                = NULL;
     struct ir_node *exit_jmp            = NULL;
     struct ir_jump *exit_jmp_ptr        = NULL;
-    struct ir_node *body_start          = NULL;
-
     if (ir_block_depth == 0) {
         ++ir_loop_idx;
     }
@@ -1264,13 +1262,7 @@ static void visit_for(struct ast_for *ast)
         next_iter_jump_idx = next_instr_idx();
     }
 
-    body_start = ir_last;
     visit(ast->body);
-    if (body_start && body_start != ir_last) {
-        body_start = body_start->next;
-    } else {
-        body_start = NULL;
-    }
 
     /* The increment, or the jump to the condition if there is none. */
     resolve_loop_jumps(&ir_continue_stack, continues_mark, next_instr_idx());
@@ -1411,12 +1403,8 @@ static void visit_if(struct ast_if *ast)
     insert(cond);
     insert(exit_jmp);
 
-    struct ir_node *initial_stmt = ir_last;
-
     visit(ast->body);
     --ir_block_depth;
-
-    initial_stmt = initial_stmt->next;
 
     /* Even with code like
        void f() { if (x) { f(); } }
@@ -1434,15 +1422,11 @@ static void visit_if(struct ast_if *ast)
     /* Index of this jump will be changed through pointer. */
     insert(else_jmp);
 
-    initial_stmt = ir_last;
-
     /* Jump over the `then` statement to `else`. */
     exit_jmp_ptr->idx = ir_last->instr_idx + 1; /* +1 jump statement. */
     visit(ast->else_body);
     /* `then` part ends with jump over `else` part. */
     else_jmp_ptr->idx = ir_last->instr_idx + 1;
-
-    initial_stmt = initial_stmt->next;
 
     --ir_block_depth;
 }
@@ -2201,8 +2185,10 @@ static void visit_fn_call(struct ast_fn_call *ast)
         ir_type_map_update_max(next_idx);
         insert_last();
 
-        ir_last = ir_indirect_call_init(fcall_name, args_start, ret_dt, ret_ptr);
-        ir_last = ir_store_sym_init(next_idx, ir_last);
+        ir_last = ir_store_sym_init(
+            next_idx,
+            ir_indirect_call_init(fcall_name, args_start, ret_dt, ret_ptr)
+        );
         insert_last();
         ir_last = ir_sym_init(next_idx);
     }
