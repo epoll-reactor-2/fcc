@@ -804,7 +804,7 @@ static void emit_assign(struct ast_binary *ast)
     ir_last = sym_reload(lhs);
 }
 
-static bool logical(enum token_type t)
+static bool comparison(enum token_type t)
 {
     switch (t) {
     case TOK_EQ:
@@ -813,12 +813,22 @@ static bool logical(enum token_type t)
     case TOK_GE:
     case TOK_LT:
     case TOK_GT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Operations which can be placed into IR_COND directly. */
+static bool logical(enum token_type t)
+{
+    switch (t) {
     case TOK_BIT_AND:
     case TOK_BIT_OR:
     case TOK_XOR:
         return 1;
     default:
-        return 0;
+        return comparison(t);
     }
 }
 
@@ -927,7 +937,7 @@ static void emit_bin(struct ast_binary *ast, enum token_type op)
     uint64_t lptr = value_ptr_depth(lhs);
     uint64_t rptr = value_ptr_depth(rhs);
 
-    if (logical(op)) {
+    if (comparison(op)) {
         alloca->dt = D_T_INT; /* Or bool. */
         ir_last_type = D_T_INT;
     } else if (op == TOK_MINUS && lptr > 0 && rptr > 0) {
@@ -943,8 +953,9 @@ static void emit_bin(struct ast_binary *ast, enum token_type op)
         ir_type_map[alloca_idx].ptr_depth = alloca->ptr_depth;
         ir_type_map_update_max(alloca_idx);
         ir_last_type = alloca->dt;
-    } else
+    } else {
         alloca->dt = ir_last_type;
+    }
 
     ir_last = ir_store_sym_init(
         alloca_idx,
@@ -1704,7 +1715,10 @@ static void emit_unary_arith(enum token_type op)
 
     switch (op) {
     case TOK_MINUS:
-        bin = ir_bin_init(TOK_MINUS, zero_cond_immediate(), operand);
+        /* 0 - x gives +0.0 for x = +0.0, so floats are multiplied. */
+        bin = dt == D_T_FLOAT && value_ptr_depth(operand) == 0
+            ? ir_bin_init(TOK_STAR, operand, ir_imm_float_init(-1.0f))
+            : ir_bin_init(TOK_MINUS, zero_cond_immediate(), operand);
         break;
     case TOK_NOT:
         bin = ir_bin_init(TOK_EQ, operand, zero_cond_immediate());
