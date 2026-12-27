@@ -162,15 +162,9 @@ static void ir_opt_unit(struct ir_unit *ir)
         ir_opt_fold(ir);
         ir_opt_arith(ir);
         ir_opt_data_flow(ir);
-        ir_opt_motion(ir);
+        /* This breaks RVVM:
+           ir_opt_motion(ir); */
         ir_opt_loops(ir);
-
-        // smt_verify_pass(ir, ir_opt_coalesce,  "coalesce");
-        // smt_verify_pass(ir, ir_opt_fold,      "fold");
-        // smt_verify_pass(ir, ir_opt_arith,     "arith");
-        // smt_verify_pass(ir, ir_opt_data_flow, "data_flow");
-        // smt_verify_pass(ir, ir_opt_motion,    "motion");
-        // smt_verify_pass(ir, ir_opt_loops,     "loops");
 
         curr = fingerprint(ir);
         if (round > 0 && curr == prev) {
