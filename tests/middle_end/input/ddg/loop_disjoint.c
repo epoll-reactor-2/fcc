@@ -17,9 +17,7 @@
 //      15:   | jmp L18
 //      16:   | t2 = t2 + 1
 //      17:   | jmp L14
-//      18:   int t3
-//      19:   t3 = t0 + t1
-//      20:   ret t3
+//      18:   ret t0 + t1
 //--------
 //instr  0: depends on ()
 //instr  1: depends on ()
@@ -40,8 +38,6 @@
 //instr 16: depends on (4, 5, 16)
 //instr 17: depends on ()
 //instr 18: depends on ()
-//instr 19: depends on (0, 1, 2, 3, 8, 12)
-//instr 20: depends on (18, 19)
 //fun main():
 //       0:   ret 0
 //--------

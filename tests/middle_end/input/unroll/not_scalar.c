@@ -1,7 +1,5 @@
 //fun f(int t0):
-//       0:   int t1
-//       1:   t1 = t0 + 1
-//       2:   ret t1
+//       0:   ret t0 + 1
 //fun g(int t0):
 //       0:   int t1
 //       1:   t1 = 0
@@ -15,19 +13,17 @@
 //       9:   ret t0
 //fun main():
 //       0:   int t0
-//       1:   int t1
-//       2:   t1 = call g(0)
-//       3:   t0 = t1
-//       4:   int t2
-//       5:   t2 = 0
-//       6:   | if t2 < 4 goto L8
-//       7:   | jmp L13
-//       8:   | int t3
-//       9:   | t3 = call f(t2)
-//      10:   | t0 = t0 + t3
-//      11:   | t2 = t2 + 1
-//      12:   | jmp L6
-//      13:   ret t0
+//       1:   t0 = call g(0)
+//       2:   int t1
+//       3:   t1 = 0
+//       4:   | if t1 < 4 goto L6
+//       5:   | jmp L11
+//       6:   | int t2
+//       7:   | t2 = call f(t1)
+//       8:   | t0 = t0 + t2
+//       9:   | t1 = t1 + 1
+//      10:   | jmp L4
+//      11:   ret t0
 int f(int x) {
     return x + 1;
 }

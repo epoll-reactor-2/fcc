@@ -5,10 +5,8 @@
 //       3:   t1 = &t0
 //       4:   *t1 = 2
 //       5:   int t2
-//       6:   int t3
-//       7:   t3 = t0 + 1
-//       8:   t2 = t3
-//       9:   ret t2
+//       6:   t2 = t0 + 1
+//       7:   ret t2
 int main() {
     int a = 1;
     int *p = &a;

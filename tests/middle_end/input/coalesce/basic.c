@@ -6,16 +6,14 @@
 //       4:   int t2
 //       5:   t2 = 4
 //       6:   int t3
-//       7:   int t5
-//       8:   t5 = t0 + t1
-//       9:   t3 = t5 + t2
-//      10:   int t6
-//      11:   int t7
-//      12:   int t8
-//      13:   t8 = t3 + t0
-//      14:   t7 = t8 + t1
-//      15:   t6 = t7 + t2
-//      16:   ret t6
+//       7:   int t4
+//       8:   t4 = t0 + t1
+//       9:   t3 = t4 + t2
+//      10:   int t5
+//      11:   t5 = t3 + t0
+//      12:   int t6
+//      13:   t6 = t5 + t1
+//      14:   ret t6 + t2
 int main() {
     int a = 2;
     int b = 3;

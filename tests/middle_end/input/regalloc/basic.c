@@ -1,39 +1,33 @@
 //fun main: 4 integer, 4 floating point registers, 1 spills, 2 reloads
-//  t0   int   [ 10,  18] weight 4    #reg3
-//  t1   int   [ 11,  19] weight 3    spilled
-//  t2   int   [ 13,  13] weight 1    #reg1
-//  t3   int   [ 12,  13] weight 2    #reg0
-//  t4   int   [ 14,  14] weight 1    #reg0
-//  t5   int   [ 15,  17] weight 2    #reg2
-//  t6   int   [ 16,  17] weight 2    #reg1
-//  t7   int   [ 19,  20] weight 2    #reg0
-//  t8   int   [ 18,  19] weight 2    #reg1
-//  t9   int   [ 17,  18] weight 2    #reg0
+//  t0   int   [  8,  15] weight 4    #reg3
+//  t1   int   [  9,  16] weight 3    spilled
+//  t2   int   [ 10,  10] weight 1    #reg0
+//  t3   int   [ 11,  11] weight 1    #reg0
+//  t4   int   [ 12,  14] weight 2    #reg2
+//  t5   int   [ 13,  14] weight 2    #reg1
+//  t6   int   [ 14,  15] weight 2    #reg0
+//  t7   int   [ 15,  16] weight 2    #reg1
 //fun main():
 //       0:   int #reg3
 //       1:   int t1
-//       2:   int #reg1
+//       2:   int #reg0
 //       3:   int #reg0
-//       4:   int #reg0
-//       5:   int #reg2
-//       6:   int #reg1
-//       7:   int #reg0
-//       8:   int #reg1
-//       9:   int #reg0
-//      10:   #reg3 = 0
-//      11:   #reg4 = 1
+//       4:   int #reg2
+//       5:   int #reg1
+//       6:   int #reg0
+//       7:   int #reg1
+//       8:   #reg3 = 0
+//       9:   #reg4 = 1
 //            spill #reg4 -> t1
 //            reload #reg4 <- t1
-//      12:   #reg0 = #reg3 + #reg4
-//      13:   #reg1 = #reg0
-//      14:   #reg0 = #reg3
-//      15:   #reg2 = 9
-//      16:   #reg1 = 8
-//      17:   #reg0 = #reg1 + #reg2
-//      18:   #reg1 = #reg0 + #reg3
+//      10:   #reg0 = #reg3 + #reg4
+//      11:   #reg0 = #reg3
+//      12:   #reg2 = 9
+//      13:   #reg1 = 8
+//      14:   #reg0 = #reg1 + #reg2
+//      15:   #reg1 = #reg0 + #reg3
 //            reload #reg4 <- t1
-//      19:   #reg0 = #reg1 + #reg4
-//      20:   ret #reg0
+//      16:   ret #reg1 + #reg4
 int main() {
 	int a = 0;
 	int b = 1;

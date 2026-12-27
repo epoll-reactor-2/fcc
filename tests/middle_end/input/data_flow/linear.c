@@ -1,15 +1,13 @@
 //fun main():
-//       0:   int t2
-//       1:   t2 = 1 + 1
-//       2:   int t4
-//       3:   t4 = t2 + 1
-//       4:   int t6
-//       5:   t6 = t4 + 1
-//       6:   int t8
-//       7:   t8 = t6 + 1
-//       8:   int t9
-//       9:   t9 = t8 + 1
-//      10:   ret t9
+//       0:   int t1
+//       1:   t1 = 1 + 1
+//       2:   int t2
+//       3:   t2 = t1 + 1
+//       4:   int t3
+//       5:   t3 = t2 + 1
+//       6:   int t4
+//       7:   t4 = t3 + 1
+//       8:   ret t4 + 1
 int main() {
     int a = 1;
     int b = a + 1;

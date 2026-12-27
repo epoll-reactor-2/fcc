@@ -6,9 +6,8 @@
 //       4:   int t2
 //       5:   t2 = 0
 //       6:   int t3
-//       7:   int t4
-//       8:   t1 = 144
-//       9:   ret t1
+//       7:   t1 = 144
+//       8:   ret t1
 int main() {
     int a = 1;
     int b = 1;

@@ -235,9 +235,10 @@ struct ir_node *ir_ret_init(struct ir_node *body)
     if (body)
         assert((
             body->type == IR_SYM ||
-            body->type == IR_IMM
+            body->type == IR_IMM ||
+            body->type == IR_BIN
         ) && (
-            "Ret expects immediate value or variable"
+            "Ret expects immediate value, variable or binary operation"
         ));
     struct ir_ret *ir = weak_calloc(1, sizeof (struct ir_ret));
     ir->body = body;

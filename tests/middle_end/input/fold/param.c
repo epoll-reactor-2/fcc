@@ -2,14 +2,12 @@
 //       0:   int t2
 //       1:   t2 = 10
 //       2:   int t3
-//       3:   int t4
-//       4:   int t5
-//       5:   int t6
-//       6:   t6 = 12
-//       7:   t5 = t0 * 12
-//       8:   t4 = t5 + t1
-//       9:   t3 = t4 << 10
-//      10:   ret t3
+//       3:   t3 = 12
+//       4:   int t4
+//       5:   t4 = t0 * 12
+//       6:   int t5
+//       7:   t5 = t4 + t1
+//       8:   ret t5 << 10
 int main(int a, int b)
 {
     int k = 10;

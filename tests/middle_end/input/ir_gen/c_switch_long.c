@@ -1,20 +1,18 @@
 //fun main():
 //       0:   unsigned long t0
-//       1:   unsigned long t1
-//       2:   t1 = 1152921504606846976
-//       3:   t0 = t1
-//       4:   unsigned long t2
-//       5:   t2 = t0
-//       6:   if t2 == 1152921504606846976 goto L11
-//       7:   if t2 == 4294967294 goto L12
-//       8:   if t2 == 4294967295 goto L13
-//       9:   if t2 == 1099511627775 goto L14
-//      10:   jmp L15
-//      11:   | ret 1
-//      12:   | ret 2
-//      13:   | ret 3
-//      14:   | ret 4
-//      15:   | ret 5
+//       1:   t0 = 1152921504606846976
+//       2:   unsigned long t1
+//       3:   t1 = t0
+//       4:   if t1 == 1152921504606846976 goto L9
+//       5:   if t1 == 4294967294 goto L10
+//       6:   if t1 == 4294967295 goto L11
+//       7:   if t1 == 1099511627775 goto L12
+//       8:   jmp L13
+//       9:   | ret 1
+//      10:   | ret 2
+//      11:   | ret 3
+//      12:   | ret 4
+//      13:   | ret 5
 int main () {
     unsigned long long x = 0x1000000000000000L;
     switch (x) {
