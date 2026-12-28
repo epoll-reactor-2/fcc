@@ -414,7 +414,7 @@ static smt_term smt_input(struct smt_ctx *ctx, const struct ir_sym *sym)
 
     for (struct ir_node *it = ctx->decl->args; it; it = it->next, ++pos) {
         if (it->type == IR_ALLOCA && ((struct ir_alloca *) it->ir)->idx == sym->idx) {
-            id = pos * 2 + 1;
+            id = (pos * 2) + 1;
         }
     }
 
@@ -898,11 +898,15 @@ static smt_term smt_eval(struct smt_ctx *ctx, struct smt_state *st, struct ir_no
         case IMM_INT:  v = imm->imm.__int;  break;
         case IMM_LONG: v = imm->imm.__long; break;
         case IMM_BOOL: v = imm->imm.__bool; break;
-        case IMM_CHAR: v = (signed char) imm->imm.__char; break;
+        case IMM_CHAR: v = (int64_t) imm->imm.__char; break;
         case IMM_FLOAT: {
             /* IEEE-754 bit pattern in the low 32 bits. */
-            union { float f; uint32_t u; } bits;
-            bits.f = imm->imm.__float;
+            union {
+                float    f;
+                uint32_t u;
+            } bits = {
+                .f = imm->imm.__float
+            };
             if (isnan(bits.f)) {
                 return smt_fmt(ctx, "#x%016lx", (uint64_t) 0x7fc00000);
             }
@@ -1816,30 +1820,30 @@ void smt_verify_pass(struct ir_unit *ir, void (*pass)(struct ir_unit *), const c
         return;
     }
 
-    vector_t(struct smt_model) before = {0};
-    uint64_t                   i      = 0;
+    vector_t(struct smt_model) models = {0};
 
     for (struct ir_node *it = ir->fn_decls; it; it = it->next) {
-        struct smt_model m = {0};
-
-        smt_build(it->ir, &m);
-        vector_push_back(before, m);
+        struct smt_model model = {
+            .pass = name
+        };
+        smt_build(it->ir, &model);
+        vector_push_back(models, model);
     }
 
     pass(ir);
 
-    /* Passes keep the list of functions. */
-    for (struct ir_node *it = ir->fn_decls; it && i < before.count; it = it->next, ++i) {
-        struct smt_model after = {0};
-
-        smt_build(it->ir, &after);
-        after.pass = name;
-        smt_verify(&vector_at(before, i), &after);
-        smt_free(&after);
+    uint64_t i = 0ULL;
+    for (struct ir_node *it = ir->fn_decls; it; it = it->next, ++i) {
+        struct smt_model model = {
+            .pass = name
+        };
+        smt_build(it->ir, &model);
+        smt_verify(&vector_at(models, i), &model);
+        smt_free(&model);
     }
 
-    vector_foreach(before, k) {
-        smt_free(&vector_at(before, k));
+    vector_foreach(models, i) {
+        smt_free(&vector_at(models, i));
     }
-    vector_free(before);
+    vector_free(models);
 }
