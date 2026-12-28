@@ -226,10 +226,10 @@ void __atomic_store_2(volatile void *, unsigned short, int);
 void __atomic_store_4(volatile void *, unsigned int,   int);
 void __atomic_store_8(volatile void *, unsigned long,  int);
 
-_Bool __atomic_compare_exchange_1(volatile void *, void *, unsigned char,  int, int);
-_Bool __atomic_compare_exchange_2(volatile void *, void *, unsigned short, int, int);
-_Bool __atomic_compare_exchange_4(volatile void *, void *, unsigned int,   int, int);
-_Bool __atomic_compare_exchange_8(volatile void *, void *, unsigned long,  int, int);
+_Bool __atomic_compare_exchange_1(volatile void *, void *, unsigned char,  bool, int, int);
+_Bool __atomic_compare_exchange_2(volatile void *, void *, unsigned short, bool, int, int);
+_Bool __atomic_compare_exchange_4(volatile void *, void *, unsigned int,   bool, int, int);
+_Bool __atomic_compare_exchange_8(volatile void *, void *, unsigned long,  bool, int, int);
 
 #define __FCC_ATOMIC_RMW(op)                                                    \
     unsigned char  op##_1(volatile void *, unsigned char,  int);                \
@@ -290,7 +290,7 @@ static inline unsigned long __atomic_store_v_8(volatile void *p, unsigned long v
 }
 
 #define __atomic_exchange_n(p, v, o)                    __fcc_atomic_value(p, __atomic_exchange, (unsigned long)(v), (o))
-#define __atomic_compare_exchange_n(p, e, d, w, s, f)   ((_Bool) __fcc_atomic_call(p, __atomic_compare_exchange, (e), (unsigned long) (d), (s), (f)))
+#define __atomic_compare_exchange_n(p, e, d, w, s, f)   ((_Bool) __fcc_atomic_call(p, __atomic_compare_exchange, (e), (unsigned long) (d), (s), (f), (w)))
 
 #define __atomic_load(p, r, o)                          ((void) (*(r) = __atomic_load_n(p, o)))
 #define __atomic_store(p, v, o)                         __atomic_store_n(p, *(v), o)
