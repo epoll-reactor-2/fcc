@@ -99,7 +99,7 @@ struct ir_gen_global {
 };
 
 static vector_t(struct ir_global *)      ir_globals;
-static vector_t(struct ir_gen_global *) ir_global_names;
+static vector_t(struct ir_gen_global *)  ir_global_names;
 /* Counter of names of string literals and static locals. */
 static uint64_t                          ir_static_idx;
 
@@ -127,8 +127,9 @@ static enum data_type load_return_type(const char *name)
     bool ok = 0;
     uint64_t name_hash = crc32_string(name);
     uint64_t got = hashmap_get(&ir_fn_return_types, name_hash, &ok);
-    if (!ok)
+    if (!ok) {
         weak_unreachable("Cannot get return type for function `%s`", name);
+    }
 
     return (enum data_type) (got & 0xFFFF);
 }
@@ -193,7 +194,7 @@ static uint64_t                          ir_fn_ret_ptr;
 static void visit(struct ast_node *ast);
 static void visit_expr(struct ast_node *ast);
 
-static void set_pending(struct ir_node *value, enum data_type dt, uint64_t ptr_depth)
+static void ir_set_pending(struct ir_node *value, enum data_type dt, uint64_t ptr_depth)
 {
     ir_last              = value;
     ir_pending           = 1;
@@ -201,7 +202,7 @@ static void set_pending(struct ir_node *value, enum data_type dt, uint64_t ptr_d
     ir_pending_ptr_depth = ptr_depth;
 }
 
-static void materialize_last()
+static void ir_materialize_last()
 {
     if (!ir_pending) {
         return;
@@ -243,7 +244,7 @@ static void store_to_var(uint64_t idx)
     if (ir_pending && !fp && (ir_pending_dt  != ir_type_map[idx].dt ||
                        ir_pending_ptr_depth != ir_type_map[idx].ptr_depth ||
                       (ir_pending_dt  == D_T_STRUCT && ir_pending_ptr_depth == 0))) {
-        materialize_last();
+        ir_materialize_last();
     }
 
     ir_pending = 0;
@@ -289,10 +290,12 @@ static void reset_state()
     vector_free(ir_globals);
     ir_static_idx = 0;
     ir_in_fn = 0;
-    if (ir_fn_return_types.buckets)
+    if (ir_fn_return_types.buckets) {
         hashmap_destroy(&ir_fn_return_types);
-    if (ir_fn_variadic.buckets)
+    }
+    if (ir_fn_variadic.buckets) {
         hashmap_destroy(&ir_fn_variadic);
+    }
 
     hashmap_init(&ir_fn_return_types, 32);
     hashmap_init(&ir_fn_variadic, 32);
@@ -345,17 +348,21 @@ static void visit_int(struct ast_int *ast)
  **********************************************/
 static struct ir_gen_global *global_lookup(const char *name)
 {
-    vector_foreach_back(ir_global_names, i)
-        if (!strcmp(vector_at(ir_global_names, i)->sym, name))
+    vector_foreach_back(ir_global_names, i) {
+        if (!strcmp(vector_at(ir_global_names, i)->sym, name)) {
             return vector_at(ir_global_names, i);
+        }
+    }
     return NULL;
 }
 
 static struct ir_global *global_object(const char *sym)
 {
-    vector_foreach(ir_globals, i)
-        if (!strcmp(vector_at(ir_globals, i)->name, sym))
+    vector_foreach(ir_globals, i) {
+        if (!strcmp(vector_at(ir_globals, i)->name, sym)) {
             return vector_at(ir_globals, i);
+        }
+    }
     return NULL;
 }
 
@@ -386,8 +393,9 @@ static bool name_lookup(const char *name, struct ir_gen_name *out)
     }
 
     struct ir_gen_global *g = global_lookup(name);
-    if (!g)
+    if (!g) {
         return 0;
+    }
 
     out->global = *g;
     return 1;
@@ -413,10 +421,12 @@ static uint64_t emit_global_addr(struct ir_gen_global *g)
 
 static uint64_t global_elem_size(enum data_type dt, uint64_t ptr_depth)
 {
-    if (ptr_depth > 0)
+    if (ptr_depth > 0) {
         return 8;
-    if (dt == D_T_STRUCT || dt == D_T_VOID)
+    }
+    if (dt == D_T_STRUCT || dt == D_T_VOID) {
         weak_unreachable("Unsupported type of object with static storage");
+    }
     return data_type_size[dt];
 }
 
@@ -462,21 +472,27 @@ static bool const_float(struct ast_node *ast, double *out)
     int64_t i = 0;
 
     switch (ast->type) {
-    case AST_FLOAT:
-        *out = ((struct ast_float *) ast->ast)->value;
+    case AST_FLOAT: {
+        struct ast_float *f = ast->ast;
+        *out = f->value;
         return 1;
-    case AST_IMPLICIT_CAST:
-        return const_float(((struct ast_implicit_cast *) ast->ast)->body, out);
+    }
+    case AST_IMPLICIT_CAST: {
+        struct ast_implicit_cast *cast = ast->ast;
+        return const_float(cast->body, out);
+    }
     case AST_PREFIX_UNARY: {
         struct ast_unary *u = ast->ast;
-        if (u->op != TOK_MINUS || !const_float(u->operand, out))
+        if (u->op != TOK_MINUS || !const_float(u->operand, out)) {
             return 0;
+        }
         *out = -*out;
         return 1;
     }
     default:
-        if (!const_int(ast, &i))
+        if (!const_int(ast, &i)) {
             return 0;
+        }
         *out = (double) i;
         return 1;
     }
@@ -491,16 +507,18 @@ static bool const_int(struct ast_node *ast, int64_t *out)
     double  f = 0;
 
     switch (ast->type) {
-    case AST_INT:   *out = ((struct ast_int *) ast->ast)->value;  return 1;
+    case AST_INT:   *out = ((struct ast_int *)  ast->ast)->value; return 1;
     case AST_CHAR:  *out = ((struct ast_char *) ast->ast)->value; return 1;
     case AST_BOOL:  *out = ((struct ast_bool *) ast->ast)->value; return 1;
     case AST_IMPLICIT_CAST: {
         struct ast_implicit_cast *cast = ast->ast;
-        if (data_type_is_float(cast->to))
+        if (data_type_is_float(cast->to)) {
             return 0;
+        }
         if (cast->body->type == AST_FLOAT) {
-            if (!const_float(cast->body, &f))
+            if (!const_float(cast->body, &f)) {
                 return 0;
+            }
             l = (int64_t) f;
         } else if (!const_int(cast->body, &l)) {
             return 0;
@@ -513,8 +531,9 @@ static bool const_int(struct ast_node *ast, int64_t *out)
         if (bits > 0 && bits < 64) {
             uint64_t mask = (1ULL << bits) - 1;
             uint64_t v    = (uint64_t) l & mask;
-            if (!data_type_is_unsigned(cast->to) && (v >> (bits - 1)))
+            if (!data_type_is_unsigned(cast->to) && (v >> (bits - 1))) {
                 v |= ~mask;
+            }
             l = (int64_t) v;
         }
         *out = l;
@@ -522,8 +541,9 @@ static bool const_int(struct ast_node *ast, int64_t *out)
     }
     case AST_PREFIX_UNARY: {
         struct ast_unary *u = ast->ast;
-        if (!const_int(u->operand, &l))
+        if (!const_int(u->operand, &l)) {
             return 0;
+        }
         switch (u->op) {
         case TOK_MINUS: *out = -l; return 1;
         case TOK_TILDE: *out = ~l; return 1;
@@ -533,20 +553,22 @@ static bool const_int(struct ast_node *ast, int64_t *out)
     }
     case AST_CONDITIONAL: {
         struct ast_conditional *c = ast->ast;
-        if (!const_int(c->cond, &l))
+        if (!const_int(c->cond, &l)) {
             return 0;
+        }
         return const_int(l ? c->lhs : c->rhs, out);
     }
     case AST_BINARY: {
         struct ast_binary *b = ast->ast;
-        if (!const_int(b->lhs, &l) || !const_int(b->rhs, &r))
+        if (!const_int(b->lhs, &l) || !const_int(b->rhs, &r)) {
             return 0;
+        }
         switch (b->op) {
         case TOK_PLUS:    *out = l + r;  return 1;
         case TOK_MINUS:   *out = l - r;  return 1;
         case TOK_STAR:    *out = l * r;  return 1;
-        case TOK_SLASH:   if (!r) return 0; *out = l / r; return 1;
-        case TOK_MOD:     if (!r) return 0; *out = l % r; return 1;
+        case TOK_SLASH:   if (!r) { return 0; } *out = l / r; return 1;
+        case TOK_MOD:     if (!r) { return 0; } *out = l % r; return 1;
         case TOK_SHL:     *out = l << r; return 1;
         case TOK_SHR:     *out = l >> r; return 1;
         case TOK_BIT_AND: *out = l & r;  return 1;
@@ -577,17 +599,21 @@ static bool const_addr(struct ast_node *ast, const char **sym, int64_t *addend)
     *addend = 0;
 
     switch (ast->type) {
-    case AST_IMPLICIT_CAST:
-        return const_addr(((struct ast_implicit_cast *) ast->ast)->body, sym, addend);
+    case AST_IMPLICIT_CAST: {
+        struct ast_implicit_cast *cast = ast->ast;
+        return const_addr(cast->body, sym, addend);
+    }
     case AST_BINARY: {
         /* Address plus or minus constant, which is offset in bytes
            after lowering of pointer arithmetic: (char *) a + 8. */
         struct ast_binary *bin = ast->ast;
         int64_t            off = 0;
-        if (bin->op != TOK_PLUS && bin->op != TOK_MINUS)
+        if (bin->op != TOK_PLUS && bin->op != TOK_MINUS) {
             return 0;
-        if (!const_int(bin->rhs, &off) || !const_addr(bin->lhs, sym, addend))
+        }
+        if (!const_int(bin->rhs, &off) || !const_addr(bin->lhs, sym, addend)) {
             return 0;
+        }
         *addend += bin->op == TOK_PLUS ? off : -off;
         return 1;
     }
@@ -611,16 +637,18 @@ static bool const_addr(struct ast_node *ast, const char **sym, int64_t *addend)
     }
     case AST_PREFIX_UNARY: {
         struct ast_unary *u = ast->ast;
-        if (u->op != TOK_BIT_AND)
+        if (u->op != TOK_BIT_AND) {
             return 0;
+        }
         if (u->operand->type == AST_SYMBOL) {
             const char *n = ((struct ast_sym *) u->operand->ast)->value;
             if (!name_lookup(n, &name)) {
                 *sym = n;
                 return 1;
             }
-            if (name.local)
+            if (name.local) {
                 return 0;
+            }
             *sym = name.global.sym;
             return 1;
         }
@@ -628,10 +656,12 @@ static bool const_addr(struct ast_node *ast, const char **sym, int64_t *addend)
             struct ast_array_access *a   = u->operand->ast;
             struct ast_compound     *idx = a->indices->ast;
             int64_t                  i   = 0;
-            if (idx->size != 1 || !const_int(idx->stmts[0], &i))
+            if (idx->size != 1 || !const_int(idx->stmts[0], &i)) {
                 return 0;
-            if (!name_lookup(a->name, &name) || name.local || !name.global.is_array)
+            }
+            if (!name_lookup(a->name, &name) || name.local || !name.global.is_array) {
                 return 0;
+            }
             *sym    = name.global.sym;
             *addend = i * (int64_t) global_elem_size(name.global.dt, name.global.ptr_depth);
             return 1;
@@ -663,8 +693,9 @@ static void global_init_elem(
     }
 
     if (data_type_is_float(dt) && ptr_depth == 0) {
-        if (!const_float(ast, &f))
+        if (!const_float(ast, &f)) {
             weak_compile_error(ast->line_no, ast->col_no, "Initializer element is not constant");
+        }
         if (dt == D_T_DOUBLE) {
             memcpy(g->data + off, &f, sizeof (f));
         } else {
@@ -675,14 +706,16 @@ static void global_init_elem(
     }
 
     if (!const_int(ast, &i)) {
-        if (!const_float(ast, &f))
+        if (!const_float(ast, &f)) {
             weak_compile_error(ast->line_no, ast->col_no, "Initializer element is not constant");
+        }
         i = (int64_t) f;
     }
 
     /* Little-endian. */
-    for (uint64_t b = 0; b < size; ++b)
+    for (uint64_t b = 0; b < size; ++b) {
         g->data[off + b] = (uint8_t) ((uint64_t) i >> (b * 8));
+    }
 }
 
 /* Object with static storage: file scope object, static
@@ -702,15 +735,17 @@ static void define_global(
 
     if (is_array) {
         struct ast_compound *dims = arity->ast;
-        for (uint64_t i = 0; i < dims->size; ++i)
+        for (uint64_t i = 0; i < dims->size; ++i) {
             elems *= ((struct ast_int *) dims->stmts[i]->ast)->value;
+        }
     }
 
     /* Static local has unique name in the unit. */
-    if (ir_in_fn && storage == AST_STORAGE_STATIC)
+    if (ir_in_fn && storage == AST_STORAGE_STATIC) {
         snprintf(sym, sizeof (sym), "%s.%s.%lu", ir_fn_name, name, ir_static_idx++);
-    else
+    } else {
         snprintf(sym, sizeof (sym), "%s", name);
+    }
 
     if (ir_in_fn) {
         ir_storage_push_global(name, NULL, dt, ptr_depth, is_array);
@@ -739,12 +774,13 @@ static void define_global(
         g->is_tls |= is_tls;
     } else {
         /* Definition after declaration. */
-        if (!g)
+        if (!g) {
             g = global_new(sym);
-        else if (g->is_extern)
+        } else if (g->is_extern) {
             g->is_extern = 0;
-        else if (g->size > 0 && body)
+        } else if (g->size > 0 && body) {
             weak_unreachable("Redefinition of `%s`", sym);
+        }
 
         uint64_t elem = global_elem_size(dt, ptr_depth);
 
@@ -773,16 +809,18 @@ static void define_global(
                 }
             } else if (is_array) {
                 struct ast_compound *values = body->ast;
-                for (uint64_t i = 0; i < values->size && i < elems; ++i)
+                for (uint64_t i = 0; i < values->size && i < elems; ++i) {
                     global_init_elem(g, i * elem, values->stmts[i], dt, ptr_depth);
+                }
             } else {
                 global_init_elem(g, 0, body, dt, ptr_depth);
             }
         }
     }
 
-    if (ir_in_fn)
+    if (ir_in_fn) {
         ir_storage_get(name)->global = g->name;
+    }
 }
 
 static void visit_string(struct ast_string *ast)
@@ -794,7 +832,7 @@ static void visit_string(struct ast_string *ast)
         .is_array  = 1
     };
 
-    set_pending(ir_addr_init(strdup(g.sym)), D_T_CHAR, /*ptr_depth=*/1);
+    ir_set_pending(ir_addr_init(strdup(g.sym)), D_T_CHAR, /*ptr_depth=*/1);
     ir_last_type = D_T_CHAR;
 }
 
@@ -802,26 +840,30 @@ static void visit_string(struct ast_string *ast)
    to pointer to its first element. */
 static void visit_global_sym(struct ir_gen_global *g)
 {
-    if (g->is_array)
-        set_pending(ir_addr_init(strdup(g->sym)), g->dt, g->ptr_depth + 1);
-    else
+    if (g->is_array) {
+        ir_set_pending(ir_addr_init(strdup(g->sym)), g->dt, g->ptr_depth + 1);
+    } else {
         ir_last = ir_sym_ptr_init(emit_global_addr(g));
+    }
     ir_last_type = g->dt;
 }
 
 /* Pointer depth of value of IR operand. */
 static uint64_t value_ptr_depth(struct ir_node *node)
 {
-    if (!node || node->type != IR_SYM)
+    if (!node || node->type != IR_SYM) {
         return 0;
+    }
 
     struct ir_sym *sym = node->ir;
     uint64_t       pd  = ir_type_map[sym->idx].ptr_depth;
 
-    if (sym->addr_of)
+    if (sym->addr_of) {
         return pd + 1;
-    if (sym->deref)
+    }
+    if (sym->deref) {
         return pd > 0 ? pd - 1 : 0;
+    }
     return pd;
 }
 
@@ -903,7 +945,7 @@ static void visit_cast(struct ast_implicit_cast *ast)
     }
 
     if (pointer || narrow || fconv || (from != ast->to && (data_type_is_extended(from) || data_type_is_extended(ast->to)))) {
-        set_pending(ir_last, ast->to, ast->ptr_depth);
+        ir_set_pending(ir_last, ast->to, ast->ptr_depth);
     }
 
     /* Result of conversion, like `int + (int) char`,
@@ -949,7 +991,7 @@ static void emit_assign(struct ast_binary *ast)
     if (!to->deref && !to->addr_of) {
         store_to_var(to->idx);
     } else {
-        materialize_last();
+        ir_materialize_last();
         ir_last = ir_store_init(lhs, ir_last);
         insert_last();
     }
@@ -1001,8 +1043,10 @@ static bool is_safe_operand(struct ast_node *ast)
     case AST_FLOAT:
         return 1;
     /* Conversion has no side effects. */
-    case AST_IMPLICIT_CAST:
-        return is_safe_operand(((struct ast_implicit_cast *) ast->ast)->body);
+    case AST_IMPLICIT_CAST: {
+        struct ast_implicit_cast *cast = ast->ast;
+        return is_safe_operand(cast->body);
+    }
     case AST_BINARY: {
         struct ast_binary *bin = ast->ast;
         switch (bin->op) {
@@ -1102,7 +1146,7 @@ static void emit_bin(struct ast_binary *ast, enum token_type op)
     }
 
     ir_last_type = dt;
-    set_pending(ir_bin_init(op, lhs, rhs), dt, ptr);
+    ir_set_pending(ir_bin_init(op, lhs, rhs), dt, ptr);
 }
 
 static enum token_type parse_assign_to_arithmetic(enum token_type op)
@@ -1271,22 +1315,28 @@ static void resolve_loop_jumps(ir_vector_t *stack, uint64_t mark, uint64_t idx)
 static struct ir_node *zero_cond_immediate()
 {
     /* Pointer is compared with null pointer in full width. */
-    if (value_ptr_depth(ir_last) > 0)
+    if (value_ptr_depth(ir_last) > 0) {
         return ir_imm_long_init(0);
+    }
 
     switch (ir_last_type) {
-    case D_T_INT:   return ir_imm_int_init(0);
+    case D_T_INT:
+        return ir_imm_int_init(0);
     case D_T_FLOAT:
-    case D_T_DOUBLE: return ir_imm_float_init(0.0);
-    case D_T_CHAR:  return ir_imm_char_init(0);
-    case D_T_BOOL:  return ir_imm_bool_init(0);
+    case D_T_DOUBLE:
+        return ir_imm_float_init(0.0);
+    case D_T_CHAR:
+        return ir_imm_char_init(0);
+    case D_T_BOOL:
+        return ir_imm_bool_init(0);
     case D_T_STRUCT:
     case D_T_VOID: /* Fall through. */
         /* Pointer is compared with null pointer. */
         return ir_imm_int_init(0);
     default:
-        if (data_type_is_extended(ir_last_type))
+        if (data_type_is_extended(ir_last_type)) {
             return ir_imm_int_init(0);
+        }
         weak_unreachable("Unknown data type (numeric: %d)", ir_last_type);
     }
 }
@@ -1361,7 +1411,7 @@ static struct ir_node *emit_condition(struct ast_node *cond, uint64_t goto_label
             ir_pending = 0;
             return ir_cond_init(ir_last, goto_label);
         }
-        materialize_last();
+        ir_materialize_last();
         branch = ir_cond_init(ir_bin_init(TOK_NEQ, ir_last, zero_cond_immediate()), goto_label);
     }
     return branch;
@@ -1668,8 +1718,9 @@ static void visit_switch(struct ast_switch *ast)
     uint64_t             idx         = ir_var_idx++;
     struct ir_node     **dispatch    = alloca(cases->size * sizeof (struct ir_node *));
 
-    if (!dispatch && cases->size > 0)
+    if (!dispatch && cases->size > 0) {
         weak_unreachable("Something funny happened.");
+    }
 
     visit(ast->cond);
     struct ir_node *value = ir_last;
@@ -1719,10 +1770,12 @@ static void visit_switch(struct ast_switch *ast)
         struct ast_case *label = cases->stmts[i]->ast;
         uint64_t         begin = next_instr_idx();
 
-        if (label == dflt)
+        if (label == dflt) {
             dflt_jmp_ptr->idx = begin;
-        else
-            ((struct ir_cond *) dispatch[i]->ir)->goto_label = begin;
+        } else {
+            struct ir_cond *cond = dispatch[i]->ir;
+            cond->goto_label = begin;
+        }
 
         visit(label->body);
     }
@@ -1730,8 +1783,9 @@ static void visit_switch(struct ast_switch *ast)
 
     uint64_t end = next_instr_idx();
 
-    if (!dflt)
+    if (!dflt) {
         dflt_jmp_ptr->idx = end;
+    }
 
     resolve_loop_jumps(&ir_break_stack, breaks_mark, end);
 }
@@ -1748,7 +1802,7 @@ static void visit_ret(struct ast_ret *ast)
         ir_pending_ptr_depth == ir_fn_ret_ptr && (ir_fn_ret_dt != D_T_STRUCT || ir_fn_ret_ptr > 0)) {
         ir_pending = 0;
     }
-    materialize_last();
+    ir_materialize_last();
     ir_last = ir_ret_init(ir_last);
     insert_last();
 }
@@ -1778,7 +1832,7 @@ static void visit_sym(struct ast_sym *ast)
     ir_last_type = ir_type_map[idx].dt;
 }
 
-really_inline static void visit_unary_arith(enum token_type op, bool postfix, int64_t step)
+static void visit_unary_arith(enum token_type op, bool postfix, int64_t step)
 {
     struct ir_node *sym_node = ir_last;
     struct ir_sym  *sym      = ir_last->ir;
@@ -1814,14 +1868,15 @@ really_inline static void visit_unary_arith(enum token_type op, bool postfix, in
         : ir_store_sym_init(sym->idx, ir_last);
     insert_last();
 
-    if (postfix)
+    if (postfix) {
         ir_last = ir_sym_init(old);
-    else
+    } else {
         ir_last = sym->deref ? sym_reload(sym_node) : ir_sym_init(sym->idx);
+    }
     ir_last_type = dt;
 }
 
-really_inline static void visit_unary_pointer(enum token_type op, bool immediate)
+static void visit_unary_pointer(enum token_type op, bool immediate)
 {
     assert(
         ir_last->type == IR_SYM &&
@@ -1886,7 +1941,7 @@ static void emit_unary_arith(enum token_type op)
     }
 
     ir_last_type = dt;
-    set_pending(bin, dt, /*ptr_depth=*/0);
+    ir_set_pending(bin, dt, /*ptr_depth=*/0);
 }
 
 static void visit_unary(struct ast_unary *ast, bool postfix, bool discarded)
@@ -1930,13 +1985,14 @@ static void visit_unary(struct ast_unary *ast, bool postfix, bool discarded)
     /* Pointer operations. */
     case TOK_STAR:    /* * */
     case TOK_BIT_AND: /* & */
-        if (op == TOK_BIT_AND && ast->operand->type == AST_ARRAY_ACCESS)
+        if (op == TOK_BIT_AND && ast->operand->type == AST_ARRAY_ACCESS) {
             ((struct ir_sym *) ir_last->ir)->deref = 0;
-        else
+        } else {
             /* Value of object with static storage is already
                read through its address. */
             visit_unary_pointer(op, ast->operand->type == AST_SYMBOL && !name.global.sym &&
                 name_lookup(((struct ast_sym *) ast->operand->ast)->value, &name) && name.local);
+        }
         break;
     default:
         weak_unreachable("Unknown operator `%s`", tok_to_string(op));
@@ -2013,8 +2069,9 @@ static void visit_array_decl(struct ast_array_decl *ast)
     assert(enclosure->size <= 16 && "Maximum array depth limited to 16.");
 
     uint64_t *lvls = alloca(enclosure->size * sizeof (uint64_t));
-    if (!lvls)
+    if (!lvls) {
         weak_unreachable("Something funny happened.");
+    }
 
     for (uint64_t i = 0; i < enclosure->size; ++i) {
         struct ast_int *num = enclosure->stmts[i]->ast;
@@ -2047,8 +2104,9 @@ static void visit_global_access(struct ir_gen_global *g, struct ast_compound *in
     struct ir_node *base = g->is_array ? ir_sym_init(base_idx) : ir_sym_ptr_init(base_idx);
     uint64_t elem_ptr = g->is_array ? g->ptr_depth : g->ptr_depth - 1;
 
-    if (!g->is_array && g->ptr_depth == 0)
+    if (!g->is_array && g->ptr_depth == 0) {
         weak_unreachable("`%s` is not an array or pointer", g->sym);
+    }
 
     visit(indices->stmts[0]);
     struct ir_node *idx = ir_last;
@@ -2090,8 +2148,9 @@ static void visit_array_access(struct ast_array_access *ast)
     struct ir_gen_name        name    = {0};
     struct ast_compound      *indices = ast->indices->ast;
 
-    if (!name_lookup(ast->name, &name))
+    if (!name_lookup(ast->name, &name)) {
         weak_unreachable("Unknown name `%s`", ast->name);
+    }
 
     if (!name.local) {
         visit_global_access(&name.global, indices);
@@ -2177,21 +2236,24 @@ static void visit_compound(struct ast_compound *ast)
 static bool has_jump_to(struct ir_node *it, uint64_t idx)
 {
     for (; it; it = it->next) {
-        if (it->type == IR_JUMP && ((struct ir_jump *) it->ir)->idx == idx)
+        if (it->type == IR_JUMP && ((struct ir_jump *) it->ir)->idx == idx) {
             return 1;
-        if (it->type == IR_COND && ((struct ir_cond *) it->ir)->goto_label == idx)
+        }
+        if (it->type == IR_COND && ((struct ir_cond *) it->ir)->goto_label == idx) {
             return 1;
+        }
     }
     return 0;
 }
 
 static void visit_fn_decl(struct ast_fn_decl *decl)
 {
-    if (decl->variadic)
+    if (decl->variadic) {
         hashmap_put(
             &ir_fn_variadic, crc32_string(decl->name),
             ((struct ast_compound *) decl->args->ast)->size + 1
         );
+    }
 
     ir_fn_name = decl->name;
 
@@ -2325,17 +2387,19 @@ static void visit_fn_call(struct ast_fn_call *ast)
         visit(args_ast->stmts[i]);
 
         /* Immediate is binary64, it is passed as `float`. */
-        if (ir_last->type == IR_IMM && ir_last_type == D_T_FLOAT &&
-            ((struct ir_imm *) ir_last->ir)->type == IMM_FLOAT) {
-            ((struct ir_imm *) ir_last->ir)->single = 1;
+        if (ir_last->type == IR_IMM && ir_last_type == D_T_FLOAT) {
+            struct ir_imm *imm = ir_last->ir;
+            if (imm->type == IMM_FLOAT) {
+                imm->single = 1;
+            }
         }
 
         /* `float` variable converted to `double` is passed in
            double precision, through variable of that type. */
         if (ir_last->type == IR_SYM && ir_last_type == D_T_DOUBLE && value_ptr_depth(ir_last) == 0 &&
             ir_type_map[((struct ir_sym *) ir_last->ir)->idx].dt == D_T_FLOAT) {
-            set_pending(ir_last, D_T_DOUBLE, 0);
-            materialize_last();
+            ir_set_pending(ir_last, D_T_DOUBLE, 0);
+            ir_materialize_last();
         }
 
         if (args == NULL) {
@@ -2356,7 +2420,7 @@ static void visit_fn_call(struct ast_fn_call *ast)
         ir_last = ir_indirect_call_init(fcall_name, args_start, ret_dt, ret_ptr);
         insert(ir_last);
     } else {
-        set_pending(
+        ir_set_pending(
             ir_indirect_call_init(fcall_name, args_start, ret_dt, ret_ptr),
             ret_dt, ret_ptr
         );
@@ -2371,14 +2435,15 @@ static void visit_node(struct ast_node *ast);
 static void visit(struct ast_node *ast)
 {
     visit_expr(ast);
-    materialize_last();
+    ir_materialize_last();
 }
 
 static void visit_expr(struct ast_node *ast)
 {
     const char *file = weak_source_filename();
-    if (ast->file)
+    if (ast->file) {
         weak_set_source_filename(ast->file);
+    }
     visit_node(ast);
     weak_set_source_filename(file);
 }
@@ -2388,8 +2453,9 @@ static void visit_node(struct ast_node *ast)
     assert(ast);
 
     uint32_t parent_line = ir_line_no;
-    if (ast->line_no)
+    if (ast->line_no) {
         ir_line_no = ast->line_no;
+    }
 
     /* Only the visited expression itself is discarded,
        not its operands. */
@@ -2543,25 +2609,29 @@ static void renumber(struct ir_fn_decl *decl)
 
     hashmap_init(&old_map, 128);
 
-    for (it = decl->body; it; it = it->next)
+    for (it = decl->body; it; it = it->next) {
         hashmap_put(&old_map, it->instr_idx, (uint64_t) it);
+    }
 
     for (it = decl->body; it; it = it->next) {
         if (it->type == IR_JUMP) {
             struct ir_jump *jump = it->ir;
-            if (!jump->target)
+            if (!jump->target) {
                 jump->target = link_target(&old_map, jump->idx);
+            }
         }
 
         if (it->type == IR_COND) {
             struct ir_cond *cond = it->ir;
-            if (!cond->target)
+            if (!cond->target) {
                 cond->target = link_target(&old_map, cond->goto_label);
+            }
         }
     }
 
-    for (it = decl->body; it; it = it->next)
+    for (it = decl->body; it; it = it->next) {
         it->instr_idx = idx++;
+    }
 
     for (it = decl->body; it; it = it->next) {
         if (it->type == IR_JUMP) {
@@ -2596,8 +2666,9 @@ static void link(struct ir_fn_decl *decl)
         if (stmt->instr_idx > 0) {
             struct ir_node *prev = link_target(&stmt_map, stmt->instr_idx - 1);
 
-            if (prev->type != IR_JUMP)
+            if (prev->type != IR_JUMP) {
                 vector_push_back(stmt->cfg.preds, prev);
+            }
         }
 
         switch (stmt->type) {
@@ -2658,23 +2729,28 @@ void ir_cfg_build(struct ir_unit *unit)
 /* Name of function, which statement calls or takes address of. */
 static const char *referenced_fn(struct ir_node *ir)
 {
-    if (ir->type == IR_FN_CALL)
+    if (ir->type == IR_FN_CALL) {
         return ((struct ir_fn_call *) ir->ir)->name;
+    }
     if (ir->type == IR_STORE) {
         struct ir_node *body = ((struct ir_store *) ir->ir)->body;
-        if (body->type == IR_FN_CALL)
-            return ((struct ir_fn_call *) body->ir)->name;
-        if (body->type == IR_ADDR)
+        if (body->type == IR_FN_CALL) {
+           return ((struct ir_fn_call *) body->ir)->name;
+        }
+        if (body->type == IR_ADDR) {
             return ((struct ir_addr *) body->ir)->name;
+        }
     }
     return NULL;
 }
 
 static int64_t fn_decl_index(const char *name)
 {
-    vector_foreach(ir_fn_decls, i)
-        if (!strcmp(((struct ir_fn_decl *) vector_at(ir_fn_decls, i)->ir)->name, name))
+    vector_foreach(ir_fn_decls, i) {
+        if (!strcmp(((struct ir_fn_decl *) vector_at(ir_fn_decls, i)->ir)->name, name)) {
             return (int64_t) i;
+        }
+    }
     return -1;
 }
 
@@ -2721,9 +2797,11 @@ static void drop_unused_static_fns()
     }
 
     uint64_t kept = 0;
-    vector_foreach(ir_fn_decls, i)
-        if (used[i])
+    vector_foreach(ir_fn_decls, i) {
+        if (used[i]) {
             vector_at(ir_fn_decls, kept++) = vector_at(ir_fn_decls, i);
+        }
+    }
     ir_fn_decls.count = kept;
 
     vector_free(work);
@@ -2738,8 +2816,9 @@ struct ir_unit ir_gen(struct ast_node *ast)
     drop_unused_static_fns();
 
     vector_foreach(ir_fn_decls, i) {
-        if (i >= ir_fn_decls.count - 1)
+        if (i >= ir_fn_decls.count - 1) {
             break;
+        }
 
         struct ir_node *decl      = vector_at(ir_fn_decls, i);
         struct ir_node *decl_next = vector_at(ir_fn_decls, i + 1);
@@ -2749,15 +2828,15 @@ struct ir_unit ir_gen(struct ast_node *ast)
     }
 
     /* Linking and CFG construction is done by driver code. */
-
-    // struct ir_node *decls = vector_at(ir_fn_decls, 0);
     struct ir_node *decls = vector_size(ir_fn_decls) == 0
         ? NULL
         : vector_at(ir_fn_decls, 0);
 
-    vector_foreach(ir_fn_protos, i)
-        if (i + 1 < ir_fn_protos.count)
+    vector_foreach(ir_fn_protos, i) {
+        if (i + 1 < ir_fn_protos.count) {
             vector_at(ir_fn_protos, i)->next = vector_at(ir_fn_protos, i + 1);
+        }
+    }
 
     struct ir_global *globals = weak_calloc(ir_globals.count ? ir_globals.count : 1, sizeof (struct ir_global));
     vector_foreach(ir_globals, i)
