@@ -192,7 +192,7 @@ struct ir_alloca_array {
 enum ir_imm_type {
     IMM_BOOL,  /**< Size = 1 byte. */
     IMM_CHAR,  /**< Size = 1 byte. */
-    IMM_FLOAT, /**< Size = 4 bytes. */
+    IMM_FLOAT, /**< Size = 8 bytes, binary64. */
     IMM_INT,   /**< Size = 4 bytes. */
     IMM_LONG   /**< Size = 8 bytes. Value, which does not fit into int. */
 };
@@ -200,7 +200,7 @@ enum ir_imm_type {
 union ir_imm_val {
     bool    __bool;
     char    __char;
-    float   __float;
+    double  __float;
     int32_t __int;
     int64_t __long;
 };
@@ -211,6 +211,9 @@ struct ir_imm {
         store or binary instructions. */
     union  ir_imm_val imm;
     struct type       type_info;
+    /** Floating point immediate is passed to function as
+        `float`, the value is rounded to it already. */
+    bool              single;
 };
 
 struct ir_addr {
@@ -439,7 +442,7 @@ wur struct ir_node *ir_alloca_array_init(
 
 wur struct ir_node *ir_imm_bool_init(bool imm);
 wur struct ir_node *ir_imm_char_init(char imm);
-wur struct ir_node *ir_imm_float_init(float imm);
+wur struct ir_node *ir_imm_float_init(double imm);
 wur struct ir_node *ir_imm_int_init(uint64_t imm);
 wur struct ir_node *ir_imm_long_init(int64_t imm);
 wur struct ir_node *ir_string_init(uint64_t len, char *imm);

@@ -7,11 +7,11 @@
 //       5:   t3 = 0.000000
 //       6:   | if t3 < t0 goto L8
 //       7:   | jmp L18
-//       8:   | float t4
+//       8:   | double t4
 //       9:   | t4 = 2.000000 * t3
-//      10:   | float t5
+//      10:   | double t5
 //      11:   | t5 = t4 + 1.000000
-//      12:   | float t6
+//      12:   | double t6
 //      13:   | t6 = t2 / t5
 //      14:   | t1 = t1 + t6
 //      15:   | t2 = t2 * -1.000000
@@ -21,9 +21,9 @@
 //fun main():
 //       0:   float t0
 //       1:   t0 = call f(1000.000000)
-//       2:   float t1
+//       2:   double t1
 //       3:   t1 = 4.000000 * t0
-//       4:   float t2
+//       4:   double t2
 //       5:   t2 = t1 - 3.141593
 //       6:   ret t2 < 0.010000
 float f(float terms) {

@@ -9,13 +9,11 @@
 //          ImplicitCastExpr -> int
 //            BinaryOperator +
 //              BinaryOperator +
-//                ImplicitCastExpr -> float
+//                BinaryOperator +
 //                  BinaryOperator +
-//                    ImplicitCastExpr -> float
-//                      BinaryOperator +
-//                        Number 1
-//                        FloatLiteral 1.200000
-//                    Number 3
+//                    FloatLiteral 1.000000
+//                    FloatLiteral 1.200000
+//                  FloatLiteral 3.000000
 //                FloatLiteral 4.500000
 //              FloatLiteral 6.700000
 int main() {

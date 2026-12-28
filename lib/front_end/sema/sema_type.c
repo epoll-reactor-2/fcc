@@ -103,6 +103,8 @@ static bool any_of(enum data_type l, enum data_type r, enum data_type which)
 static enum data_type type_select_equal_size(enum data_type l, enum data_type r)
 {
     /* Cast to more precise type. */
+    if (any_of(l, r, D_T_DOUBLE))
+        return D_T_DOUBLE;
     if (any_of(l, r, D_T_FLOAT))
         return D_T_FLOAT;
 
@@ -149,6 +151,8 @@ static int type_rank(enum data_type dt)
    of operands is integer type other than `char` and `int`. */
 static enum data_type type_common(enum data_type l, enum data_type r)
 {
+    if (l == D_T_DOUBLE || r == D_T_DOUBLE)
+        return D_T_DOUBLE;
     if (l == D_T_FLOAT || r == D_T_FLOAT)
         return D_T_FLOAT;
 
@@ -198,6 +202,7 @@ static bool type_is_arithmetic(enum data_type dt)
     case D_T_INT:
     case D_T_CHAR:
     case D_T_FLOAT:
+    case D_T_DOUBLE:
     case D_T_BOOL:
         return 1;
     default:
@@ -264,7 +269,9 @@ static bool type_integral_convertible(
     /* Assigned value is converted between integer and floating
        types (C11, 6.3.1.4). */
     if (from_ptr == 0 && to_ptr == 0 &&
-        ((from == D_T_FLOAT && type_is_integral(to)) || (to == D_T_FLOAT && type_is_integral(from))))
+        ((data_type_is_float(from) && type_is_integral(to)) ||
+         (data_type_is_float(to) && type_is_integral(from)) ||
+         (data_type_is_float(from) && data_type_is_float(to) && from != to)))
         return 1;
 
     return from_ptr == 0 && to_ptr == 0 && from != to
@@ -297,7 +304,7 @@ static void type_promote_char(struct ast_node **ast)
  **********************************************/
 static void visit_char  () { last_type = D_T_CHAR;   last_ptr_depth = 0; }
 static void visit_num   () { last_type = D_T_INT;    last_ptr_depth = 0; }
-static void visit_float () { last_type = D_T_FLOAT;  last_ptr_depth = 0; }
+static void visit_float () { last_type = D_T_DOUBLE; last_ptr_depth = 0; }
 static void visit_string() { last_type = D_T_STRING; last_ptr_depth = 0; }
 static void visit_bool  () { last_type = D_T_BOOL;   last_ptr_depth = 0; }
 
@@ -481,7 +488,7 @@ static void visit_bin(struct ast_node **ast)
     /* Comparison of chars or floats yields int,
        the same as type analyzer assumes. */
     if (l == r && lptr == 0 && rptr == 0 && type_is_cmp_op(bin->op) &&
-        (l == D_T_CHAR || l == D_T_FLOAT)) {
+        (l == D_T_CHAR || data_type_is_float(l))) {
         last_type = D_T_INT;
         return;
     }

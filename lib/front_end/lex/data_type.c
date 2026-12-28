@@ -22,7 +22,8 @@
     [D_T_USHORT]  =  2,
     [D_T_UINT]    =  4,
     [D_T_LONG]    =  8,
-    [D_T_ULONG]   =  8
+    [D_T_ULONG]   =  8,
+    [D_T_DOUBLE]  =  8
 };
 
 const char *data_type_to_string(enum data_type dt)
@@ -42,6 +43,7 @@ const char *data_type_to_string(enum data_type dt)
     case D_T_UINT:    return "unsigned int";
     case D_T_LONG:    return "long";
     case D_T_ULONG:   return "unsigned long";
+    case D_T_DOUBLE:  return "double";
     default:
         weak_unreachable("Unknown data type (numeric: %d).", dt);
     }
@@ -70,4 +72,8 @@ bool data_type_is_extended(enum data_type dt)
     default:
         return 0;
     }
+}
+bool data_type_is_float(enum data_type dt)
+{
+    return dt == D_T_FLOAT || dt == D_T_DOUBLE;
 }

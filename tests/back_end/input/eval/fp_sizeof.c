@@ -1,5 +1,5 @@
 //1
-/* Checks fcc currently fails: fcc returns 4. */
+/* sizeof of double. */
 int main(void) {
     int r = 0;
     if (sizeof (double) == 8) r |= 1;

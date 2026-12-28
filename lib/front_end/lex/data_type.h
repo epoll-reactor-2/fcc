@@ -27,6 +27,8 @@ enum data_type {
     D_T_UINT,
     D_T_LONG,
     D_T_ULONG,
+    /** Binary64, `float` (D_T_FLOAT) is binary32. */
+    D_T_DOUBLE,
     D_T_TOTAL
 };
 
@@ -48,5 +50,8 @@ wur bool data_type_is_unsigned(enum data_type dt);
     or `unsigned`. Code handling them is separated, since
     rest of compiler originally had only `char` and `int`. */
 wur bool data_type_is_extended(enum data_type dt);
+
+/** `float` or `double`. */
+wur bool data_type_is_float(enum data_type dt);
 
 #endif // WEAK_COMPILER_FRONTEND_LEX_DATA_TYPE_H

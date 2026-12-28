@@ -235,7 +235,12 @@ static void materialize_last()
    goes through temporary, as the store would convert it. */
 static void store_to_var(uint64_t idx)
 {
-    if (ir_pending && (ir_pending_dt  != ir_type_map[idx].dt ||
+    /* Floating point value stored to floating point variable is
+       converted by the store. */
+    bool fp = ir_pending_ptr_depth == 0 && ir_type_map[idx].ptr_depth == 0 &&
+              data_type_is_float(ir_pending_dt) && data_type_is_float(ir_type_map[idx].dt);
+
+    if (ir_pending && !fp && (ir_pending_dt  != ir_type_map[idx].dt ||
                        ir_pending_ptr_depth != ir_type_map[idx].ptr_depth ||
                       (ir_pending_dt  == D_T_STRUCT && ir_pending_ptr_depth == 0))) {
         materialize_last();
@@ -320,7 +325,7 @@ static void visit_char(struct ast_char *ast)
 static void visit_float(struct ast_float *ast)
 {
     ir_last = ir_imm_float_init(ast->value);
-    ir_last_type = D_T_FLOAT;
+    ir_last_type = D_T_DOUBLE;
 }
 
 static void visit_int(struct ast_int *ast)
@@ -491,7 +496,7 @@ static bool const_int(struct ast_node *ast, int64_t *out)
     case AST_BOOL:  *out = ((struct ast_bool *) ast->ast)->value; return 1;
     case AST_IMPLICIT_CAST: {
         struct ast_implicit_cast *cast = ast->ast;
-        if (cast->to == D_T_FLOAT)
+        if (data_type_is_float(cast->to))
             return 0;
         if (cast->body->type == AST_FLOAT) {
             if (!const_float(cast->body, &f))
@@ -657,11 +662,15 @@ static void global_init_elem(
         return;
     }
 
-    if (dt == D_T_FLOAT && ptr_depth == 0) {
+    if (data_type_is_float(dt) && ptr_depth == 0) {
         if (!const_float(ast, &f))
             weak_compile_error(ast->line_no, ast->col_no, "Initializer element is not constant");
-        float v = (float) f;
-        memcpy(g->data + off, &v, sizeof (v));
+        if (dt == D_T_DOUBLE) {
+            memcpy(g->data + off, &f, sizeof (f));
+        } else {
+            float v = (float) f;
+            memcpy(g->data + off, &v, sizeof (v));
+        }
         return;
     }
 
@@ -816,6 +825,54 @@ static uint64_t value_ptr_depth(struct ir_node *node)
     return pd;
 }
 
+/* Integer value of type `dt` narrower than 8 bytes. */
+static int32_t int_truncate(int64_t v, enum data_type dt)
+{
+    switch (dt) {
+    case D_T_CHAR:   return (int8_t)   v;
+    case D_T_UCHAR:  return (uint8_t)  v;
+    case D_T_SHORT:  return (int16_t)  v;
+    case D_T_USHORT: return (uint16_t) v;
+    default:         return (int32_t)  v;
+    }
+}
+
+static double imm_as_double(struct ir_imm *imm)
+{
+    switch (imm->type) {
+    case IMM_BOOL:  return (double) imm->imm.__bool;
+    case IMM_CHAR:  return (double) imm->imm.__char;
+    case IMM_INT:   return (double) imm->imm.__int;
+    case IMM_LONG:  return (double) imm->imm.__long;
+    case IMM_FLOAT: return imm->imm.__float;
+    default:
+        weak_unreachable("Unknown immediate type (numeric: %d)", imm->type);
+    }
+}
+
+/* Immediate converted to or from floating point type `to`. */
+static struct ir_node *imm_convert(struct ir_node *node, enum data_type to)
+{
+    struct ir_imm *imm = node->ir;
+    double         v   = imm_as_double(imm);
+    struct ir_node *res = NULL;
+
+    if (data_type_is_float(to)) {
+        res = ir_imm_float_init(to == D_T_FLOAT ? (double) (float) v : v);
+    } else if (imm->type != IMM_FLOAT) {
+        return node;
+    } else if (to == D_T_BOOL) {
+        res = ir_imm_bool_init(v != 0.0);
+    } else if (data_type_size[to] == 8) {
+        res = ir_imm_long_init(to == D_T_ULONG ? (int64_t) (uint64_t) v : (int64_t) v);
+    } else {
+        int64_t i = data_type_is_unsigned(to) ? (int64_t) (uint64_t) v : (int64_t) v;
+        res = ir_imm_int_init((uint64_t) int_truncate(i, to));
+    }
+    ir_node_cleanup(node);
+    return res;
+}
+
 static void visit_cast(struct ast_implicit_cast *ast)
 {
     visit(ast->body);
@@ -830,8 +887,22 @@ static void visit_cast(struct ast_implicit_cast *ast)
     bool pointer = ast->ptr_depth > 0 || from_ptr > 0;
     /* `int` converted to `char` is truncated. */
     bool narrow  = from == D_T_INT && ast->to == D_T_CHAR && ir_last->type != IR_IMM;
+    /* Integer converted to floating point or back. Floating
+       point registers hold binary64, so `float` to `double`
+       needs no conversion, except for call arguments (see
+       visit_fn_call()). */
+    bool widen   = from == D_T_FLOAT && ast->to == D_T_DOUBLE;
+    bool fconv   = from != ast->to && (data_type_is_float(from) || data_type_is_float(ast->to)) &&
+                   !widen && ir_last->type != IR_IMM;
 
-    if (pointer || narrow || (from != ast->to && (data_type_is_extended(from) || data_type_is_extended(ast->to)))) {
+    /* Constant is converted right away. */
+    if (!pointer && ir_last->type == IR_IMM && (data_type_is_float(from) || data_type_is_float(ast->to))) {
+        ir_last = imm_convert(ir_last, ast->to);
+        ir_last_type = ast->to;
+        return;
+    }
+
+    if (pointer || narrow || fconv || (from != ast->to && (data_type_is_extended(from) || data_type_is_extended(ast->to)))) {
         set_pending(ir_last, ast->to, ast->ptr_depth);
     }
 
@@ -854,11 +925,25 @@ static struct ir_node *sym_reload(struct ir_node *node)
     return copy;
 }
 
+/* Value stored to `float` object is rounded by the store, so
+   conversion to `float` needs no variable of its own. */
+static struct ast_node *stored_value(struct ast_node *rhs, enum data_type to, uint64_t to_ptr)
+{
+    if (to == D_T_FLOAT && to_ptr == 0 && rhs->type == AST_IMPLICIT_CAST) {
+        struct ast_implicit_cast *cast = rhs->ast;
+        if (cast->to == D_T_FLOAT && cast->ptr_depth == 0) {
+            return cast->body;
+        }
+    }
+    return rhs;
+}
+
 static void emit_assign(struct ast_binary *ast)
 {
     visit(ast->lhs);
     struct ir_node *lhs = ir_last;
-    visit_expr(ast->rhs);
+    struct ir_sym  *dst = lhs->ir;
+    visit_expr(stored_value(ast->rhs, ir_type_map[dst->idx].dt, value_ptr_depth(lhs)));
 
     struct ir_sym *to = lhs->ir;
     if (!to->deref && !to->addr_of) {
@@ -915,6 +1000,9 @@ static bool is_safe_operand(struct ast_node *ast)
     case AST_BOOL:
     case AST_FLOAT:
         return 1;
+    /* Conversion has no side effects. */
+    case AST_IMPLICIT_CAST:
+        return is_safe_operand(((struct ast_implicit_cast *) ast->ast)->body);
     case AST_BINARY: {
         struct ast_binary *bin = ast->ast;
         switch (bin->op) {
@@ -1188,7 +1276,8 @@ static struct ir_node *zero_cond_immediate()
 
     switch (ir_last_type) {
     case D_T_INT:   return ir_imm_int_init(0);
-    case D_T_FLOAT: return ir_imm_float_init(0.0);
+    case D_T_FLOAT:
+    case D_T_DOUBLE: return ir_imm_float_init(0.0);
     case D_T_CHAR:  return ir_imm_char_init(0);
     case D_T_BOOL:  return ir_imm_bool_init(0);
     case D_T_STRUCT:
@@ -1711,10 +1800,13 @@ really_inline static void visit_unary_arith(enum token_type op, bool postfix, in
         insert_last();
     }
 
+    /* Floating point variable is moved by 1.0. */
+    bool fp = data_type_is_float(dt) && value_ptr_depth(sym_node) == 0;
+
     ir_last = ir_bin_init(
         op == TOK_INC
             ? TOK_PLUS
-            : TOK_MINUS, sym_node, ir_imm_int_init(step)
+            : TOK_MINUS, sym_node, fp ? ir_imm_float_init((double) step) : ir_imm_int_init(step)
     );
     /* (*ptr)++, arr[i]++ store to the pointed memory. */
     ir_last = sym->deref
@@ -1779,8 +1871,8 @@ static void emit_unary_arith(enum token_type op)
     switch (op) {
     case TOK_MINUS:
         /* 0 - x gives +0.0 for x = +0.0, so floats are multiplied. */
-        bin = dt == D_T_FLOAT && value_ptr_depth(operand) == 0
-            ? ir_bin_init(TOK_STAR, operand, ir_imm_float_init(-1.0f))
+        bin = data_type_is_float(dt) && value_ptr_depth(operand) == 0
+            ? ir_bin_init(TOK_STAR, operand, ir_imm_float_init(-1.0))
             : ir_bin_init(TOK_MINUS, zero_cond_immediate(), operand);
         break;
     case TOK_NOT:
@@ -1867,7 +1959,7 @@ static void emit_var(struct ast_var_decl *ast)
     ir_storage_push(ast->name, next_idx, ast->dt, ast->ptr_depth, ir_last);
 
     if (ast->body) {
-        visit_expr(ast->body);
+        visit_expr(stored_value(ast->body, ast->dt, ast->ptr_depth));
         store_to_var(next_idx);
     }
 }
@@ -2056,6 +2148,7 @@ static void visit_array_access(struct ast_array_access *ast)
         );
         insert_last();
         ir_last = ir_sym_ptr_init(next_idx);
+        ir_last_type = record->dt;
     }
 }
 
@@ -2150,6 +2243,7 @@ static void visit_fn_decl(struct ast_fn_decl *decl)
         switch (decl->data_type) {
         case D_T_INT:
         case D_T_FLOAT:
+        case D_T_DOUBLE:
         case D_T_CHAR:
         case D_T_BOOL: /* Fall through. */
             ir_last_type = decl->data_type;
@@ -2229,6 +2323,20 @@ static void visit_fn_call(struct ast_fn_call *ast)
 
     for (uint64_t i = 0; i < args_ast->size; ++i) {
         visit(args_ast->stmts[i]);
+
+        /* Immediate is binary64, it is passed as `float`. */
+        if (ir_last->type == IR_IMM && ir_last_type == D_T_FLOAT &&
+            ((struct ir_imm *) ir_last->ir)->type == IMM_FLOAT) {
+            ((struct ir_imm *) ir_last->ir)->single = 1;
+        }
+
+        /* `float` variable converted to `double` is passed in
+           double precision, through variable of that type. */
+        if (ir_last->type == IR_SYM && ir_last_type == D_T_DOUBLE && value_ptr_depth(ir_last) == 0 &&
+            ir_type_map[((struct ir_sym *) ir_last->ir)->idx].dt == D_T_FLOAT) {
+            set_pending(ir_last, D_T_DOUBLE, 0);
+            materialize_last();
+        }
 
         if (args == NULL) {
             args = ir_last;

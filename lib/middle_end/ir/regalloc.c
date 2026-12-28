@@ -124,7 +124,7 @@ static enum ir_reg_class class_of_type(enum data_type dt, uint64_t ptr_depth)
         return IR_REG_CLASS_INT;
     }
 
-    return dt == D_T_FLOAT ? IR_REG_CLASS_FLOAT : IR_REG_CLASS_INT;
+    return data_type_is_float(dt) ? IR_REG_CLASS_FLOAT : IR_REG_CLASS_INT;
 }
 
 /* A register may hold a variable only if assigning to it needs no
@@ -141,6 +141,8 @@ static bool width_fits_register(enum data_type dt, uint64_t ptr_depth, uint64_t 
     case D_T_INT:
     case D_T_FLOAT:
         return bytes == 4;
+    case D_T_DOUBLE:
+        return bytes == 8;
     default:
         return 0;
     }

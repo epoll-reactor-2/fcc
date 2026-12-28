@@ -7,7 +7,7 @@
 //       5:   float t3
 //       6:   float t4
 //       7:   float t5
-//       8:   float t6
+//       8:   double t6
 //       9:   t0 = 2.599025
 //      10:   int t7
 //      11:   t7 = t0 > 2.500000

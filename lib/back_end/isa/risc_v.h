@@ -94,6 +94,22 @@
 #define risc_v_F_fcvt_d_s           (0b1010011 + (0x21U << 25) + (0 << 12))
 #define risc_v_F_fmv_x_w            (0b1010011 + (0x70U << 25) + (0 << 12))
 #define risc_v_F_fmv_w_x            (0b1010011 + (0x78U << 25) + (0 << 12))
+/* D. Conversions to integer round toward zero, rs2 selects
+   integer type: 2 is signed 64-bit, 3 is unsigned 64-bit. */
+#define risc_v_D_fld                (0b0000111 + (3 << 12))
+#define risc_v_D_fsd                (0b0100111 + (3 << 12))
+#define risc_v_D_fadd_d             (0b1010011 + (0x01U << 25))
+#define risc_v_D_fsub_d             (0b1010011 + (0x05U << 25))
+#define risc_v_D_fmul_d             (0b1010011 + (0x09U << 25))
+#define risc_v_D_fdiv_d             (0b1010011 + (0x0DU << 25))
+#define risc_v_D_fsgnj_d            (0b1010011 + (0x11U << 25) + (0 << 12))
+#define risc_v_D_fle_d              (0b1010011 + (0x51U << 25) + (0 << 12))
+#define risc_v_D_flt_d              (0b1010011 + (0x51U << 25) + (1 << 12))
+#define risc_v_D_feq_d              (0b1010011 + (0x51U << 25) + (2 << 12))
+#define risc_v_D_fcvt_l_d           (0b1010011 + (0x61U << 25) + (1 << 12))
+#define risc_v_D_fcvt_d_l           (0b1010011 + (0x69U << 25) + (0 << 12))
+#define risc_v_D_fcvt_s_d           (0b1010011 + (0x20U << 25) + (0 << 12))
+#define risc_v_D_fmv_d_x            (0b1010011 + (0x79U << 25) + (0 << 12))
 
 /* Integral registers */
 #define risc_v_reg_zero              0
@@ -203,7 +219,7 @@ static const int back_end_freg_pool[] = {
 
 /* Size of a stack slot preserving one pool register. */
 #define back_end_reg_save_bytes         8
-#define back_end_freg_save_bytes        4
+#define back_end_freg_save_bytes        8
 
 #define back_end_max_call_args          8
 /** Offset of stack arguments from stack pointer at entry. */
@@ -719,6 +735,9 @@ static inline int back_end_float_arg_reg(int idx)
     return risc_v_reg_fa0 + idx;
 }
 
+/* Floating point values in registers are binary64, `float`
+   is converted on loads and stores. Single precision load and
+   store do not convert the value. */
 static inline void back_end_native_flw(int fdst, int addr, int off)
 {
     risc_v_i_op(risc_v_F_flw, fdst, addr, off);
@@ -729,60 +748,75 @@ static inline void back_end_native_fsw(int fsrc, int addr, int off)
     risc_v_s_op(risc_v_F_fsw, fsrc, addr, off);
 }
 
+static inline void back_end_native_fld(int fdst, int addr, int off)
+{
+    risc_v_i_op(risc_v_D_fld, fdst, addr, off);
+}
+
+static inline void back_end_native_fsd(int fsrc, int addr, int off)
+{
+    risc_v_s_op(risc_v_D_fsd, fsrc, addr, off);
+}
+
 static inline void back_end_native_fadd(int fdst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_fadd_s, fdst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_fadd_d, fdst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_fsub(int fdst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_fsub_s, fdst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_fsub_d, fdst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_fmul(int fdst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_fmul_s, fdst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_fmul_d, fdst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_fdiv(int fdst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_fdiv_s, fdst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_fdiv_d, fdst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_feq(int dst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_feq_s, dst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_feq_d, dst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_flt(int dst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_flt_s, dst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_flt_d, dst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_fle(int dst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_fle_s, dst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_fle_d, dst, fsrc1, fsrc2);
 }
 
 static inline void back_end_native_fgt(int dst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_flt_s, dst, fsrc2, fsrc1);
+    risc_v_fp_r_op(risc_v_D_flt_d, dst, fsrc2, fsrc1);
 }
 
 static inline void back_end_native_fge(int dst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_fle_s, dst, fsrc2, fsrc1);
+    risc_v_fp_r_op(risc_v_D_fle_d, dst, fsrc2, fsrc1);
 }
 
 static inline void back_end_native_fne(int dst, int fsrc1, int fsrc2)
 {
-    risc_v_fp_r_op(risc_v_F_feq_s, dst, fsrc1, fsrc2);
+    risc_v_fp_r_op(risc_v_D_feq_d, dst, fsrc1, fsrc2);
     risc_v_i_op_internal(risc_v_I_xori, dst, dst, 1);
 }
 
 static inline void back_end_native_fmv_w_x(int fdst, int src)
 {
     risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, src, 0);
+}
+
+static inline void back_end_native_fmv_d_x(int fdst, int src)
+{
+    risc_v_fp_r_op(risc_v_D_fmv_d_x, fdst, src, 0);
 }
 
 static inline void back_end_native_fmv_x_w(int dst, int fsrc)
@@ -792,34 +826,47 @@ static inline void back_end_native_fmv_x_w(int dst, int fsrc)
 
 static inline void back_end_native_fmv(int fdst, int fsrc)
 {
-    risc_v_fp_r_op(risc_v_F_fsgnj_s, fdst, fsrc, fsrc);
+    risc_v_fp_r_op(risc_v_D_fsgnj_d, fdst, fsrc, fsrc);
 }
 
-static inline void back_end_native_fli(int fdst, int bits)
+/* Binary64 constant given by its bits. */
+static inline void back_end_native_fli(int fdst, int64_t bits)
 {
     if (!bits) {
-        risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_zero, 0);
+        risc_v_fp_r_op(risc_v_D_fmv_d_x, fdst, risc_v_reg_zero, 0);
         return;
     }
-    back_end_native_li(risc_v_reg_tmp, bits);
-    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_tmp, 0);
+    back_end_native_li64(risc_v_reg_tmp, bits);
+    risc_v_fp_r_op(risc_v_D_fmv_d_x, fdst, risc_v_reg_tmp, 0);
 }
 
 static inline void back_end_native_fzero(int fdst)
 {
-    risc_v_fp_r_op(risc_v_F_fmv_w_x, fdst, risc_v_reg_zero, 0);
+    risc_v_fp_r_op(risc_v_D_fmv_d_x, fdst, risc_v_reg_zero, 0);
 }
 
-static inline void back_end_native_fcvt_s_w(int fdst, int src)
+/* Signed 64-bit integer to double. */
+static inline void back_end_native_fcvt_d_l(int fdst, int src)
 {
-    risc_v_fp_r_op(risc_v_F_fcvt_s_w, fdst, src, 0);
+    risc_v_fp_r_op(risc_v_D_fcvt_d_l, fdst, src, 2);
 }
 
-/* Single precision to double precision, which variable
-   arguments are promoted to. */
+/* Unsigned 64-bit integer to double. */
+static inline void back_end_native_fcvt_d_lu(int fdst, int src, unused int ftmp)
+{
+    risc_v_fp_r_op(risc_v_D_fcvt_d_l, fdst, src, 3);
+}
+
+/* Single precision to double precision. */
 static inline void back_end_native_fcvt_d_s(int fdst, int src)
 {
     risc_v_fp_r_op(risc_v_F_fcvt_d_s, fdst, src, 0);
+}
+
+/* Double precision to single precision. */
+static inline void back_end_native_fcvt_s_d(int fdst, int src)
+{
+    risc_v_fp_r_op(risc_v_D_fcvt_s_d, fdst, src, 1);
 }
 
 /* Number of floating point argument registers is not passed. */
@@ -827,9 +874,16 @@ static inline void back_end_native_vararg_fregs(unused int count)
 {
 }
 
-static inline void back_end_native_fcvt_w_s(int dst, int freg)
+/* Double to signed 64-bit integer, rounded toward zero. */
+static inline void back_end_native_fcvt_l_d(int dst, int freg)
 {
-    risc_v_fp_r_op(risc_v_F_fcvt_w_s, dst, freg, 0);
+    risc_v_fp_r_op(risc_v_D_fcvt_l_d, dst, freg, 2);
+}
+
+/* Double to unsigned 64-bit integer, rounded toward zero. */
+static inline void back_end_native_fcvt_lu_d(int dst, int freg, unused int ftmp)
+{
+    risc_v_fp_r_op(risc_v_D_fcvt_l_d, dst, freg, 3);
 }
 
 static inline void back_end_native_lb(int dst, int addr, int off)

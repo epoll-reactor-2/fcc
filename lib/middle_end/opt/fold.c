@@ -18,10 +18,11 @@
 #include <limits.h>
 
 /* Key:   (symbol, version), see const_key().
-   Value: int32_t constant, or bits of a float one. */
+   Value: int32_t constant, or bits of a floating point one as
+          binary64. A `float` variable keeps value rounded to it. */
 static hashmap_t consts;
 /* Key:   symbol index of a tracked variable.
-   Value: its type, `int` or `float`. */
+   Value: its type, `int`, `float` or `double`. */
 static hashmap_t tracked;
 /* Is SSA form computed for the function being folded? */
 static bool      ssa;
@@ -76,21 +77,27 @@ static bool sym_tracked_as(struct ir_sym *sym, enum data_type dt)
     return sym_tracked(sym) && hashmap_get(&tracked, sym->idx, &ok) == dt;
 }
 
-static uint32_t float_bits(float value)
+/* Floating point variable, `float` or `double`. */
+static bool sym_tracked_float(struct ir_sym *sym)
+{
+    return sym_tracked_as(sym, D_T_FLOAT) || sym_tracked_as(sym, D_T_DOUBLE);
+}
+
+static uint64_t double_bits(double value)
 {
     union {
-        float    f;
-        uint32_t bits;
+        double   f;
+        uint64_t bits;
     } u = { .f = value };
 
     return u.bits;
 }
 
-static float bits_float(uint32_t bits)
+static double bits_double(uint64_t bits)
 {
     union {
-        uint32_t bits;
-        float    f;
+        uint64_t bits;
+        double   f;
     } u = { .bits = bits };
 
     return u.f;
@@ -101,9 +108,14 @@ static void const_put(struct ir_sym *sym, int32_t value)
     hashmap_put(&consts, const_key(sym), (uint64_t) (uint32_t) value);
 }
 
-static void const_put_float(struct ir_sym *sym, float value)
+static void const_put_float(struct ir_sym *sym, double value)
 {
-    hashmap_put(&consts, const_key(sym), float_bits(value));
+    /* Stored, hence rounded to single precision. */
+    if (sym_tracked_as(sym, D_T_FLOAT)) {
+        volatile float f = (float) value;
+        value = f;
+    }
+    hashmap_put(&consts, const_key(sym), double_bits(value));
 }
 
 static void const_forget(struct ir_sym *sym)
@@ -126,17 +138,17 @@ static bool const_get(struct ir_sym *sym, int32_t *value)
     return ok;
 }
 
-static bool const_get_float(struct ir_sym *sym, float *value)
+static bool const_get_float(struct ir_sym *sym, double *value)
 {
     bool     ok  = 0;
     uint64_t got = 0;
 
-    if (!sym_tracked_as(sym, D_T_FLOAT))
+    if (!sym_tracked_float(sym))
         return 0;
 
     got = hashmap_get(&consts, const_key(sym), &ok);
     if (ok)
-        *value = bits_float((uint32_t) got);
+        *value = bits_double(got);
 
     return ok;
 }
@@ -151,7 +163,7 @@ static void tracked_add_alloca(struct ir_node *ir)
 
     struct ir_alloca *alloca = ir->ir;
 
-    if ((alloca->dt == D_T_INT || alloca->dt == D_T_FLOAT) && alloca->ptr_depth == 0)
+    if ((alloca->dt == D_T_INT || data_type_is_float(alloca->dt)) && alloca->ptr_depth == 0)
         hashmap_put(&tracked, alloca->idx, alloca->dt);
 }
 
@@ -437,7 +449,7 @@ static bool imm_int(struct ir_node *ir, int32_t *value)
     return 1;
 }
 
-static bool imm_float(struct ir_node *ir, float *value)
+static bool imm_float(struct ir_node *ir, double *value)
 {
     if (ir->type != IR_IMM) {
         return 0;
@@ -473,26 +485,26 @@ static void replace_with_imm(struct ir_node **slot, int32_t value)
     replace_with(slot, ir_imm_int_init(value), D_T_INT);
 }
 
-static void replace_with_float(struct ir_node **slot, float value)
+static void replace_with_float(struct ir_node **slot, double value)
 {
-    replace_with(slot, ir_imm_float_init(value), D_T_FLOAT);
+    replace_with(slot, ir_imm_float_init(value), D_T_DOUBLE);
 }
 
 /* Replace known symbols with their values and evaluate the
    operators whose operands became immediates.
 
-   Both operands of a floating point operator are of this type (the
-   front end inserts no mixed-type arithmetic). Arithmetic gives
-   a `float`, comparison gives an `int`. */
+   Floating point operators are computed in binary64, as the code
+   generator does. Arithmetic gives a floating point value,
+   comparison gives an `int`. */
 static void fold_expr(struct ir_node **slot)
 {
     struct ir_node *ir = *slot;
     int32_t         l  = 0;
     int32_t         r  = 0;
     int32_t         v  = 0;
-    float           fl = 0;
-    float           fr = 0;
-    float           fv = 0;
+    double          fl = 0;
+    double          fr = 0;
+    double          fv = 0;
 
     switch (ir->type) {
     case IR_SYM:
@@ -530,7 +542,7 @@ static void fold_store(struct ir_store *store)
 {
     struct ir_sym *dst = store->idx->ir;
     int32_t        v   = 0;
-    float          fv  = 0;
+    double         fv  = 0;
 
     /* The right hand side is read before the destination is written. */
     fold_expr(&store->body);
@@ -545,7 +557,7 @@ static void fold_store(struct ir_store *store)
 
     if (sym_tracked_as(dst, D_T_INT) && imm_int(store->body, &v)) {
         const_put(dst, v);
-    } else if (sym_tracked_as(dst, D_T_FLOAT) && imm_float(store->body, &fv)) {
+    } else if (sym_tracked_float(dst) && imm_float(store->body, &fv)) {
         const_put_float(dst, fv);
     } else {
         /* Only relevant without SSA: next uses of the symbol
@@ -571,7 +583,7 @@ static bool value_of(struct ir_node *ir, int32_t *value)
            (const_get(ir->ir, value) || element_load(ir->ir, value));
 }
 
-static bool float_value_of(struct ir_node *ir, float *value)
+static bool float_value_of(struct ir_node *ir, double *value)
 {
     if (imm_float(ir, value)) {
         return 1;
@@ -585,8 +597,8 @@ static bool cond_value(struct ir_bin *bin, int32_t *value)
 {
     int32_t l  = 0;
     int32_t r  = 0;
-    float   fl = 0;
-    float   fr = 0;
+    double  fl = 0;
+    double  fr = 0;
 
     if (value_of(bin->lhs, &l) && value_of(bin->rhs, &r)) {
         return ir_eval_bin_imm(bin->op, l, r, value);

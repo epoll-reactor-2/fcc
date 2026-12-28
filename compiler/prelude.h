@@ -14,14 +14,15 @@ typedef struct __fcc_va_list_tag {
     void         *reg_save_area;
 } __fcc_va_list[1];
 
-extern char __fcc_va_regs[48];
+/* 6 integer argument registers, then 8 floating point ones. */
+extern char __fcc_va_regs[176];
 extern char __fcc_va_stack[8];
 
 static inline void __fcc_va_start(struct __fcc_va_list_tag *ap, unsigned int gp,
-                                  void *regs, void *stack)
+                                  unsigned int fp, void *regs, void *stack)
 {
     ap->gp_offset = gp;
-    ap->fp_offset = 176;
+    ap->fp_offset = fp;
     ap->overflow_arg_area = stack;
     ap->reg_save_area = regs;
 }
@@ -37,6 +38,25 @@ static inline void *__fcc_va_arg(struct __fcc_va_list_tag *ap)
         ap->overflow_arg_area = p + 8;
     }
     return p;
+}
+
+/* Address of `double` argument. */
+static inline void *__fcc_va_arg_fp(struct __fcc_va_list_tag *ap)
+{
+#if defined(__riscv)
+    /* Variable floating point arguments are in integer registers. */
+    return __fcc_va_arg(ap);
+#else
+    char *p = 0;
+    if (ap->fp_offset < 176) {
+        p = (char *) ap->reg_save_area + ap->fp_offset;
+        ap->fp_offset = ap->fp_offset + 16;
+    } else {
+        p = (char *) ap->overflow_arg_area;
+        ap->overflow_arg_area = p + 8;
+    }
+    return p;
+#endif
 }
 
 static inline void __fcc_va_copy(struct __fcc_va_list_tag *dst,

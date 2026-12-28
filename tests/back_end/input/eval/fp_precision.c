@@ -1,5 +1,5 @@
 //7
-/* Rounding, and float versus double precision. Checks fcc currently fails. */
+/* Rounding, and float versus double precision. */
 int main(void) {
     int r = 0;
     volatile double a = 0.1, b = 0.2, one = 1.0, three = 3.0;

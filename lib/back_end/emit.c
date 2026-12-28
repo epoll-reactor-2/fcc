@@ -116,6 +116,7 @@ static bool    back_end_trim_slots;
 static int64_t back_end_instr_off[back_end_max_instrs];  /* .text offset of each instruction. */
 static int                        back_end_frame_size;   /* sp-relative size of the current frame. */
 static enum data_type             back_end_fn_ret_type;
+static uint64_t                   back_end_fn_ret_ptr_depth;
 /* Variadic function: argument registers are saved at
    back_end_va_regs_off, named arguments passed on stack
    take back_end_va_named_stack bytes. */
@@ -451,11 +452,71 @@ static bool back_end_is_float_sym(struct ir_sym *sym)
     if (sym->addr_of) {
         return 0;
     }
+    /* Array is the address of its first element. */
+    if (!sym->deref && sym->idx < back_end_max_symbols && back_end_sym_elem[sym->idx] > 0) {
+        return 0;
+    }
     if (!sym->deref && sym->type_info.ptr_depth > 0) {
         return 0;
     }
 
-    return sym->type_info.dt == D_T_FLOAT;
+    return data_type_is_float(sym->type_info.dt);
+}
+
+/* Floating point value, which memory keeps in single precision.
+   Registers always hold binary64, so `float` is converted when
+   loaded, stored and passed to or returned from functions. */
+static bool back_end_is_single_sym(struct ir_sym *sym)
+{
+    return back_end_is_float_sym(sym) && sym->type_info.dt == D_T_FLOAT;
+}
+
+static bool back_end_is_single_expr(struct ir_node *ir)
+{
+    switch (ir->type) {
+    case IR_IMM:
+        return ((struct ir_imm *) ir->ir)->single;
+    case IR_SYM:
+        return back_end_is_single_sym(ir->ir);
+    case IR_FN_CALL: {
+        struct ir_fn_call *c = ir->ir;
+        return c->type_info.dt == D_T_FLOAT && c->type_info.ptr_depth == 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+/* Single precision temporary for conversions, not part of the
+   expression reserve. */
+static int back_end_fpool_zero_reg();
+
+/* Value of floating point register `src` rounded to single
+   precision is stored. */
+static void back_end_put_fstore_single(int src, int base, int off)
+{
+    int tmp = back_end_fpool_zero_reg();
+    back_end_native_fcvt_s_d(tmp, src);
+    back_end_native_fsw(tmp, base, off);
+}
+
+static void back_end_put_fstore(int src, int base, int off, bool single)
+{
+    if (single) {
+        back_end_put_fstore_single(src, base, off);
+    } else {
+        back_end_native_fsd(src, base, off);
+    }
+}
+
+static void back_end_put_fload(int fdst, int base, int off, bool single)
+{
+    if (single) {
+        back_end_native_flw(fdst, base, off);
+        back_end_native_fcvt_d_s(fdst, fdst);
+    } else {
+        back_end_native_fld(fdst, base, off);
+    }
 }
 
 /* Comparisons always yield an integer, everything else keeps the
@@ -475,8 +536,10 @@ static bool back_end_is_float_expr(struct ir_node *ir)
         }
         return back_end_is_float_expr(bin->lhs);
     }
-    case IR_FN_CALL:
-        return ((struct ir_fn_call *) ir->ir)->type_info.dt == D_T_FLOAT;
+    case IR_FN_CALL: {
+        struct ir_fn_call *c = ir->ir;
+        return data_type_is_float(c->type_info.dt) && c->type_info.ptr_depth == 0;
+    }
     default:
         return 0;
     }
@@ -655,7 +718,7 @@ static void back_end_spill_pool(bool callee_saved, uint64_t live)
     if (back_end_freg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
             if (back_end_fsave_off[i] >= 0 && (fregs >> i & 1)) {
-                back_end_native_fsw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
+                back_end_native_fsd(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
             }
         }
     }
@@ -676,7 +739,7 @@ static void back_end_reload_pool(bool callee_saved, uint64_t live)
     if (back_end_freg_pool_callee_saved == callee_saved) {
         for (uint64_t i = 0; i < back_end_freg_pool_size; ++i) {
             if (back_end_fsave_off[i] >= 0 && (fregs >> i & 1)) {
-                back_end_native_flw(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
+                back_end_native_fld(back_end_freg_pool[i], back_end_reg_sp, back_end_fsave_off[i]);
             }
         }
     }
@@ -703,30 +766,45 @@ static void back_end_put_imm(struct ir_imm *imm, int dst)
     }
 }
 
-static int32_t back_end_fimm_bits(struct ir_imm *imm)
+static double back_end_fimm_value(struct ir_imm *imm)
+{
+    switch (imm->type) {
+    case IMM_FLOAT: return imm->imm.__float;
+    /* Integer literal used where a float is expected. */
+    case IMM_BOOL:  return (double) imm->imm.__bool;
+    case IMM_CHAR:  return (double) imm->imm.__char;
+    case IMM_INT:   return (double) imm->imm.__int;
+    case IMM_LONG:  return (double) imm->imm.__long;
+    default:
+        weak_fatal_error("Unknown immediate type (numeric: %d)", imm->type);
+    }
+}
+
+/* Bits of binary64 value of immediate. */
+static int64_t back_end_fimm_bits(struct ir_imm *imm)
+{
+    union {
+        double   d;
+        int64_t  bits;
+    } u = { .d = back_end_fimm_value(imm) };
+
+    return u.bits;
+}
+
+/* Bits of binary32 value of immediate. */
+static int32_t back_end_fimm_single_bits(struct ir_imm *imm)
 {
     union {
         float    f;
         int32_t  bits;
-    } u;
-
-    switch (imm->type) {
-    case IMM_FLOAT: u.f = imm->imm.__float; break;
-    /* Integer literal used where a float is expected. */
-    case IMM_BOOL:  u.f = (float) imm->imm.__bool; break;
-    case IMM_CHAR:  u.f = (float) imm->imm.__char; break;
-    case IMM_INT:   u.f = (float) imm->imm.__int;  break;
-    case IMM_LONG:  u.f = (float) imm->imm.__long; break;
-    default:
-        weak_fatal_error("Unknown immediate type (numeric: %d)", imm->type);
-    }
+    } u = { .f = (float) back_end_fimm_value(imm) };
 
     return u.bits;
 }
 
 static void back_end_put_fimm(struct ir_imm *imm, int fdst)
 {
-    int32_t bits = back_end_fimm_bits(imm);
+    int64_t bits = back_end_fimm_bits(imm);
 
     /* +0.0 only, -0.0 has the sign bit set. */
     if (bits == 0) {
@@ -791,10 +869,12 @@ static void back_end_put_fsym(struct ir_node *node, int fdst)
     int            reg = back_end_sym_hw_reg(node);
     int64_t        off = 0;
 
+    bool           single = back_end_is_single_sym(sym);
+
     if (reg >= 0) {
         /* A dereferenced symbol keeps the address in an integer register. */
         if (sym->deref) {
-            back_end_native_flw(fdst, reg, 0);
+            back_end_put_fload(fdst, reg, 0, single);
         } else {
             back_end_fmv(fdst, reg);
         }
@@ -805,11 +885,11 @@ static void back_end_put_fsym(struct ir_node *node, int fdst)
 
     if (sym->deref) {
         back_end_native_ld(back_end_reg_scratch, back_end_reg_sp, (int) off);
-        back_end_native_flw(fdst, back_end_reg_scratch, 0);
+        back_end_put_fload(fdst, back_end_reg_scratch, 0, single);
         return;
     }
 
-    back_end_native_flw(fdst, back_end_reg_sp, (int) off);
+    back_end_put_fload(fdst, back_end_reg_sp, (int) off, single);
 }
 
 /* `dst` may be the same register as `l` or `r` (the home
@@ -1184,22 +1264,17 @@ static void back_end_put_call(struct ir_fn_call *call)
 
     /* Index of argument, variable arguments of float type are
        promoted to double (C11, 6.5.2.2). */
-    uint32_t argi = 0;
-
     back_end_fn_has_call = 1;
     while (arg) {
         bool is_float = back_end_is_float_expr(arg);
         int  dst      = 0;
 
-        if (is_float && fargc >= back_end_max_float_call_args) {
-            weak_fatal_error("Too many floating point arguments to `%s`", call->name);
-        }
-        if (!is_float && argc >= back_end_max_call_args) {
+        if (( is_float && fargc >= back_end_max_float_call_args) ||
+            (!is_float && argc  >= back_end_max_call_args)) {
             if (stack_argc == 64) {
                 weak_fatal_error("Too many arguments to `%s`", call->name);
             }
             stack_args[stack_argc++] = arg;
-            ++argi;
             arg = arg->next;
             continue;
         }
@@ -1229,8 +1304,10 @@ static void back_end_put_call(struct ir_fn_call *call)
             );
         }
 
-        if (is_float && call->variadic && argi >= call->named_args) {
-            back_end_native_fcvt_d_s(dst, dst);
+        /* Parameter of type `float` gets single precision value,
+           variable arguments are promoted to `double` already. */
+        if (is_float && back_end_is_single_expr(arg)) {
+            back_end_native_fcvt_s_d(dst, dst);
         }
 
         if (is_float) {
@@ -1238,7 +1315,6 @@ static void back_end_put_call(struct ir_fn_call *call)
         } else {
             ++argc;
         }
-        ++argi;
         arg = arg->next;
     }
 
@@ -1253,6 +1329,13 @@ static void back_end_put_call(struct ir_fn_call *call)
     int stack_bytes = back_end_align_to_16_bytes(stack_argc * 8);
 
     for (int i = 0; i < stack_argc; ++i) {
+        if (back_end_is_float_expr(stack_args[i])) {
+            int tmp = back_end_fpool_reg(0);
+            back_end_put_fexpr(stack_args[i], tmp, 0);
+            back_end_put_fstore(tmp, back_end_reg_sp, -stack_bytes + i * 8,
+                                back_end_is_single_expr(stack_args[i]));
+            continue;
+        }
         if (stack_args[i]->type == IR_IMM) {
             back_end_put_imm(stack_args[i]->ir, back_end_reg_scratch);
         } else {
@@ -1368,13 +1451,35 @@ static void back_end_put_addr(struct ir_addr *addr, int dst)
     vector_push_back(back_end_addr_fixups, f);
 }
 
+/* Integer value, which is `unsigned long`. */
+static bool back_end_is_u64_expr(struct ir_node *ir)
+{
+    if (ir->type != IR_SYM) {
+        return 0;
+    }
+
+    struct ir_sym *sym = ir->ir;
+
+    return !sym->addr_of && sym->type_info.dt == D_T_ULONG &&
+           sym->type_info.ptr_depth == (sym->deref ? 1 : 0);
+}
+
+/* Floating point `body` converted to `unsigned long`. */
+static void back_end_put_u64_of_float(struct ir_node *body, int dst)
+{
+    int tmp = back_end_fpool_reg(0);
+
+    back_end_put_fexpr(body, tmp, 0);
+    back_end_native_fcvt_lu_d(dst, tmp, back_end_fpool_zero_reg());
+}
+
 static void back_end_put_expr(struct ir_node *ir, int dst, int depth)
 {
     if (ir->type != IR_BIN && back_end_is_float_expr(ir)) {
         int tmp = back_end_fpool_reg(depth);
 
         back_end_put_fexpr(ir, tmp, depth);
-        back_end_native_fcvt_w_s(dst, tmp);
+        back_end_native_fcvt_l_d(dst, tmp);
         return;
     }
 
@@ -1403,7 +1508,11 @@ static void back_end_put_fexpr(struct ir_node *ir, int fdst, int depth)
         int tmp = back_end_pool_reg(depth);
 
         back_end_put_expr(ir, tmp, depth);
-        back_end_native_fcvt_s_w(fdst, tmp);
+        if (back_end_is_u64_expr(ir)) {
+            back_end_native_fcvt_d_lu(fdst, tmp, back_end_fpool_zero_reg());
+        } else {
+            back_end_native_fcvt_d_l(fdst, tmp);
+        }
         return;
     }
 
@@ -1413,7 +1522,9 @@ static void back_end_put_fexpr(struct ir_node *ir, int fdst, int depth)
     case IR_BIN: back_end_put_f_bin(ir->ir, fdst, depth); break;
     case IR_FN_CALL:
         back_end_put_call(ir->ir);
-        if (fdst != back_end_float_return_reg()) {
+        if (back_end_is_single_expr(ir)) {
+            back_end_native_fcvt_d_s(fdst, back_end_float_return_reg());
+        } else if (fdst != back_end_float_return_reg()) {
             back_end_native_fmv(fdst, back_end_float_return_reg());
         }
         break;
@@ -1523,6 +1634,17 @@ static void back_end_put_store_reg(struct ir_store *store, int to_reg, bool to_f
 
     if (to_float) {
         back_end_put_fexpr(store->body, to_reg, 0);
+        /* Variable of type `float` keeps value rounded to it. */
+        if (back_end_is_single_sym(to) && !back_end_is_single_expr(store->body)) {
+            back_end_native_fcvt_s_d(to_reg, to_reg);
+            back_end_native_fcvt_d_s(to_reg, to_reg);
+        }
+        return;
+    }
+
+    if (to->type_info.dt == D_T_ULONG && to->type_info.ptr_depth == 0 &&
+        store->body->type != IR_BIN && back_end_is_float_expr(store->body)) {
+        back_end_put_u64_of_float(store->body, to_reg);
         return;
     }
 
@@ -1586,8 +1708,8 @@ static void back_end_put_store_mem(struct ir_store *store, bool to_float)
     }
 
     /* A constant needs no register of its own. */
-    if (to_float && store->body->type == IR_IMM) {
-        imm = back_end_fimm_bits(store->body->ir);
+    if (to_float && store->body->type == IR_IMM && bytes == 4) {
+        imm = back_end_fimm_single_bits(store->body->ir);
         is_imm = 1;
     } else if (!to_float) {
         is_imm = back_end_get_int_imm(store->body, &imm);
@@ -1603,9 +1725,16 @@ static void back_end_put_store_mem(struct ir_store *store, bool to_float)
     if (to_float) {
         int src = back_end_put_foperand(store->body, 0);
         back_end_put_store_addr(store->idx, back_end_reg_scratch, &base, &off);
-        back_end_native_fsw(src, base, off);
+        back_end_put_fstore(src, base, off, bytes == 4);
     } else {
-        int src = back_end_put_operand(store->body, 0);
+        int src = 0;
+        if (bytes == 8 && to->type_info.dt == D_T_ULONG &&
+            store->body->type != IR_BIN && back_end_is_float_expr(store->body)) {
+            src = back_end_pool_reg(0);
+            back_end_put_u64_of_float(store->body, src);
+        } else {
+            src = back_end_put_operand(store->body, 0);
+        }
         int tmp = to->deref ? back_end_pool_reg(1) : 0;
         back_end_put_store_addr(store->idx, tmp, &base, &off);
         back_end_store_scalar(src, base, off, bytes);
@@ -1632,7 +1761,7 @@ static void back_end_put_store(struct ir_store *store)
     struct ir_sym *to       = store->idx->ir;
     int            to_reg   = back_end_sym_hw_reg(store->idx);
     /* Through a `float *` the pointee is a float too. */
-    bool           to_float = to->type_info.dt == D_T_FLOAT &&
+    bool           to_float = data_type_is_float(to->type_info.dt) &&
                               to->type_info.ptr_depth <= (to->deref ? 1 : 0);
 
     if (to_reg >= 0 && !to->deref) {
@@ -1653,7 +1782,8 @@ static void back_end_put_spill(struct ir_push *push)
     int off = (int) back_end_offset_of(push->sym_idx);
 
     if (push->is_float) {
-        back_end_native_fsw(back_end_hw_freg(push->reg), back_end_reg_sp, off);
+        back_end_put_fstore(back_end_hw_freg(push->reg), back_end_reg_sp, off,
+                            back_end_bytes_of(push->sym_idx) == 4);
     } else {
         back_end_store_scalar(
             back_end_hw_reg(push->reg), back_end_reg_sp, off,
@@ -1667,7 +1797,8 @@ static void back_end_put_reload(struct ir_pop *pop)
     int off = (int) back_end_offset_of(pop->sym_idx);
 
     if (pop->is_float) {
-        back_end_native_flw(back_end_hw_freg(pop->reg), back_end_reg_sp, off);
+        back_end_put_fload(back_end_hw_freg(pop->reg), back_end_reg_sp, off,
+                           back_end_bytes_of(pop->sym_idx) == 4);
     } else {
         back_end_load_scalar(
             back_end_hw_reg(pop->reg), back_end_reg_sp, off,
@@ -1812,8 +1943,11 @@ static bool back_end_epilogue_small()
 static void back_end_put_ret(struct ir_node *ir, bool tail)
 {
     struct ir_ret *ret = ir->ir;
-    if (ret->body && back_end_fn_ret_type == D_T_FLOAT) {
+    if (ret->body && data_type_is_float(back_end_fn_ret_type) && back_end_fn_ret_ptr_depth == 0) {
         back_end_put_fexpr(ret->body, back_end_float_return_reg(), 0);
+        if (back_end_fn_ret_type == D_T_FLOAT) {
+            back_end_native_fcvt_s_d(back_end_float_return_reg(), back_end_float_return_reg());
+        }
     } else if (ret->body) {
         back_end_put_expr(ret->body, back_end_return_reg(), 0);
     }
@@ -2355,6 +2489,8 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
 {
     int     argc    = 0;
     int     f_argc  = 0;
+    /* Arguments passed on stack, integer and floating point. */
+    int     stack_idx = 0;
     int64_t pending = -1;
 
     back_end_map_add(BACK_END_MAP_PROLOGUE, 0, back_end_seek());
@@ -2366,6 +2502,14 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
         for (int i = 0; i < back_end_max_call_args; ++i) {
             back_end_native_sd(back_end_arg_reg(i), back_end_reg_sp, back_end_va_regs_off + i * 8);
         }
+        /* Floating point ones follow, 16 bytes each, as va_arg()
+           of prelude expects. */
+        for (int i = 0; i < back_end_max_float_call_args; ++i) {
+            back_end_native_fsd(
+                back_end_float_arg_reg(i), back_end_reg_sp,
+                back_end_va_regs_off + back_end_max_call_args * 8 + i * 16
+            );
+        }
     }
 
     back_end_spill_pool(/*callee_saved=*/1, back_end_live_all);
@@ -2373,15 +2517,36 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
     /* Move incoming arguments to their stack slots. */
     for (struct ir_node *it = fn->args; it; it = it->next) {
         struct ir_alloca *a = it->ir;
-        bool is_float = a->dt == D_T_FLOAT && a->ptr_depth == 0;
+        bool is_float = data_type_is_float(a->dt) && a->ptr_depth == 0;
+        bool single   = a->dt == D_T_FLOAT;
 
         /* The argument got a register of its own, so it never
            has to touch its stack slot. */
         /* Argument passed on stack is loaded through scratch
            register. */
+        /* Floating point argument passed on stack. */
+        if (is_float && f_argc >= back_end_max_float_call_args) {
+            int from = back_end_frame_size + back_end_incoming_args_off + stack_idx++ * 8;
+
+            if (it->claimed_reg != IR_NO_CLAIMED_REG) {
+                back_end_put_fload(back_end_hw_freg(it->claimed_reg), back_end_reg_sp, from, single);
+            } else {
+                int tmp = back_end_fpool_zero_reg();
+                int to  = (int) back_end_offset_of(a->idx);
+                if (single) {
+                    back_end_native_flw(tmp, back_end_reg_sp, from);
+                    back_end_native_fsw(tmp, back_end_reg_sp, to);
+                } else {
+                    back_end_native_fld(tmp, back_end_reg_sp, from);
+                    back_end_native_fsd(tmp, back_end_reg_sp, to);
+                }
+            }
+            ++f_argc;
+            continue;
+        }
+
         if (!is_float && argc >= back_end_max_call_args) {
-            int from = back_end_frame_size + back_end_incoming_args_off +
-                       (argc - back_end_max_call_args) * 8;
+            int from = back_end_frame_size + back_end_incoming_args_off + stack_idx++ * 8;
             int to   = it->claimed_reg != IR_NO_CLAIMED_REG
                 ? back_end_hw_reg(it->claimed_reg)
                 : back_end_reg_scratch;
@@ -2404,10 +2569,17 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
 
         if (it->claimed_reg != IR_NO_CLAIMED_REG) {
             if (is_float) {
-                back_end_native_fmv(
-                    back_end_hw_freg(it->claimed_reg),
-                    back_end_float_arg_reg(f_argc)
-                );
+                if (single) {
+                    back_end_native_fcvt_d_s(
+                        back_end_hw_freg(it->claimed_reg),
+                        back_end_float_arg_reg(f_argc)
+                    );
+                } else {
+                    back_end_native_fmv(
+                        back_end_hw_freg(it->claimed_reg),
+                        back_end_float_arg_reg(f_argc)
+                    );
+                }
                 ++f_argc;
             } else {
                 back_end_native_mv(
@@ -2423,11 +2595,20 @@ static void back_end_put_fn_code(struct ir_fn_decl *fn)
         }
 
         if (is_float) {
-            back_end_native_fsw(
-                back_end_float_arg_reg(f_argc),
-                back_end_reg_sp,
-                (int) back_end_offset_of(a->idx)
-            );
+            /* Single precision argument is stored as is. */
+            if (single) {
+                back_end_native_fsw(
+                    back_end_float_arg_reg(f_argc),
+                    back_end_reg_sp,
+                    (int) back_end_offset_of(a->idx)
+                );
+            } else {
+                back_end_native_fsd(
+                    back_end_float_arg_reg(f_argc),
+                    back_end_reg_sp,
+                    (int) back_end_offset_of(a->idx)
+                );
+            }
             ++f_argc;
             continue;
         }
@@ -2515,7 +2696,7 @@ static void back_end_gen_pass(struct ir_fn_decl *fn)
     locals = back_end_assign_slots(fn);
     back_end_va_regs_off = back_end_save_area + (int) locals;
     if (back_end_fn_variadic) {
-        locals += back_end_max_call_args * 8;
+        locals += back_end_max_call_args * 8 + back_end_max_float_call_args * 16;
     }
     back_end_frame_size  = back_end_native_frame_size(back_end_save_area + (int) locals, back_end_fn_has_call);
     back_end_fn_epilogue = -1;
@@ -2534,13 +2715,18 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_fn_name = fn->name;
     back_end_fn_body = fn->body;
     back_end_fn_ret_type = fn->ret_type;
+    back_end_fn_ret_ptr_depth = fn->ptr_depth;
     back_end_fn_variadic = fn->variadic;
     back_end_va_named_stack = 0;
     {
-        int argc = 0;
+        int argc  = 0;
+        int fargc = 0;
         for (struct ir_node *it = fn->args; it; it = it->next) {
             struct ir_alloca *a = it->ir;
-            if (a->dt == D_T_FLOAT && a->ptr_depth == 0) {
+            if (data_type_is_float(a->dt) && a->ptr_depth == 0) {
+                if (fargc++ >= back_end_max_float_call_args) {
+                    back_end_va_named_stack += 8;
+                }
                 continue;
             }
             if (argc++ >= back_end_max_call_args) {

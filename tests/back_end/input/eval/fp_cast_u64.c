@@ -1,5 +1,5 @@
 //15
-/* unsigned long values above LONG_MAX need special conversion code. Checks fcc currently fails. */
+/* unsigned long values above LONG_MAX need special conversion code. */
 int main(void) {
     int r = 0;
     volatile unsigned long u = 1UL << 63;

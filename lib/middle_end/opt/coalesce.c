@@ -242,6 +242,7 @@ static bool coalesce_candidate(struct coalesce_func *f, uint64_t idx)
     case D_T_INT:
     case D_T_UINT:
     case D_T_FLOAT:
+    case D_T_DOUBLE:
     case D_T_LONG:
     case D_T_ULONG:
         return 1;

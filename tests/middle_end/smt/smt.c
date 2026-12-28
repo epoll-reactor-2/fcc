@@ -329,17 +329,6 @@ void test_report(void)
  **        Optimizations of real code        **
  **********************************************/
 
-static struct ir_unit prepare(const char *path)
-{
-    struct ir_unit ir = gen_ir(path);
-
-    ir_cfg_build(&ir);
-    ir_ddg_build(&ir);
-    ir_ssa_build(&ir);
-
-    return ir;
-}
-
 /* Queries go to outputs/smt/<pass>/<input file>/. Absolute path,
    since the working directory changes for each input directory. */
 static char smt_root[512];

@@ -246,7 +246,7 @@ static void scev_scalars_add(struct ir_node *ir)
 
     struct ir_alloca *alloca = ir->ir;
 
-    if ((alloca->dt == D_T_INT || alloca->dt == D_T_FLOAT) && alloca->ptr_depth == 0) {
+    if ((alloca->dt == D_T_INT || data_type_is_float(alloca->dt)) && alloca->ptr_depth == 0) {
         hashmap_put(&scalars, alloca->idx, alloca->dt);
     }
 }

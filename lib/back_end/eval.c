@@ -112,6 +112,8 @@ static uint64_t dt_size(enum data_type dt)
     case D_T_CHAR:  return 1;
     case D_T_INT:   return 4;
     case D_T_FLOAT: return 4;
+    /* Value is kept as `float` in the first bytes. */
+    case D_T_DOUBLE: return 8;
     default:
         weak_unreachable("Unknown data type: `%s`", data_type_to_string(dt));
     }
@@ -160,7 +162,7 @@ static void eval_imm(struct ir_imm *imm)
     switch (imm->type) {
     case IMM_BOOL:  v.dt = D_T_BOOL;  v.__bool  = imm->imm.__bool;  break;
     case IMM_CHAR:  v.dt = D_T_CHAR;  v.__char  = imm->imm.__char;  break;
-    case IMM_FLOAT: v.dt = D_T_FLOAT; v.__float = imm->imm.__float; break;
+    case IMM_FLOAT: v.dt = D_T_DOUBLE; v.__float = imm->imm.__float; break;
     case IMM_INT:   v.dt = D_T_INT;   v.__int   = imm->imm.__int;   break;
     default:
         weak_unreachable("Should not reach there.");
@@ -192,29 +194,28 @@ static void eval_bools(enum token_type op, bool l, bool r)
     last.dt = D_T_BOOL;
 }
 
-static void eval_floats(enum token_type op, float l, float r)
+static void eval_floats(enum token_type op, float l, float r, enum data_type dt)
 {
-    struct value v = {0};
+    struct value v = { .dt = D_T_INT };
 
     switch (op) {
     /* Logical operations. */
-    case TOK_EQ:      v.__int = l == r; last.dt = D_T_INT; break;
-    case TOK_NEQ:     v.__int = l != r; last.dt = D_T_INT; break;
-    case TOK_GT:      v.__int = l  > r; last.dt = D_T_INT; break;
-    case TOK_LT:      v.__int = l  < r; last.dt = D_T_INT; break;
-    case TOK_GE:      v.__int = l >= r; last.dt = D_T_INT; break;
-    case TOK_LE:      v.__int = l <= r; last.dt = D_T_INT; break;
+    case TOK_EQ:      v.__int = l == r; break;
+    case TOK_NEQ:     v.__int = l != r; break;
+    case TOK_GT:      v.__int = l  > r; break;
+    case TOK_LT:      v.__int = l  < r; break;
+    case TOK_GE:      v.__int = l >= r; break;
+    case TOK_LE:      v.__int = l <= r; break;
     /* Arithmetic operations. */
-    case TOK_PLUS:    v.__float = l  + r; break;
-    case TOK_MINUS:   v.__float = l  - r; break;
-    case TOK_STAR:    v.__float = l  * r; break;
-    case TOK_SLASH:   v.__float = l  / r; break;
+    case TOK_PLUS:    v.dt = dt; v.__float = l  + r; break;
+    case TOK_MINUS:   v.dt = dt; v.__float = l  - r; break;
+    case TOK_STAR:    v.dt = dt; v.__float = l  * r; break;
+    case TOK_SLASH:   v.dt = dt; v.__float = l  / r; break;
     default:
         weak_unreachable("Unknown token type `%s`.", tok_to_string(op));
     }
 
     last = v;
-    last.dt = D_T_FLOAT;
 }
 
 static void eval_ints(
@@ -290,6 +291,12 @@ static void eval_chars(
 
 static void compute(enum token_type op, struct value *l, struct value *r)
 {
+    /* `float` and `double` are both kept as `float`. */
+    if (data_type_is_float(l->dt) && data_type_is_float(r->dt)) {
+        eval_floats(op, l->__float, r->__float, l->dt == D_T_DOUBLE || r->dt == D_T_DOUBLE ? D_T_DOUBLE : D_T_FLOAT);
+        return;
+    }
+
     if (unlikely(l->dt != r->dt))
         weak_unreachable("dt(L) = %s, dt(R) = %s", data_type_to_string(l->dt), data_type_to_string(r->dt));
 
@@ -297,7 +304,6 @@ static void compute(enum token_type op, struct value *l, struct value *r)
     case D_T_BOOL:  eval_bools (op, l->__bool , r->__bool ); break;
     case D_T_CHAR:  eval_chars (op, l->__char , r->__char ); break;
     case D_T_INT:   eval_ints  (op, l->__int  , r->__int  ); break;
-    case D_T_FLOAT: eval_floats(op, l->__float, r->__float); break;
     default:
         weak_unreachable("Unknown immediate type (numeric: %d).", l->dt);
     }
@@ -327,7 +333,7 @@ static void eval_store_imm(struct ir_store *store)
     switch (from->type) {
     case IMM_BOOL:  last.dt = D_T_BOOL;  last.__bool  = from->imm.__bool;  break;
     case IMM_CHAR:  last.dt = D_T_CHAR;  last.__char  = from->imm.__char;  break;
-    case IMM_FLOAT: last.dt = D_T_FLOAT; last.__float = from->imm.__float; break;
+    case IMM_FLOAT: last.dt = D_T_DOUBLE; last.__float = from->imm.__float; break;
     case IMM_INT:   last.dt = D_T_INT;   last.__int   = from->imm.__int;   break;
     default:
         weak_unreachable("Should not reach there");

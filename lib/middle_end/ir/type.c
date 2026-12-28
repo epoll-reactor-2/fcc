@@ -40,6 +40,7 @@ uint64_t ir_type_size(enum data_type dt)
     case D_T_CHAR:  return 1;
     case D_T_INT:   return 4;
     case D_T_FLOAT: return 4;
+    case D_T_DOUBLE: return 8;
     case D_T_UCHAR:
     case D_T_SHORT:
     case D_T_USHORT:
@@ -59,7 +60,7 @@ static enum data_type imm_type_to_dt(enum ir_imm_type t)
     case IMM_CHAR:  return D_T_CHAR;
     case IMM_INT:   return D_T_INT;
     case IMM_LONG:  return D_T_LONG;
-    case IMM_FLOAT: return D_T_FLOAT;
+    case IMM_FLOAT: return D_T_DOUBLE;
     default:
         weak_unreachable("Unknown data type (numeric: %d)", t);
     }

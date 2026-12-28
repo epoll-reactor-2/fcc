@@ -1,5 +1,5 @@
 //2047
-/* Conversions between integers and floating point. Checks fcc currently fails. */
+/* Conversions between integers and floating point. */
 int main(void) {
     int r = 0;
     volatile int i = -65535;

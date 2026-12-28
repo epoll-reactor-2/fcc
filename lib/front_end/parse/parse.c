@@ -296,6 +296,7 @@ static void row_type_deref(struct type *t)
 #define VA_LIST_TYPEDEF "__fcc_va_list"
 #define VA_START_FN     "__fcc_va_start"
 #define VA_ARG_FN       "__fcc_va_arg"
+#define VA_ARG_FP_FN    "__fcc_va_arg_fp"
 #define VA_COPY_FN      "__fcc_va_copy"
 #define VA_REGS_OBJECT  "__fcc_va_regs"
 #define VA_STACK_OBJECT "__fcc_va_stack"
@@ -420,6 +421,23 @@ static struct ident *ident_lookup(const char *name)
     return NULL;
 }
 
+/* Function called by its symbol name, `f() __asm__ ("name")`. */
+static struct ident *ident_lookup_fn(const char *name)
+{
+    struct ident *id = ident_lookup(name);
+
+    if (id) {
+        return id;
+    }
+    vector_foreach_back(idents, i) {
+        id = &vector_at(idents, i);
+        if (id->kind == IDENT_FUNCTION && id->asm_name && !strcmp(id->asm_name, name)) {
+            return id;
+        }
+    }
+    return NULL;
+}
+
 static struct ident *ident_put(const char *name, enum ident_kind kind)
 {
     struct ident id = {
@@ -518,6 +536,7 @@ static vector_t(struct token *) fn_labels;
 static vector_t(struct token *) fn_gotos;
 static struct type            cur_fn_ret;
 static uint32_t               cur_fn_gp_params;
+static uint32_t               cur_fn_fp_params;
 static bool                   cur_fn_variadic;
 
 static struct tag *tag_lookup(const char *name)
@@ -1481,7 +1500,8 @@ static void parse_enum_spec(struct decl_spec *spec)
      short, unsigned short             -> short, unsigned short
      int, signed, unsigned             -> int, unsigned int
      long, long long and unsigned ones -> long, unsigned long
-     float, double, long double        -> float
+     float                             -> float
+     double, long double               -> double
      _Bool                             -> bool
      struct                            -> struct
      enum                              -> int */
@@ -1652,7 +1672,8 @@ out:
     else if (n_short)                         { spec->type.dt = n_unsigned ? D_T_USHORT : D_T_SHORT; }
     else if (n_long && !long_double)          { spec->type.dt = n_unsigned ? D_T_ULONG  : D_T_LONG; }
     else if (n_int || n_signed || n_unsigned) { spec->type.dt = n_unsigned ? D_T_UINT   : D_T_INT; }
-    else if (n_float || n_double)             { spec->type.dt = D_T_FLOAT; }
+    else if (n_double)                        { spec->type.dt = D_T_DOUBLE; }
+    else if (n_float)                         { spec->type.dt = D_T_FLOAT; }
     else if (n_bool)                          { spec->type.dt = D_T_BOOL; }
 }
 
@@ -2155,7 +2176,8 @@ static struct ast_node *zero_of(enum data_type dt, uint32_t line_no, uint32_t co
 {
     switch (dt) {
     case D_T_CHAR:  return ast_char_init(0, line_no, col_no);
-    case D_T_FLOAT: return ast_float_init(0.0, line_no, col_no);
+    case D_T_FLOAT:
+    case D_T_DOUBLE: return ast_float_init(0.0, line_no, col_no);
     case D_T_BOOL:  return ast_bool_init(0, line_no, col_no);
     default:        return ast_int_init(0, line_no, col_no);
     }
@@ -2413,6 +2435,7 @@ static struct ast_node *parse_scalar_init();
 static struct ast_node *object_address(struct ast_node *e, struct token *loc);
 static struct ast_node *convert_to(struct ast_node *e, struct type *to, struct token *loc);
 static bool             type_is_bool(struct type *t);
+static bool             type_is_arith(struct type *t);
 static bool             type_deref(struct type *t);
 
 /* Statements, which go before the statement being parsed,
@@ -3298,11 +3321,18 @@ static bool type_is_pointer(struct type *t)
    are computed as `int`. */
 static void type_promote(struct type *t)
 {
-    if (t->ptr_depth == 0 && t->dims_count == 0 && t->dt != D_T_FLOAT &&
+    if (t->ptr_depth == 0 && t->dims_count == 0 && !data_type_is_float(t->dt) &&
         (data_type_is_integral(t->dt) || t->dt == D_T_BOOL) &&
         data_type_size[t->dt] < data_type_size[D_T_INT]) {
         t->dt = D_T_INT;
     }
+}
+
+/* `double` is above `float`, which is above integer types
+   in usual arithmetic conversions (C11, 6.3.1.8). */
+static int float_rank(enum data_type dt)
+{
+    return dt == D_T_DOUBLE ? 2 : dt == D_T_FLOAT ? 1 : 0;
 }
 
 static bool expr_type(struct ast_node *ast, struct type *out)
@@ -3312,7 +3342,7 @@ static bool expr_type(struct ast_node *ast, struct type *out)
     switch (ast->type) {
     case AST_INT:   out->dt = D_T_INT;   return 1;
     case AST_CHAR:  out->dt = D_T_INT;   return 1; /* Character constant is int. */
-    case AST_FLOAT: out->dt = D_T_FLOAT; return 1;
+    case AST_FLOAT: out->dt = D_T_DOUBLE; return 1;
     case AST_BOOL:  out->dt = D_T_BOOL;  return 1;
     case AST_STRING:
         out->dt = D_T_CHAR;
@@ -3350,7 +3380,7 @@ static bool expr_type(struct ast_node *ast, struct type *out)
         return 1;
     }
     case AST_FUNCTION_CALL: {
-        struct ident *id = ident_lookup(((struct ast_fn_call *) ast->ast)->name);
+        struct ident *id = ident_lookup_fn(((struct ast_fn_call *) ast->ast)->name);
         if (!id || id->kind != IDENT_FUNCTION) {
             return 0;
         }
@@ -3427,7 +3457,8 @@ static bool expr_type(struct ast_node *ast, struct type *out)
         *out = l;
         /* Usual arithmetic conversions, roughly. */
         if (l.ptr_depth == 0 && r.ptr_depth == 0 && !is_assign_op(bin->op) &&
-            (data_type_size[r.dt] > data_type_size[l.dt] || (r.dt == D_T_FLOAT && l.dt != D_T_FLOAT))) {
+            (float_rank(r.dt) > float_rank(l.dt) ||
+             (float_rank(r.dt) == 0 && float_rank(l.dt) == 0 && data_type_size[r.dt] > data_type_size[l.dt]))) {
             *out = r;
         }
         if (!is_assign_op(bin->op)) {
@@ -3527,6 +3558,9 @@ static struct ast_node *parse_va_builtin(struct token *t)
         ast_node_cleanup(parse_assignment());
         require_char(')');
         vector_push_back(args, int_lit(8 * (cur_fn_gp_params < 6 ? cur_fn_gp_params : 6), t));
+        /* Floating point registers are saved after 6 integer
+           ones, 16 bytes each. */
+        vector_push_back(args, int_lit(48 + 16 * (cur_fn_fp_params < 8 ? cur_fn_fp_params : 8), t));
         vector_push_back(args, sym(VA_REGS_OBJECT, t));
         vector_push_back(args, sym(VA_STACK_OBJECT, t));
         return call_of(VA_START_FN, &args, t);
@@ -3538,8 +3572,16 @@ static struct ast_node *parse_va_builtin(struct token *t)
         require_char(',');
         parse_type_name(&type);
         require_char(')');
-        if (type.ptr_depth == 0 && (type.dt == D_T_FLOAT || type.dt == D_T_STRUCT)) {
-            parse_error_unsupported(t, "Floating point and structure variable arguments");
+        if (type.ptr_depth == 0 && type.dims_count == 0 && type.dt == D_T_STRUCT) {
+            parse_error_unsupported(t, "Structure variable arguments");
+        }
+        /* `float` argument was promoted to `double`. */
+        if (type.ptr_depth == 0 && type.dims_count == 0 && data_type_is_float(type.dt)) {
+            struct type      d     = { .dt = D_T_DOUBLE, .ptr_depth = 1 };
+            struct type      to    = { .dt = type.dt };
+            struct ast_node *value = deref(cast_to_type(call_of(VA_ARG_FP_FN, &args, t), &d, t), t);
+            type_free(&type);
+            return to.dt == D_T_FLOAT ? cast_to_type(value, &to, t) : value;
         }
         ++type.ptr_depth;
         struct ast_node *value = deref(cast_to_type(call_of(VA_ARG_FN, &args, t), &type, t), t);
@@ -3701,9 +3743,18 @@ static struct ast_node *parse_primary()
     case TOK_INT_LITERAL:
         peek_next();
         return parse_int_literal(t);
-    case TOK_FLOAT_LITERAL:
+    case TOK_FLOAT_LITERAL: {
         peek_next();
-        return ast_float_init(strtod(t->data, NULL), t->line_no, t->col_no);
+        struct ast_node *lit = ast_float_init(strtod(t->data, NULL), t->line_no, t->col_no);
+        char             sfx = t->data[strlen(t->data) - 1];
+        /* 1.0f has type `float`, the value is rounded by the IR
+           generator. */
+        if (sfx == 'f' || sfx == 'F') {
+            struct type ft = { .dt = D_T_FLOAT };
+            return cast_to_type(lit, &ft, t);
+        }
+        return lit;
+    }
     case TOK_CHAR_LITERAL:
         return parse_char_literal();
     case TOK_STRING_LITERAL:
@@ -3858,6 +3909,17 @@ static struct ast_node *parse_fn_call(struct ast_node *callee)
                 struct type ptr = *pt;
                 ++ptr.ptr_depth;
                 vector_at(args, i) = cast_to_type(object_address(vector_at(args, i), &loc), &ptr, &loc);
+            }
+        }
+
+        /* Variable arguments of type `float` are promoted to
+           `double` (C11, 6.5.2.2). */
+        for (uint32_t i = fn->params_count; i < args.count; ++i) {
+            struct type at = {0};
+            if (expr_type(vector_at(args, i), &at) && at.dt == D_T_FLOAT &&
+                at.ptr_depth == 0 && at.dims_count == 0) {
+                struct type dt = { .dt = D_T_DOUBLE };
+                vector_at(args, i) = cast_to_type(vector_at(args, i), &dt, &loc);
             }
         }
 
@@ -4383,6 +4445,37 @@ static struct ast_node *parse_array_access(struct ast_node *array)
 }
 
 
+/* Usual arithmetic conversions (C11, 6.3.1.8): integer
+   operand `e` of arithmetic operator with floating point
+   operand `other` is converted to floating point. */
+static struct ast_node *float_operand(enum token_type op, struct ast_node *e, struct ast_node *other, struct token *loc)
+{
+    struct type et = {0};
+    struct type ot = {0};
+
+    if (op == TOK_AND || op == TOK_OR || op == TOK_SHL || op == TOK_SHR ||
+        !expr_type(e, &et) || !expr_type(other, &ot) ||
+        !(type_is_arith(&et) || type_is_bool(&et)) ||
+        !type_is_arith(&ot) || float_rank(ot.dt) <= float_rank(et.dt)) {
+        return e;
+    }
+
+    /* Literal is double already. */
+    if (e->type == AST_FLOAT) {
+        return e;
+    }
+
+    if (e->type == AST_INT && ot.dt == D_T_DOUBLE) {
+        double           v = (double) ((struct ast_int *) e->ast)->value;
+        struct ast_node *f = ast_float_init(v, e->line_no, e->col_no);
+        ast_node_cleanup(e);
+        return f;
+    }
+
+    struct type t = { .dt = ot.dt };
+    return cast_to_type(e, &t, loc);
+}
+
 /* Operand of type `bool` next to operand of other type is
    promoted to `int` (C11, 6.3.1.1). */
 static struct ast_node *make_binary(enum token_type op, struct ast_node *l, struct ast_node *r, struct token *loc)
@@ -4402,6 +4495,8 @@ static struct ast_node *make_binary(enum token_type op, struct ast_node *l, stru
             }
         }
     }
+    l = float_operand(op, l, r, loc);
+    r = float_operand(op, r, l, loc);
     return ast_binary_init(op, l, r, loc->line_no, loc->col_no);
 }
 
@@ -5025,6 +5120,10 @@ static struct ast_node *parse_conditional()
         return v;
     }
 
+    /* Arithmetic operands are converted to their common type
+       (C11, 6.5.15). */
+    lhs = float_operand(TOK_PLUS, lhs, rhs, t);
+    rhs = float_operand(TOK_PLUS, rhs, lhs, t);
     balance_conditional(&lhs, &rhs, t);
 
     return ast_conditional_init(cond, lhs, rhs, t->line_no, t->col_no);
@@ -5114,7 +5213,7 @@ static struct ast_node *to_bool(struct ast_node *e)
 static bool type_is_arith(struct type *t)
 {
     return t->ptr_depth == 0 && t->dims_count == 0 &&
-           (data_type_is_integral(t->dt) || t->dt == D_T_FLOAT);
+           (data_type_is_integral(t->dt) || data_type_is_float(t->dt));
 }
 
 /* Value is converted to type of object it is assigned to
@@ -5163,6 +5262,21 @@ static struct ast_node *parse_assignment()
 
     if (bitfield_of(expr)) {
         return bitfield_write(expr, t->type, rhs, /*postfix=*/0, t);
+    }
+
+    /* Integer `x op= y` with floating point `y` is computed in
+       floating point: x = (T) (x op y) (C11, 6.5.16.2). */
+    struct type rt = {0};
+    if (t->type != TOK_ASSIGN && expr_type(expr, &lt) && type_is_arith(&lt) && !data_type_is_float(lt.dt) &&
+        expr_type(rhs, &rt) && type_is_arith(&rt) && data_type_is_float(rt.dt)) {
+        if (expr->type != AST_SYMBOL) {
+            parse_error_unsupported(t, "Compound assignment of floating point value to integer, which is not a variable");
+        }
+        struct type      to  = lt;
+        struct ast_node *cur = sym(((struct ast_sym *) expr->ast)->value, t);
+        struct ast_node *val = make_binary(parse_assign_op(t->type), cur, rhs, t);
+        to.type_name = NULL;
+        return ast_binary_init(TOK_ASSIGN, expr, cast_to_type(val, &to, t), t->line_no, t->col_no);
     }
 
     if (expr_type(expr, &lt) && (type_is_bool(&lt) || type_is_arith(&lt) || t->type == TOK_ASSIGN)) {
@@ -6369,10 +6483,13 @@ static struct ast_node *parse_fn_def(struct decl_spec *spec, struct declarator *
     cur_fn_ret       = (struct type) { .dt = ret->dt, .ptr_depth = ret->ptr_depth };
     cur_fn_variadic  = d->variadic;
     cur_fn_gp_params = 0;
+    cur_fn_fp_params = 0;
     for (uint64_t i = 0; i < params->size; ++i) {
         struct ast_var_decl *var = params->stmts[i]->ast;
-        if (var->dt != D_T_FLOAT || var->ptr_depth > 0) {
+        if (!data_type_is_float(var->dt) || var->ptr_depth > 0) {
             ++cur_fn_gp_params;
+        } else {
+            ++cur_fn_fp_params;
         }
     }
 

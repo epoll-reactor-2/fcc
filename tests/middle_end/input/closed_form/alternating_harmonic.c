@@ -6,8 +6,8 @@
 //       4:   int t2
 //       5:   t2 = 0
 //       6:   int t3
-//       7:   float t4
-//       8:   float t5
+//       7:   double t4
+//       8:   double t5
 //       9:   t0 = 0.692646
 //      10:   int t6
 //      11:   t6 = t0 > 0.692000

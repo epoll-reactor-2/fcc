@@ -5,13 +5,13 @@
 //       3:   t1 = 1.000000
 //       4:   float t2
 //       5:   t2 = 0.000000
-//       6:   float t3
-//       7:   float t4
-//       8:   float t5
+//       6:   double t3
+//       7:   double t4
+//       8:   double t5
 //       9:   t0 = 0.785399
-//      10:   float t6
+//      10:   double t6
 //      11:   t6 = 4.000000 * t0
-//      12:   float t7
+//      12:   double t7
 //      13:   t7 = t6 - 3.141593
 //      14:   ret t7 < 0.000010
 int main() {

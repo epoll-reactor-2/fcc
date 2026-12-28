@@ -28,8 +28,8 @@ struct ir_node;
     Nothing is computed out of or into infinity and NaN. They obey
     the same rules on the target, but it is not worth of relying on
     how each back end compares and stores them. */
-bool loop_eval_float_arith(int op, float l, float r, float *out);
-bool loop_eval_float_cmp(int op, float l, float r, int32_t *out);
+bool loop_eval_float_arith(int op, double l, double r, double *out);
+bool loop_eval_float_cmp(int op, double l, double r, int32_t *out);
 
 /** Compute the loop closed by `back_edge` (jump or condition, which
     goes to the beginning of the loop) and replace it with stores of

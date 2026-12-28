@@ -1,5 +1,5 @@
 //7
-/* NaN, infinity and signed zero. Checks fcc currently fails. */
+/* NaN, infinity and signed zero. */
 int main(void) {
     int r = 0;
     volatile double z = 0.0, nz = -0.0, one = 1.0;

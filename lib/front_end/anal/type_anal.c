@@ -35,7 +35,7 @@ static void visit(struct ast_node *ast);
 
 static void visit_char  () { last_indir_lvl = 0; last_dt = D_T_CHAR; }
 static void visit_num   () { last_indir_lvl = 0; last_dt = D_T_INT; }
-static void visit_float () { last_indir_lvl = 0; last_dt = D_T_FLOAT; }
+static void visit_float () { last_indir_lvl = 0; last_dt = D_T_DOUBLE; }
 static void visit_string() { last_indir_lvl = 0; last_dt = D_T_STRING; }
 static void visit_bool  () { last_indir_lvl = 0; last_dt = D_T_BOOL; }
 
@@ -86,7 +86,8 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
     case TOK_AND: /* Fall through. */
         switch (t) {
         case D_T_CHAR:
-        case D_T_FLOAT: /* Fall through. */
+        case D_T_FLOAT:
+        case D_T_DOUBLE: /* Fall through. */
             last_dt = D_T_INT;
             break;
         default:
@@ -105,7 +106,7 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
     case TOK_MINUS_ASSIGN: /* Fall through. */
         are_correct |= data_type_is_integral(t);
         are_correct |= t == D_T_BOOL;
-        are_correct |= t == D_T_FLOAT;
+        are_correct |= data_type_is_float(t);
         break;
     /* Only integers. */
     case TOK_BIT_OR:
@@ -251,6 +252,7 @@ static void visit_binary(struct ast_node *ast)
     are_same |= l_dt == D_T_BOOL  && r_dt == D_T_BOOL;
     are_same |= l_dt == D_T_CHAR  && r_dt == D_T_CHAR;
     are_same |= l_dt == D_T_FLOAT && r_dt == D_T_FLOAT;
+    are_same |= l_dt == D_T_DOUBLE && r_dt == D_T_DOUBLE;
     are_same |= l_dt == D_T_INT   && r_dt == D_T_INT;
     are_same |= l_dt == r_dt && data_type_is_extended(l_dt);
 
@@ -280,7 +282,7 @@ static void visit_unary(struct ast_node *ast)
     case TOK_INC:
     case TOK_DEC: /* Fall through. */
         /* Pointer is moved by its element. */
-        if (!data_type_is_integral(dt) && last_indir_lvl == 0)
+        if (!data_type_is_integral(dt) && !data_type_is_float(dt) && last_indir_lvl == 0)
             weak_compile_error(
                 ast->line_no,
                 ast->col_no,
@@ -305,7 +307,7 @@ static void visit_unary(struct ast_node *ast)
     case TOK_TILDE: /* Fall through. */
         if (last_indir_lvl > 0 || !(
             data_type_is_integral(dt) || dt == D_T_BOOL ||
-            (dt == D_T_FLOAT && stmt->op == TOK_MINUS)
+            (data_type_is_float(dt) && stmt->op == TOK_MINUS)
         ))
             weak_compile_error(
                 ast->line_no,
@@ -490,6 +492,7 @@ static void require_last_dt_convertible_to_bool(struct ast_node *location)
     case D_T_INT:
     case D_T_BOOL:
     case D_T_FLOAT:
+    case D_T_DOUBLE:
         break;
     default:
         if (data_type_is_extended(dt))

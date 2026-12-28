@@ -1,5 +1,5 @@
 //3
-/* Decimal and hexadecimal floating literals, constant expressions. Checks fcc currently fails. */
+/* Decimal and hexadecimal floating literals, constant expressions. */
 int main(void) {
     int r = 0;
     volatile double half = 0x1p-1;

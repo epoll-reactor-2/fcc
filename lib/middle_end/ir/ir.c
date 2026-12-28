@@ -76,7 +76,7 @@ struct ir_node *ir_imm_char_init(char imm)
     return ir_node_init(IR_IMM, ir);
 }
 
-struct ir_node *ir_imm_float_init(float imm)
+struct ir_node *ir_imm_float_init(double imm)
 {
     struct ir_imm *ir = weak_calloc(1, sizeof (struct ir_imm));
     ir->imm.__float = imm;

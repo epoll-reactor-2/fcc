@@ -34,7 +34,7 @@
 //          Number <line:138, col:20> 1
 //        VarDecl <line:139, col:5> char `sc`
 //          CharLiteral <line:139, col:22> 'c'
-//        VarDecl <line:140, col:5> float `d`
+//        VarDecl <line:140, col:5> double `d`
 //          FloatLiteral <line:140, col:16> 2.500000
 //        VarDecl <line:141, col:5> boolean `flag`
 //          BooleanLiteral <line:141, col:18> true
@@ -113,7 +113,7 @@
 //                Number <line:148, col:17> 4
 //                Number <line:148, col:31> 12
 //              Number <line:148, col:44> 8
-//            Number <line:148, col:64> 4
+//            Number <line:148, col:64> 8
 //        ReturnStmt <line:149, col:5>
 //          Number <line:149, col:12> 10
 /* Declaration specifiers, declarators,

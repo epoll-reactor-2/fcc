@@ -593,21 +593,23 @@ static inline void x86_64_branch_far(uint8_t cc, int32_t reg, int32_t off)
     x86_64_rel32_op(x86_64_i_jcc | cc, off - x86_64_test_size);
 }
 
-static inline void x86_64_ucomiss(int32_t src1, int32_t src2)
+/* Floating point values in registers are binary64, `float`
+   is converted on loads and stores. */
+static inline void x86_64_ucomisd(int32_t src1, int32_t src2)
 {
-    x86_64_vex_rr_op(x86_64_vex_pp_none, x86_64_vex_map_0f, 0, x86_64_v_ucomiss, src1, 0, src2);
+    x86_64_vex_rr_op(x86_64_vex_pp_66, x86_64_vex_map_0f, 0, x86_64_v_ucomiss, src1, 0, src2);
 }
 
 static inline void x86_64_fcmp(uint8_t cc, int32_t dst, int32_t src1, int32_t src2)
 {
-    x86_64_ucomiss(src1, src2);
+    x86_64_ucomisd(src1, src2);
     x86_64_setcc(cc, dst);
     x86_64_movzxb(dst, dst);
 }
 
 static inline void x86_64_fcmp_eq(bool eq, int32_t dst, int32_t src1, int32_t src2)
 {
-    x86_64_ucomiss(src1, src2);
+    x86_64_ucomisd(src1, src2);
     x86_64_setcc(eq ? x86_64_cc_np : x86_64_cc_p, x86_64_reg_tmp);
     x86_64_setcc(eq ? x86_64_cc_e : x86_64_cc_ne, dst);
     x86_64_rr_op(0, 1, eq ? x86_64_i_and_b : x86_64_i_or_b, x86_64_reg_tmp, dst);
@@ -616,7 +618,7 @@ static inline void x86_64_fcmp_eq(bool eq, int32_t dst, int32_t src1, int32_t sr
 
 static inline void x86_64_fp_op(uint8_t op, int32_t fdst, int32_t src1, int32_t src2)
 {
-    x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 0, op, fdst, src1, src2);
+    x86_64_vex_rr_op(x86_64_vex_pp_f2, x86_64_vex_map_0f, 0, op, fdst, src1, src2);
 }
 
 /**********************************************
@@ -654,7 +656,7 @@ static const int x86_64_arg_regs[] = {
 #define back_end_little_endian          1
 
 #define back_end_reg_save_bytes         8
-#define back_end_freg_save_bytes        4
+#define back_end_freg_save_bytes        8
 
 #define back_end_max_call_args          6
 /** Offset of stack arguments from stack pointer at entry
@@ -968,6 +970,7 @@ static inline int back_end_float_arg_reg(int idx)
     return x86_64_reg_sse_xmm0 + idx;
 }
 
+/* Single precision load and store, the value is not converted. */
 static inline void back_end_native_flw(int fdst, int addr, int off)
 {
     x86_64_vex_rm_op(x86_64_vex_pp_f3, x86_64_v_movss_load, fdst, addr, off);
@@ -976,6 +979,16 @@ static inline void back_end_native_flw(int fdst, int addr, int off)
 static inline void back_end_native_fsw(int src, int addr, int off)
 {
     x86_64_vex_rm_op(x86_64_vex_pp_f3, x86_64_v_movss_store, src, addr, off);
+}
+
+static inline void back_end_native_fld(int fdst, int addr, int off)
+{
+    x86_64_vex_rm_op(x86_64_vex_pp_f2, x86_64_v_movss_load, fdst, addr, off);
+}
+
+static inline void back_end_native_fsd(int src, int addr, int off)
+{
+    x86_64_vex_rm_op(x86_64_vex_pp_f2, x86_64_v_movss_store, src, addr, off);
 }
 
 static inline void back_end_native_fadd(int fdst, int src1, int src2)
@@ -1033,6 +1046,12 @@ static inline void back_end_native_fmv_w_x(int fdst, int src)
     x86_64_vex_rr_op(x86_64_vex_pp_66, x86_64_vex_map_0f, 0, x86_64_v_movd_x_r, fdst, 0, src);
 }
 
+/* 64 bits of integer register to floating point one. */
+static inline void back_end_native_fmv_d_x(int fdst, int src)
+{
+    x86_64_vex_rr_op(x86_64_vex_pp_66, x86_64_vex_map_0f, 1, x86_64_v_movd_x_r, fdst, 0, src);
+}
+
 static inline void back_end_native_fmv_x_w(int dst, int src)
 {
     x86_64_vex_rr_op(x86_64_vex_pp_66, x86_64_vex_map_0f, 0, x86_64_v_movd_r_x, src, 0, dst);
@@ -1051,26 +1070,33 @@ static inline void back_end_native_fzero(int fdst)
     x86_64_vex_rr_op(x86_64_vex_pp_none, x86_64_vex_map_0f, 0, x86_64_v_xorps, fdst, fdst, fdst);
 }
 
-static inline void back_end_native_fli(int fdst, int bits)
+/* Binary64 constant given by its bits. */
+static inline void back_end_native_fli(int fdst, int64_t bits)
 {
     if (!bits) {
         back_end_native_fzero(fdst);
         return;
     }
-    x86_64_setreg32s(x86_64_reg_tmp, bits);
-    back_end_native_fmv_w_x(fdst, x86_64_reg_tmp);
+    back_end_native_li64(x86_64_reg_tmp, bits);
+    back_end_native_fmv_d_x(fdst, x86_64_reg_tmp);
 }
 
-static inline void back_end_native_fcvt_s_w(int fdst, int src)
+/* Signed 64-bit integer to double. */
+static inline void back_end_native_fcvt_d_l(int fdst, int src)
 {
-    x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 0, x86_64_v_cvtsi2ss, fdst, fdst, src);
+    x86_64_vex_rr_op(x86_64_vex_pp_f2, x86_64_vex_map_0f, 1, x86_64_v_cvtsi2ss, fdst, fdst, src);
 }
 
-/* Single precision to double precision, which variable
-   arguments are promoted to. */
+/* Single precision to double precision. */
 static inline void back_end_native_fcvt_d_s(int fdst, int src)
 {
     x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 0, x86_64_v_cvtss2sd, fdst, fdst, src);
+}
+
+/* Double precision to single precision. */
+static inline void back_end_native_fcvt_s_d(int fdst, int src)
+{
+    x86_64_vex_rr_op(x86_64_vex_pp_f2, x86_64_vex_map_0f, 0, x86_64_v_cvtss2sd, fdst, fdst, src);
 }
 
 /* Variadic function gets number of vector registers with
@@ -1080,9 +1106,42 @@ static inline void back_end_native_vararg_fregs(int count)
     back_end_native_li(x86_64_reg_rax, count);
 }
 
-static inline void back_end_native_fcvt_w_s(int dst, int src)
+/* Double to signed 64-bit integer, rounded toward zero. */
+static inline void back_end_native_fcvt_l_d(int dst, int src)
 {
-    x86_64_vex_rr_op(x86_64_vex_pp_f3, x86_64_vex_map_0f, 1, x86_64_v_cvttss2si, dst, 0, src);
+    x86_64_vex_rr_op(x86_64_vex_pp_f2, x86_64_vex_map_0f, 1, x86_64_v_cvttss2si, dst, 0, src);
+}
+
+/* Unsigned 64-bit integer to double: high and low halves are
+   converted exactly, the sum is rounded once. `ftmp` is
+   destroyed. */
+static inline void back_end_native_fcvt_d_lu(int fdst, int src, int ftmp)
+{
+    x86_64_2reg_imm_shift_op(x86_64_i_srl, x86_64_reg_tmp, src, 32);
+    back_end_native_fcvt_d_l(fdst, x86_64_reg_tmp);
+    back_end_native_li64(x86_64_reg_tmp, 0x41F0000000000000LL); /* 2^32 */
+    back_end_native_fmv_d_x(ftmp, x86_64_reg_tmp);
+    back_end_native_fmul(fdst, fdst, ftmp);
+    x86_64_2reg_imm_shift_op(x86_64_i_sll, x86_64_reg_tmp, src, 32);
+    x86_64_imm_shift_op(x86_64_i_srl, x86_64_reg_tmp, 32);
+    back_end_native_fcvt_d_l(ftmp, x86_64_reg_tmp);
+    back_end_native_fadd(fdst, fdst, ftmp);
+}
+
+/* Double to unsigned 64-bit integer. Value below 2^63 is
+   converted as is, otherwise conversion gives 1 << 63, and
+   the value less 2^63 is added to it. `ftmp` and scratch
+   register are destroyed. */
+static inline void back_end_native_fcvt_lu_d(int dst, int src, int ftmp)
+{
+    back_end_native_fcvt_l_d(dst, src);
+    back_end_native_li64(x86_64_reg_tmp, 0x43E0000000000000LL); /* 2^63 */
+    back_end_native_fmv_d_x(ftmp, x86_64_reg_tmp);
+    back_end_native_fsub(ftmp, src, ftmp);
+    back_end_native_fcvt_l_d(x86_64_reg_tmp, ftmp);
+    x86_64_2reg_imm_shift_op(x86_64_i_sra, x86_64_reg_r11, dst, 63);
+    x86_64_2reg_op(x86_64_i_and, x86_64_reg_tmp, x86_64_reg_r11);
+    x86_64_2reg_op(x86_64_i_or, dst, x86_64_reg_tmp);
 }
 
 static inline void back_end_native_lb(int dst, int addr, int off)

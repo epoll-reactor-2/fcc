@@ -35,7 +35,7 @@
 
      - be entered only through the header and left only to the
        statement right after it;
-     - consist of stores to scalar `int` and `float` variables (see
+     - consist of stores to scalar `int`, `float` and `double` variables (see
        scev.h), jumps and conditions over them, without mixing the
        two types in one operation. Elements of local arrays (see
        local_array.h) are variables too: `p = a + i`, `*p = x` and
@@ -61,7 +61,8 @@
    they have at the end.
 
    Execution follows the target: `int` wraps around modulo 2^32,
-   `float` is IEEE 754 single precision. It gives up, and the loop
+   floating point operations are IEEE 754 binary64 and a `float`
+   variable keeps its value rounded to binary32. It gives up, and the loop
    is left as is, when
 
      - a variable or an element without a known value is read;
@@ -93,11 +94,11 @@
 /**********************************************
  **           Floating point                 **
  **********************************************/
-bool loop_eval_float_arith(int op, float l, float r, float *out)
+bool loop_eval_float_arith(int op, double l, double r, double *out)
 {
-    /* Stored, hence rounded to single precision, whatever precision
-       the host computes expressions with. */
-    volatile float v = 0.0f;
+    /* Stored, hence rounded to binary64, whatever precision the host
+       computes expressions with. */
+    volatile double v = 0.0;
 
     if (!isfinite(l) || !isfinite(r)) {
         return 0;
@@ -119,7 +120,7 @@ bool loop_eval_float_arith(int op, float l, float r, float *out)
     return 1;
 }
 
-bool loop_eval_float_cmp(int op, float l, float r, int32_t *out)
+bool loop_eval_float_cmp(int op, double l, double r, int32_t *out)
 {
     if (!isfinite(l) || !isfinite(r)) {
         return 0;
@@ -144,7 +145,7 @@ bool loop_eval_float_cmp(int op, float l, float r, int32_t *out)
 
 union eval_value {
     int32_t i;
-    float   f;
+    double  f;
 };
 
 /* Storage of one value: a variable, an immediate, or the value of
@@ -152,6 +153,8 @@ union eval_value {
 struct eval_slot {
     uint64_t          sym;
     bool              is_float;
+    /* Variable of type `float`: its value is rounded to it. */
+    bool              is_single;
     /* Has a value. */
     bool              defined;
     union eval_value  value;
@@ -273,8 +276,9 @@ static bool eval_sym(struct eval *e, struct ir_node *ir, uint32_t *slot)
     *slot = (uint32_t) hashmap_get(&e->slot_of, sym->idx, &ok);
 
     if (!ok) {
-        *slot = eval_slot_new(e, sym->idx, dt == D_T_FLOAT);
+        *slot = eval_slot_new(e, sym->idx, data_type_is_float(dt));
         vector_at(e->slots, *slot).proto = sym;
+        vector_at(e->slots, *slot).is_single = dt == D_T_FLOAT;
         hashmap_put(&e->slot_of, sym->idx, *slot);
     }
 
@@ -1018,7 +1022,7 @@ static void eval_entry_values(struct eval *e)
         struct ir_imm *imm = store->body->ir;
 
         if (slot->is_float && imm->type == IMM_FLOAT) {
-            slot->value.f = imm->imm.__float;
+            slot->value.f = slot->is_single ? (double) (float) imm->imm.__float : imm->imm.__float;
             slot->defined = 1;
         }
 
@@ -1189,6 +1193,11 @@ static bool eval_run(struct eval *e)
             break;
         }
 
+        /* Stored to `float` variable, hence rounded. */
+        if (dst->is_single) {
+            volatile float f = (float) dst->value.f;
+            dst->value.f = f;
+        }
         dst->defined = 1;
         dst->dirty   = 1;
         ++pc;
@@ -1279,7 +1288,7 @@ static struct ir_node *eval_result(struct eval *e, struct eval_slot *slot)
         return eval_address_of(e, slot, (uint32_t) slot->value.i);
     }
 
-    enum data_type  dt   = slot->is_float ? D_T_FLOAT : D_T_INT;
+    enum data_type  dt   = !slot->is_float ? D_T_INT : slot->is_single ? D_T_FLOAT : D_T_DOUBLE;
     struct ir_node *sym  = ir_sym_init(slot->sym);
     struct ir_node *imm  = slot->is_float
         ? ir_imm_float_init(slot->value.f)

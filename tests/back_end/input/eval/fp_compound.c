@@ -1,5 +1,5 @@
 //7
-/* Compound assignment, ternary and mixed operand types. Checks fcc currently fails. */
+/* Compound assignment, ternary and mixed operand types. */
 int main(void) {
     int r = 0;
     volatile double x = 1.5;

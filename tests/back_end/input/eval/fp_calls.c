@@ -1,5 +1,5 @@
 //7
-/* Floating arguments and results, register and stack passing. Checks fcc currently fails. */
+/* Floating arguments and results, register and stack passing. */
 static float addf(float a, float b) { return a + b; }
 static double mix(int a, double b, char c, float d, long e, double f) {
     return (double) a + b * 10.0 + (double) c * 100.0 + (double) d * 1000.0 + (double) e * 10000.0 + f * 100000.0;
