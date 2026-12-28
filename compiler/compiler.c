@@ -587,7 +587,7 @@ static void preprocess(const char *input, const char *output, const char *object
        and friends of system preprocessor are kept, so headers use
        __attribute__, __extension__, __asm__ labels, etc. */
     static const char *predefined[] = {
-        "-D__fcc__=1",
+        "-D__FCC__=1",
         "-D__STDC_NO_ATOMICS__=1",
         "-D__STDC_NO_COMPLEX__=1",
         "-D__STDC_NO_THREADS__=1",

@@ -65,6 +65,9 @@ static inline void __fcc_va_copy(struct __fcc_va_list_tag *dst,
     *dst = *src;
 }
 
+/* Preprocessor directives used by popular compilers (GCC/Clang) for
+   defining alternative linking symbols. Since we don't want to
+    */
 #define __ASMNAME(cname)                     __ASMNAME2(__USER_LABEL_PREFIX__, cname)
 #define __ASMNAME2(prefix, cname)            __STRING(prefix) cname
 #define __REDIRECT(name, proto, alias)       name proto __asm__(__ASMNAME(#alias))
@@ -108,7 +111,7 @@ static inline int __builtin_ctzl(unsigned long x)
 static inline int __builtin_clz(unsigned int x)
 {
     int n = 0;
-    while (n < 32 && !(x & 0x80000000u)) {
+    while (n < 32 && !(x & 0x80000000U)) {
         x = x << 1;
         ++n;
     }
@@ -126,12 +129,12 @@ typedef long double     _Float128;
 
 static inline unsigned short __builtin_bswap16(unsigned short x)
 {
-    return (unsigned short)((x >> 8) | (x << 8));
+    return (unsigned short) ((x >> 8) | (x << 8));
 }
 
 static inline unsigned int __builtin_bswap32(unsigned int x)
 {
-    return (x >> 24) | ((x >> 8) & 0xff00u) | ((x << 8) & 0xff0000u) | (x << 24);
+    return (x >> 24) | ((x >> 8) & 0xFF00U) | ((x << 8) & 0xFF0000U) | (x << 24);
 }
 
 static inline unsigned long __builtin_bswap64(unsigned long x)
@@ -149,17 +152,17 @@ static inline int __fcc_dclass(double x)
     unsigned long e = 0;
     unsigned long m = 0;
     if (sizeof(double) == 4) {
-        unsigned int b = *(unsigned int *)&x;
-        e = (b >> 23) & 0xff;
-        m = b & 0x7fffff;
-        if (e == 0xff) {
+        unsigned int b = *(unsigned int *) &x;
+        e = (b >> 23) & 0xFF;
+        m = b & 0x7FFFFF;
+        if (e == 0xFF) {
             return m ? 4 : 3;
         }
     } else {
-        unsigned long b = *(unsigned long *)&x;
-        e = (b >> 52) & 0x7ff;
-        m = b & 0xfffffffffffffUL;
-        if (e == 0x7ff) {
+        unsigned long b = *(unsigned long *) &x;
+        e = (b >> 52) & 0x7FF;
+        m = b & 0xFFFFFFFFFFFFFUL;
+        if (e == 0x7FF) {
             return m ? 4 : 3;
         }
     }
@@ -172,19 +175,19 @@ static inline int __fcc_dclass(double x)
 static inline int __fcc_signbit(double x)
 {
     if (sizeof(double) == 4) {
-        return (int)(*(unsigned int *)&x >> 31);
+        return (int) (*(unsigned int *) &x >> 31);
     }
-    return (int)(*(unsigned long *)&x >> 63);
+    return (int) (*(unsigned long *) &x >> 63);
 }
 
 static inline double __fcc_special(int nan)
 {
     unsigned long b = 0;
     if (sizeof(double) == 4) {
-        unsigned int f = nan ? 0x7fc00000u : 0x7f800000u;
-        return *(double *)&f;
+        unsigned int f = nan ? 0x7FC00000U : 0x7F800000U;
+        return *(double *) &f;
     }
-    b = nan ? 0x7ff8000000000000UL : 0x7ff0000000000000UL;
+    b = nan ? 0x7FF8000000000000UL : 0x7FF0000000000000UL;
     return *(double *) &b;
 }
 
@@ -378,13 +381,13 @@ static inline int __fcc_overflow(int op, unsigned long am, int an,
         bn = !bn && bm != 0;
     }
     if (op == 2) {
-        unsigned long a0  = am & 0xffffffffUL;
+        unsigned long a0  = am & 0xFFFFFFFFUL;
         unsigned long a1  = am >> 32;
-        unsigned long b0  = bm & 0xffffffffUL;
+        unsigned long b0  = bm & 0xFFFFFFFFUL;
         unsigned long b1  = bm >> 32;
         unsigned long p01 = a0 * b1;
         unsigned long p10 = a1 * b0;
-        unsigned long mid = ((a0 * b0) >> 32) + (p01 & 0xffffffffUL) + (p10 & 0xffffffffUL);
+        unsigned long mid = ((a0 * b0) >> 32) + (p01 & 0xFFFFFFFFUL) + (p10 & 0xFFFFFFFFUL);
         big = a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) != 0;
         rm = am * bm;
         rn = an != bn;
@@ -423,7 +426,7 @@ static inline int __fcc_overflow(int op, unsigned long am, int an,
     return ovf;
 }
 
-#define __fcc_is_neg(x)                 ((__typeof__(x))-1 < 0 && (x) < 0)
+#define __fcc_is_neg(x)                 ((__typeof__(x)) -1 < 0 && (x) < 0)
 #define __fcc_mag(x)                    (__fcc_is_neg(x) ? -(unsigned long) (x) : (unsigned long) (x))
 
 #define __fcc_overflow_op(op, a, b, r)                                          \
