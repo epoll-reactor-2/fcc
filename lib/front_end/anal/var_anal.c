@@ -602,20 +602,45 @@ static void visit_compound(struct ast_node *ast)
 }
 
 /* Function may be declared with prototype before definition. */
-static bool is_prototyped(const char *name)
+static struct ast_fn_decl *lookup_prototype(const char *name)
 {
     struct ast_storage_decl *decl = ast_storage_lookup(&storage, name);
 
     if (!decl || decl->ast->type != AST_FUNCTION_DECL)
-        return false;
+        return NULL;
 
-    return ((struct ast_fn_decl *) decl->ast->ast)->body == NULL;
+    return decl->ast->ast;
+}
+
+static bool prototype_signature_mismatch(struct ast_fn_decl *lhs, struct ast_fn_decl *rhs)
+{
+    bool match = lhs->data_type == rhs->data_type;
+    struct ast_compound *lhs_args = lhs->args->ast;
+    struct ast_compound *rhs_args = rhs->args->ast;
+    match &= lhs_args->size == rhs_args->size;
+
+    if (!match) {
+        return 1;
+    }
+
+    for (uint64_t i = 0; i < lhs_args->size; ++i) {
+        if (lhs_args->stmts[i]->type != rhs_args->stmts[i]->type) {
+            return 1;
+        }
+    }
+
+    return 0;
 }
 
 static void visit_fn_decl(struct ast_node *ast)
 {
     struct ast_fn_decl *decl = ast->ast;
-    bool prototyped = is_prototyped(decl->name);
+    struct ast_fn_decl *proto = lookup_prototype(decl->name);
+    bool prototyped = !!proto;
+
+    if (proto && prototype_signature_mismatch(decl, proto)) {
+        weak_compile_error(ast->line_no, ast->col_no, "Declaration's signature mismatch");
+    }
 
     if (!decl->body) {
         /* Function may be declared again, also after its
