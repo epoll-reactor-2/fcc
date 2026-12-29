@@ -614,4 +614,9 @@ static inline int __builtin_popcount(unsigned int x)
     return n;
 }
 
+static inline void __builtin_ia32_pause(void)
+{
+    asm volatile ("pause" ::: "memory");
+}
+
 #endif /* FCC_PRELUDE_H */
