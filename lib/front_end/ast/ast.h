@@ -418,6 +418,8 @@ struct ast_fn_decl {
     bool             variadic;
     /** Declared `inline`, it is not reported as unused. */
     bool             is_inline;
+    /** Declared with `__asm__` label of another name. */
+    bool             is_asm_alias;
 };
 
 wur struct ast_node *ast_fn_decl_init(

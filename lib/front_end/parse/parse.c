@@ -4843,6 +4843,12 @@ static struct ast_node *parse_primary()
         if (id && id->kind == IDENT_TYPEDEF) {
             weak_compile_error(t->line_no, t->col_no, "Unexpected type name `%s`", t->data);
         }
+        /* `f() __asm__ ("name")` declares `f`, not `name`. AST
+           keeps the prototype as `name`, so reject it here. */
+        if (!id && ident_lookup_fn(t->data)) {
+            weak_compile_error(t->line_no, t->col_no, "%s `%s` not found",
+                               is_char('(') ? "Function" : "Variable", t->data);
+        }
 
         struct ast_node *sym = ast_sym_init(strdup(t->data), t->line_no, t->col_no);
 
@@ -8020,10 +8026,13 @@ static bool declare_fn(ast_array_t *out, struct decl_spec *spec, struct declarat
         spec->line_no,
         spec->col_no
     ));
+    struct ast_fn_decl *decl = vector_back(*out)->ast;
+
     if (is_static) {
-        ((struct ast_fn_decl *) vector_back(*out)->ast)->storage = AST_STORAGE_STATIC;
+        decl->storage = AST_STORAGE_STATIC;
     }
-    ((struct ast_fn_decl *) vector_back(*out)->ast)->variadic = d->variadic;
+    decl->variadic = d->variadic;
+    decl->is_asm_alias = asm_name[0] && strcmp(asm_name, d->name->data) != 0;
     vector_back(*out)->attr_unused = fn_unused;
 
     type_free(t);

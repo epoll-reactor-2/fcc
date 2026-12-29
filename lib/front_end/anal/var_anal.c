@@ -676,7 +676,10 @@ static void visit_fn_decl(struct ast_node *ast)
     struct ast_fn_decl *proto = lookup_prototype(decl->name);
     bool prototyped = !!proto;
 
-    if (proto && prototype_signature_mismatch(decl, proto)) {
+    /* Asm label prototypes (builtins of prelude) may differ, as
+       `char strchr ();` of autoconf does. */
+    if (proto && !proto->is_asm_alias && !decl->is_asm_alias &&
+        prototype_signature_mismatch(decl, proto)) {
         weak_compile_error(ast->line_no, ast->col_no, "Declaration's signature mismatch");
     }
 
