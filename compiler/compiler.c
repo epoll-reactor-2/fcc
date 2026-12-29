@@ -48,7 +48,6 @@
 #include "middle_end/ir/type.h"
 #include "middle_end/opt/opt.h"
 #include "middle_end/smt/smt.h"
-#include "util/alloc.h"
 #include "util/diagnostic.h"
 #include "util/lexical.h"
 #include "util/vector.h"
@@ -188,8 +187,9 @@ static char *make_temp(const char *suffix)
     snprintf(buf, sizeof (buf), "%s/fcc-XXXXXX%s", dir ? dir : "/tmp", suffix);
 
     int fd = mkstemps(buf, strlen(suffix));
-    if (fd < 0)
+    if (fd < 0) {
         fatal("cannot create temporary file: %s", strerror(errno));
+    }
     close(fd);
 
     char *path = strdup(buf);
@@ -222,37 +222,49 @@ static void push_input(enum input_kind kind, const char *path, const char *name)
 static void push_cpp(const char *a, const char *b)
 {
     vector_push_back(opts.cpp_args, strdup(a));
-    if (b)
+    if (b) {
         vector_push_back(opts.cpp_args, strdup(b));
+    }
 }
 
 static enum input_kind kind_of_file(const char *path, const char *lang)
 {
-    if (lang && !strcmp(lang, "c"))
+    if (lang && !strcmp(lang, "c")) {
         return INPUT_C;
-    if (lang && !strcmp(lang, "cpp-output"))
+    }
+    if (lang && !strcmp(lang, "cpp-output")) {
         return INPUT_PREPROCESSED;
-    if (lang && !strcmp(lang, "c-header"))
+    }
+    if (lang && !strcmp(lang, "c-header")) {
         return INPUT_HEADER;
-    if (lang && !strcmp(lang, "assembler"))
+    }
+    if (lang && !strcmp(lang, "assembler")) {
         return INPUT_ASM;
-    if (lang && !strcmp(lang, "assembler-with-cpp"))
+    }
+    if (lang && !strcmp(lang, "assembler-with-cpp")) {
         return INPUT_ASM_CPP;
-    if (lang && strcmp(lang, "none"))
+    }
+    if (lang && !!strcmp(lang, "none")) {
         fatal("language %s not recognized", lang);
-
-    if (has_suffix(path, ".c"))
+    }
+    if (has_suffix(path, ".c")) {
         return INPUT_C;
-    if (has_suffix(path, ".i"))
+    }
+    if (has_suffix(path, ".i")) {
         return INPUT_PREPROCESSED;
-    if (has_suffix(path, ".h"))
+    }
+    if (has_suffix(path, ".h")) {
         return INPUT_HEADER;
-    if (has_suffix(path, ".s"))
+    }
+    if (has_suffix(path, ".s")) {
         return INPUT_ASM;
-    if (has_suffix(path, ".S") || has_suffix(path, ".sx"))
+    }
+    if (has_suffix(path, ".S") || has_suffix(path, ".sx")) {
         return INPUT_ASM_CPP;
-    if (has_suffix(path, ".cc") || has_suffix(path, ".cpp") || has_suffix(path, ".cxx"))
+    }
+    if (has_suffix(path, ".cc") || has_suffix(path, ".cpp") || has_suffix(path, ".cxx")) {
         fatal("%s: C++ is not supported", path);
+    }
 
     /* Everything else is passed to linker, as GCC does. */
     return INPUT_LINK;
@@ -264,11 +276,13 @@ static const char *option_value(int argc, char *argv[], int *i, const char *opt)
     const char *arg = argv[*i];
     size_t      len = strlen(opt);
 
-    if (arg[len] != '\0')
+    if (arg[len] != '\0') {
         return arg + len;
+    }
 
-    if (*i + 1 >= argc)
+    if (*i + 1 >= argc) {
         fatal("missing argument to '%s'", opt);
+    }
 
     return argv[++*i];
 }
@@ -283,13 +297,17 @@ static bool is_ignored_option(const char *arg)
         "-O", "-g", "-f", "-m", "-W", "--param="
     };
 
-    for (size_t i = 0; i < sizeof (exact) / sizeof (*exact); ++i)
-        if (!strcmp(arg, exact[i]))
+    for (size_t i = 0; i < sizeof (exact) / sizeof (*exact); ++i) {
+        if (!strcmp(arg, exact[i])) {
             return 1;
+        }
+    }
 
-    for (size_t i = 0; i < sizeof (prefixes) / sizeof (*prefixes); ++i)
-        if (starts_with(arg, prefixes[i]))
+    for (size_t i = 0; i < sizeof (prefixes) / sizeof (*prefixes); ++i) {
+        if (starts_with(arg, prefixes[i])) {
             return 1;
+        }
+    }
 
     return 0;
 }
@@ -302,9 +320,12 @@ static bool is_dev_option(const char *arg)
         "--read-ir", "--godbolt", "--input", "--output", "--no-preprocess"
     };
 
-    for (size_t i = 0; i < sizeof (dev) / sizeof (*dev); ++i)
-        if (!strcmp(arg, dev[i]))
+    for (size_t i = 0; i < sizeof (dev) / sizeof (*dev); ++i) {
+        if (!strcmp(arg, dev[i])) {
             return 1;
+        }
+    }
+
     return 0;
 }
 
@@ -313,10 +334,11 @@ static bool is_dev_option(const char *arg)
    is read by lexer from file, so it is copied to one. */
 static void push_stdin(const char *lang)
 {
-    enum input_kind kind = lang && strcmp(lang, "none") ? kind_of_file("-", lang) : INPUT_C;
+    enum input_kind kind = lang && !!strcmp(lang, "none") ? kind_of_file("-", lang) : INPUT_C;
 
-    if (!lang || !strcmp(lang, "none"))
+    if (!lang || !strcmp(lang, "none")) {
         opts.stdin_without_lang = 1;
+    }
 
     if (kind != INPUT_PREPROCESSED) {
         push_input(kind, "-", "-");
@@ -328,11 +350,14 @@ static void push_stdin(const char *lang)
     char  buf[65536];
     size_t n   = 0;
 
-    if (!out)
+    if (!out) {
         fatal("cannot write %s: %s", path, strerror(errno));
-    while ((n = fread(buf, 1, sizeof (buf), stdin)) > 0)
-        if (fwrite(buf, 1, n, out) != n)
+    }
+    while ((n = fread(buf, 1, sizeof (buf), stdin)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
             fatal("cannot write %s: %s", path, strerror(errno));
+        }
+    }
     fclose(out);
 
     push_input(INPUT_PREPROCESSED, path, "-");
@@ -414,8 +439,9 @@ static void parse_options(int argc, char *argv[])
             !strcmp(arg, "-isystem") || !strcmp(arg, "-iquote") ||
             !strcmp(arg, "-idirafter") || !strcmp(arg, "-iprefix") ||
             !strcmp(arg, "-isysroot")) {
-            if (i + 1 >= argc)
+            if (i + 1 >= argc) {
                 fatal("missing argument to '%s'", arg);
+            }
             push_cpp(arg, argv[++i]);
             continue;
         }
@@ -443,8 +469,9 @@ static void parse_options(int argc, char *argv[])
             continue;
         }
         if (!strcmp(arg, "-Xpreprocessor")) {
-            if (i + 1 >= argc)
+            if (i + 1 >= argc) {
                 fatal("missing argument to '%s'", arg);
+            }
             push_cpp(arg, argv[++i]);
             continue;
         }
@@ -467,8 +494,11 @@ static void parse_options(int argc, char *argv[])
         if (starts_with(arg, "-MF") || starts_with(arg, "-MT") || starts_with(arg, "-MQ")) {
             char opt[4] = { arg[0], arg[1], arg[2], '\0' };
             push_cpp(opt, option_value(argc, argv, &i, opt));
-            if (opt[2] == 'F') opts.deps_has_file = 1;
-            else               opts.deps_has_target = 1;
+            if (opt[2] == 'F') {
+                opts.deps_has_file = 1;
+            } else {
+                opts.deps_has_target = 1;
+            }
             continue;
         }
 
@@ -482,8 +512,9 @@ static void parse_options(int argc, char *argv[])
         }
         if (!strcmp(arg, "-Xlinker") || !strcmp(arg, "-T") ||
             !strcmp(arg, "-u") || !strcmp(arg, "-z")) {
-            if (i + 1 >= argc)
+            if (i + 1 >= argc) {
                 fatal("missing argument to '%s'", arg);
+            }
             push_input(INPUT_LINK, arg, NULL);
             push_input(INPUT_LINK, argv[++i], NULL);
             continue;
@@ -499,8 +530,9 @@ static void parse_options(int argc, char *argv[])
         }
         if (starts_with(arg, "-Wa,")) {
             char *list = strdup(arg + 4);
-            for (char *a = strtok(list, ","); a; a = strtok(NULL, ","))
+            for (char *a = strtok(list, ","); a; a = strtok(NULL, ",")) {
                 vector_push_back(opts.as_args, strdup(a));
+            }
             free(list);
             continue;
         }
@@ -511,8 +543,9 @@ static void parse_options(int argc, char *argv[])
             continue;
         }
         if (!strcmp(arg, "--param")) {
-            if (i + 1 >= argc)
+            if (i + 1 >= argc) {
                 fatal("missing argument to '%s'", arg);
+            }
             ++i;
             continue;
         }
@@ -546,11 +579,11 @@ static void parse_options(int argc, char *argv[])
             continue;
         }
 
-        if (is_ignored_option(arg))
+        if (is_ignored_option(arg)) {
             continue;
+        }
 
         warning("unrecognized command-line option '%s'", arg);
-        // exit(1);
     }
 }
 
@@ -562,16 +595,18 @@ static void parse_options(int argc, char *argv[])
 static int run(str_vector_t *cmd)
 {
     if (opts.verbose) {
-        vector_foreach(*cmd, i)
+        vector_foreach(*cmd, i) {
             fprintf(stderr, "%s%s", i ? " " : " ", vector_at(*cmd, i));
+        }
         fputc('\n', stderr);
     }
 
     vector_push_back(*cmd, NULL);
 
     pid_t pid = fork();
-    if (pid < 0)
+    if (pid < 0) {
         fatal("fork(): %s", strerror(errno));
+    }
 
     if (pid == 0) {
         execvp(vector_at(*cmd, 0), cmd->data);
@@ -581,8 +616,9 @@ static int run(str_vector_t *cmd)
     }
 
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0)
+    if (waitpid(pid, &status, 0) < 0) {
         fatal("waitpid(): %s", strerror(errno));
+    }
 
     vector_pop_back(*cmd);
 
@@ -593,16 +629,18 @@ static int run(str_vector_t *cmd)
    in current directory with another suffix. */
 static char *output_name(const char *input, const char *suffix)
 {
-    if (opts.output)
+    if (opts.output) {
         return strdup(opts.output);
+    }
 
     char *copy = strdup(input);
     char *base = basename(copy);
     char *dot  = strrchr(base, '.');
     char  buf[4096];
 
-    if (dot)
+    if (dot) {
         *dot = '\0';
+    }
 
     snprintf(buf, sizeof (buf), "%s%s", base, suffix);
     free(copy);
@@ -610,9 +648,7 @@ static char *output_name(const char *input, const char *suffix)
 }
 
 
-/* Prelude defines builtins of GCC, which are implemented in C,
-   see compiler/prelude.h. It is installed next to the compiler
-   library: <bin>/../lib/fcc/prelude.h. $FCC_PRELUDE overrides it. */
+/* This function is extremely stupid. */
 static const char *prelude_file()
 {
     static char path[4096 + 64];
@@ -620,20 +656,24 @@ static const char *prelude_file()
     char        exe[4096];
     ssize_t     n = 0;
 
-    if (env && *env)
+    if (env && *env) {
         return env;
-    if (path[0])
+    }
+    if (path[0]) {
         return path;
+    }
 
     n = readlink("/proc/self/exe", exe, sizeof (exe) - 1);
-    if (n <= 0)
+    if (n <= 0) {
         fatal("cannot find compiler executable: %s", strerror(errno));
+    }
     exe[n] = '\0';
     *strrchr(exe, '/') = '\0';
 
     snprintf(path, sizeof (path), "%s/../../compiler/prelude.h", exe);
-    if (access(path, R_OK) != 0)
+    if (access(path, R_OK) != 0) {
         fatal("cannot read prelude `%s`: %s", path, strerror(errno));
+    }
     return path;
 }
 
@@ -677,8 +717,9 @@ static void preprocess(enum input_kind kind, const char *input, const char *outp
         "-U__SSE2_MATH__",
         "-U__FXSR__"
     };
-    for (size_t i = 0; i < sizeof (predefined) / sizeof (*predefined); ++i)
+    for (size_t i = 0; i < sizeof (predefined) / sizeof (*predefined); ++i) {
         vector_push_back(cmd, strdup(predefined[i]));
+    }
 
     /* Preprocessed output is for user, not for fcc.
        Prelude goes before files of -include options, which may
@@ -688,8 +729,9 @@ static void preprocess(enum input_kind kind, const char *input, const char *outp
         vector_push_back(cmd, strdup(prelude_file()));
     }
 
-    vector_foreach(opts.cpp_args, i)
+    vector_foreach(opts.cpp_args, i) {
         vector_push_back(cmd, strdup(vector_at(opts.cpp_args, i)));
+    }
 
     /* -MD writes dependencies next to the object file and makes
        them about the object file, as GCC does. */
@@ -698,8 +740,9 @@ static void preprocess(enum input_kind kind, const char *input, const char *outp
             char *dot = NULL;
             snprintf(dep_file, sizeof (dep_file), "%s", object);
             dot = strrchr(dep_file, '.');
-            if (dot && !strchr(dot, '/'))
+            if (dot && !strchr(dot, '/')) {
                 *dot = '\0';
+            }
             strncat(dep_file, ".d", sizeof (dep_file) - strlen(dep_file) - 1);
             vector_push_back(cmd, strdup("-MF"));
             vector_push_back(cmd, strdup(dep_file));
@@ -723,12 +766,14 @@ static void preprocess(enum input_kind kind, const char *input, const char *outp
 
     int rc = run(&cmd);
 
-    vector_foreach(cmd, i)
+    vector_foreach(cmd, i) {
         free(vector_at(cmd, i));
+    }
     vector_free(cmd);
 
-    if (rc != 0)
+    if (rc != 0) {
         exit(1);
+    }
 }
 
 
@@ -752,14 +797,19 @@ static void copy_file(const char *from, const char *to)
     char   buf[65536];
     size_t n   = 0;
 
-    if (!in || !out)
+    if (!in || !out) {
         fatal("cannot copy %s to %s: %s", from, to, strerror(errno));
-    while ((n = fread(buf, 1, sizeof (buf), in)) > 0)
-        if (fwrite(buf, 1, n, out) != n)
+    }
+    while ((n = fread(buf, 1, sizeof (buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
             fatal("cannot write %s: %s", to, strerror(errno));
+        }
+    }
+
     fclose(in);
-    if (fclose(out) != 0)
+    if (fclose(out) != 0) {
         fatal("cannot write %s: %s", to, strerror(errno));
+    }
 }
 
 /* Assembler source to object file by the system assembler
@@ -771,19 +821,23 @@ static void assemble(const char *source, const char *object, const str_vector_t 
 
     vector_push_back(cmd, strdup(as && *as ? as : "as"));
     vector_push_back(cmd, strdup("--64"));
-    if (args)
-        vector_foreach(*args, i)
+    if (args) {
+        vector_foreach(*args, i) {
             vector_push_back(cmd, strdup(vector_at(*args, i)));
+        }
+    }
     vector_push_back(cmd, strdup(source));
     vector_push_back(cmd, strdup("-o"));
     vector_push_back(cmd, strdup(object));
 
     int rc = run(&cmd);
-    vector_foreach(cmd, i)
+    vector_foreach(cmd, i) {
         free(vector_at(cmd, i));
+    }
     vector_free(cmd);
-    if (rc != 0)
+    if (rc != 0) {
         exit(1);
+    }
 }
 
 /* Functions of asm statements with operands (see front_end/parse/
@@ -794,16 +848,18 @@ static void merge_asm(const char *object)
     const char  *text = asm_thunks_text();
     str_vector_t cmd  = {0};
 
-    if (!*text)
+    if (!*text) {
         return;
+    }
 
     char *s_path  = make_temp(".s");
     char *o_path  = make_temp(".o");
     char *merged  = make_temp(".o");
     FILE *f       = fopen(s_path, "w");
 
-    if (!f || fputs(text, f) == EOF || fclose(f) != 0)
+    if (!f || fputs(text, f) == EOF || fclose(f) != 0) {
         fatal("cannot write %s: %s", s_path, strerror(errno));
+    }
 
     assemble(s_path, o_path, NULL);
 
@@ -813,12 +869,16 @@ static void merge_asm(const char *object)
     vector_push_back(cmd, strdup(o_path));
     vector_push_back(cmd, strdup("-o"));
     vector_push_back(cmd, strdup(merged));
+
     int rc = run(&cmd);
-    vector_foreach(cmd, i)
+
+    vector_foreach(cmd, i) {
         free(vector_at(cmd, i));
+    }
     vector_free(cmd);
-    if (rc != 0)
+    if (rc != 0) {
         exit(1);
+    }
 
     copy_file(merged, object);
 }
@@ -834,8 +894,9 @@ static void compile_object(const char *preprocessed, const char *object)
     /* Unit is linked with others. */
     ana_set_whole_program(0);
 
-    if (setjmp(weak_fatal_error_buf))
+    if (setjmp(weak_fatal_error_buf)) {
         exit(1);
+    }
 
     ast = front_end_pipeline(preprocessed);
     ir  = ir_gen(ast);
@@ -843,8 +904,9 @@ static void compile_object(const char *preprocessed, const char *object)
 
     ir_type_pass(&ir);
     ir_cfg_build(&ir);
-    if (opts.optimize)
+    if (opts.optimize) {
         ir_opt(&ir);
+    }
 
     struct codegen_output out = {0};
     back_end_init(&out);
@@ -868,15 +930,17 @@ static char *compile(struct input *in)
     char *object = NULL;
     char *i_path = NULL;
 
-    if (in->kind == INPUT_HEADER && opts.mode != MODE_PREPROCESS)
+    if (in->kind == INPUT_HEADER && opts.mode != MODE_PREPROCESS) {
         fatal("%s: precompiled headers are not supported", in->name);
+    }
 
-    if (opts.mode == MODE_COMPILE)
+    if (opts.mode == MODE_COMPILE) {
         object = output_name(in->name, ".o");
-    else if (opts.mode == MODE_ASSEMBLE)
+    } else if (opts.mode == MODE_ASSEMBLE) {
         object = output_name(in->name, ".s");
-    else if (opts.mode == MODE_LINK)
+    } else if (opts.mode == MODE_LINK) {
         object = strdup(make_temp(".o"));
+    }
 
     if (in->kind == INPUT_C || in->kind == INPUT_HEADER || in->kind == INPUT_ASM_CPP) {
         if (opts.mode == MODE_PREPROCESS) {
@@ -895,10 +959,11 @@ static char *compile(struct input *in)
     }
 
     if (in->kind == INPUT_ASM || in->kind == INPUT_ASM_CPP) {
-        if (opts.mode == MODE_ASSEMBLE)
+        if (opts.mode == MODE_ASSEMBLE) {
             copy_file(i_path, object);
-        else
+        } else {
             assemble(i_path, object, &opts.as_args);
+        }
     } else {
         compile_object(i_path, object);
     }
@@ -928,16 +993,18 @@ static void link_program(str_vector_t *objects)
 
     /* Build systems (CMake) take directories of libraries from
        verbose output of linker. */
-    if (opts.verbose)
+    if (opts.verbose) {
         vector_push_back(cmd, strdup("-v"));
+    }
 
     vector_foreach(opts.inputs, i) {
         struct input *in = &vector_at(opts.inputs, i);
 
-        if (in->kind == INPUT_LINK)
+        if (in->kind == INPUT_LINK) {
             vector_push_back(cmd, strdup(in->path));
-        else
+        } else {
             vector_push_back(cmd, strdup(vector_at(*objects, next_o++)));
+        }
     }
 
     /* __atomic and __sync builtins of prelude are functions
@@ -951,12 +1018,14 @@ static void link_program(str_vector_t *objects)
 
     int rc = run(&cmd);
 
-    vector_foreach(cmd, i)
+    vector_foreach(cmd, i) {
         free(vector_at(cmd, i));
+    }
     vector_free(cmd);
 
-    if (rc != 0)
+    if (rc != 0) {
         exit(1);
+    }
 }
 
 static int driver(int argc, char *argv[])
@@ -965,8 +1034,9 @@ static int driver(int argc, char *argv[])
     size_t       sources = 0;
 
     parse_options(argc, argv);
-    if (opts.stdin_without_lang && opts.mode != MODE_PREPROCESS)
+    if (opts.stdin_without_lang && opts.mode != MODE_PREPROCESS) {
         fatal("-E or -x required when input is from standard input");
+    }
     configure_diag();
     atexit(remove_temp_files);
 
@@ -974,28 +1044,33 @@ static int driver(int argc, char *argv[])
         sources += vector_at(opts.inputs, i).kind != INPUT_LINK;
     }
 
-    if (sources == 0 && (opts.mode != MODE_LINK || opts.inputs.count == 0))
+    if (sources == 0 && (opts.mode != MODE_LINK || opts.inputs.count == 0)) {
         fatal("no input files");
+    }
 
-    if (opts.output && opts.mode != MODE_LINK && sources > 1)
+    if (opts.output && opts.mode != MODE_LINK && sources > 1) {
         fatal("cannot specify '-o' with '-c', '-S' or '-E' with multiple files");
+    }
 
     vector_foreach(opts.inputs, i) {
         struct input *in = &vector_at(opts.inputs, i);
 
         if (in->kind == INPUT_LINK) {
-            if (opts.mode != MODE_LINK && in->path[0] != '-')
+            if (opts.mode != MODE_LINK && in->path[0] != '-') {
                 warning("%s: linker input file unused because linking not done", in->name);
+            }
             continue;
         }
 
         char *object = compile(in);
-        if (object)
+        if (object) {
             vector_push_back(objects, object);
+        }
     }
 
-    if (opts.mode == MODE_LINK)
+    if (opts.mode == MODE_LINK) {
         link_program(&objects);
+    }
 
     return 0;
 }
@@ -1139,21 +1214,22 @@ static void dev_tools(int argc, char *argv[])
     char *input       = NULL;
     char *output      = NULL;
 
-    for (int i = 1; i < argc; ++i)
-        if      (!strcmp(argv[i], "--dump-tokens"))     tokens      = 1;
-        else if (!strcmp(argv[i], "--dump-ast"))        ast         = 1;
-        else if (!strcmp(argv[i], "--dump-ast-simple")) ast_simple  = 1;
-        else if (!strcmp(argv[i], "--dump-ir"))         ir          = 1;
-        else if (!strcmp(argv[i], "--read-ir"))         read_bin_ir = 1;
-        else if (!strcmp(argv[i], "--godbolt"))         godbolt     = 1;
-        else if (!strcmp(argv[i], "--output"))          output_i    = i + 1;
-        else if (!strcmp(argv[i], "--input"))           input_i     = i + 1;
-        else if (!strcmp(argv[i], "--no-preprocess"))   no_cpp      = 1;
-        else if (starts_with(argv[i], "-O"))            opts.optimize = strcmp(argv[i], "-O0") != 0;
+    for (int i = 1; i < argc; ++i) {
+        if      (!strcmp(argv[i], "--dump-tokens"))     { tokens      = 1; }
+        else if (!strcmp(argv[i], "--dump-ast"))        { ast         = 1; }
+        else if (!strcmp(argv[i], "--dump-ast-simple")) { ast_simple  = 1; }
+        else if (!strcmp(argv[i], "--dump-ir"))         { ir          = 1; }
+        else if (!strcmp(argv[i], "--read-ir"))         { read_bin_ir = 1; }
+        else if (!strcmp(argv[i], "--godbolt"))         { godbolt     = 1; }
+        else if (!strcmp(argv[i], "--output"))          { output_i    = i + 1; }
+        else if (!strcmp(argv[i], "--input"))           { input_i     = i + 1; }
+        else if (!strcmp(argv[i], "--no-preprocess"))   { no_cpp      = 1; }
+        else if (starts_with(argv[i], "-O"))            { opts.optimize = strcmp(argv[i], "-O0") != 0; }
         else if (starts_with(argv[i], "-I") || starts_with(argv[i], "-D") || starts_with(argv[i], "-U")) {
             const char opt[3] = { argv[i][0], argv[i][1], '\0' };
             push_cpp(opt, option_value(argc, argv, &i, opt));
         }
+    }
 
     if (input_i == -1 || input_i >= argc) {
         puts("No input file was given.");
@@ -1308,3 +1384,31 @@ int main(int argc, char *argv[])
 
     return driver(argc, argv);
 }
+
+/*
+Left my home with just my jeans
+No money and no stash
+Aimed to Philadelphia
+I need a place to crash
+Cold in Philadelphia
+Cold in Philadelphia
+
+Back in Philly Abdullah struggling
+To make the rent
+Winter coming soon but the heating bill spent
+His sons picked on in school
+Suffer from embarrassment
+They been here for a year
+And only speak Arabic
+They stayed where they was
+They would be killed by Assad
+But the trouble and the struggle
+Is fulfilling to God
+
+Excuse me please sir, if you will
+Can you spare a dime?
+Do you have a cigarette
+To help me pass the time?
+Cold in Philadelphia
+Cold in Philadelphia
+*/
