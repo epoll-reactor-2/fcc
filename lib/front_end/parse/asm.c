@@ -8,6 +8,7 @@
 #include "util/alloc.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* General purpose registers of x86-64 by their sizes. */
@@ -60,30 +61,29 @@ static char    *text;
 static uint64_t text_len;
 static uint64_t text_cap;
 
+static void emit_str(const char *s)
+{
+    uint64_t n = strlen(s);
+
+    if (text_len + n + 1 > text_cap) {
+        text_cap = (text_len + n + 1) * 2;
+        text = weak_realloc(text, text_cap);
+    }
+    memcpy(text + text_len, s, n);
+    text_len += n;
+    text[text_len] = '\0';
+}
+
 static void emit(const char *fmt, ...)
 {
     va_list args;
     char    buf[1024];
-    int     n = 0;
 
     va_start(args, fmt);
-    n = vsnprintf(buf, sizeof (buf), fmt, args);
+    vsnprintf(buf, sizeof (buf), fmt, args);
     va_end(args);
 
-    if (n < 0) {
-        return;
-    }
-    if ((uint64_t) n >= sizeof (buf)) {
-        n = sizeof (buf) - 1;
-    }
-
-    if (text_len + (uint64_t) n + 1 > text_cap) {
-        text_cap = (text_len + (uint64_t) n + 1) * 2;
-        text = weak_realloc(text, text_cap);
-    }
-    memcpy(text + text_len, buf, (size_t) n);
-    text_len += (uint64_t) n;
-    text[text_len] = '\0';
+    emit_str(buf);
 }
 
 const char *asm_thunks_text()
@@ -134,8 +134,19 @@ static bool is_imm_letter(char c)
     return strchr("inIJKLMNeEFsXZ", c) != NULL;
 }
 
+/* Condition of flag output operand `=@cc<cond>`, or NULL. */
+static const char *flag_output(const char *constraint)
+{
+    const char *c = constraint_letters(constraint);
+    return !strncmp(c, "@cc", 3) ? c + 3 : NULL;
+}
+
 enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const)
 {
+    if (flag_output(constraint)) {
+        return ASM_OPERAND_FLAG;
+    }
+
     const char *c = constraint_letters(constraint);
     bool        reg = 0;
     bool        mem = 0;
@@ -228,28 +239,16 @@ static bool emit_template(
     const char      *templ,
     struct thunk_op *ops,
     uint64_t         count,
+    const char     **labels,
+    uint64_t         labels_count,
     unsigned         uid,
     char            *err,
     size_t           err_size
 ) {
-    char line[1024];
-    int  n = 0;
+#define PUT(s_) emit_str(s_)
 
-#define PUT(s_) do { const char *s__ = (s_); size_t l__ = strlen(s__); \
-                     if (n + l__ + 1 >= sizeof (line)) return fail(err, err_size, "%s", "Too long inline assembly"); \
-                     memcpy(line + n, s__, l__); n += (int) l__; } while (0)
-
-    for (const char *c = templ; ; ++c) {
-        if (*c == '\0' || *c == '\n' || *c == ';') {
-            line[n] = '\0';
-            emit("\t%s\n", line);
-            n = 0;
-            if (*c == '\0') {
-                break;
-            }
-            continue;
-        }
-
+    emit_str("\t");
+    for (const char *c = templ; *c; ++c) {
         if (*c != '%') {
             char s[2] = { *c, '\0' };
             PUT(s);
@@ -264,8 +263,42 @@ static bool emit_template(
         if (strchr("kqwbhcnaP", *c) && (c[1] == '[' || (c[1] >= '0' && c[1] <= '9'))) {
             mod = *c++;
         }
+        /* `{`, `|` and `}` separate assembler dialects. */
+        if (*c == '{' || *c == '|' || *c == '}') {
+            char s[2] = { *c, '\0' };
+            PUT(s);
+            continue;
+        }
         if (*c == 'l' && (c[1] == '[' || (c[1] >= '0' && c[1] <= '9'))) {
-            return fail(err, err_size, "%s", "Labels of `asm goto` are not supported");
+            uint64_t label = labels_count;
+            char     s[64];
+
+            if (c[1] == '[') {
+                const char *end = strchr(c, ']');
+                size_t      len = end ? (size_t) (end - c - 2) : 0;
+                for (uint64_t i = 0; end && i < labels_count; ++i) {
+                    if (strlen(labels[i]) == len && !strncmp(labels[i], c + 2, len)) {
+                        label = i;
+                    }
+                }
+                c = end ? end : c + 1;
+            } else {
+                /* Labels are numbered after operands, `+` operand is
+                   both output and input. */
+                uint64_t num   = strtoull(c + 1, (char **) &c, 10);
+                uint64_t first = count;
+                --c;
+                for (uint64_t i = 0; i < count; ++i) {
+                    first += ops[i].rw;
+                }
+                label = num >= first ? num - first : labels_count;
+            }
+            if (label >= labels_count) {
+                return fail(err, err_size, "%s", "Unknown label in inline assembly");
+            }
+            snprintf(s, sizeof (s), ".Lfcc_goto%u_%llu", uid, (unsigned long long) label);
+            PUT(s);
+            continue;
         }
 
         int idx = -1;
@@ -301,6 +334,8 @@ static bool emit_template(
         char             s[64];
 
         switch (o->kind) {
+        case ASM_OPERAND_FLAG:
+            return fail(err, err_size, "Flag output `%s` is used in inline assembly", o->op->constraint);
         case ASM_OPERAND_IMM:
             if (mod == 'c' || mod == 'P') {
                 snprintf(s, sizeof (s), "%lld", (long long) o->op->imm);
@@ -335,8 +370,30 @@ static bool emit_template(
         PUT(s);
     }
 
+    PUT("\n");
 #undef PUT
     return 1;
+}
+
+/* Whether value of operand is stored after the template. */
+static bool has_value(const struct thunk_op *t)
+{
+    return t->op->output && (t->kind == ASM_OPERAND_REG || t->kind == ASM_OPERAND_FLAG);
+}
+
+/* Registers of output operands to the frame of function. */
+static void emit_save_outputs(const struct thunk_op *t, uint64_t count)
+{
+    uint64_t k = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (!has_value(&t[i])) {
+            continue;
+        }
+        if (t[i].kind == ASM_OPERAND_REG) {
+            emit("\tmovq %%%s, %llu(%%rsp)\n", regs[t[i].reg].n64, (unsigned long long) (8 + (k * 8)));
+        }
+        ++k;
+    }
 }
 
 bool asm_thunk_add(
@@ -345,6 +402,8 @@ bool asm_thunk_add(
     struct asm_operand *ops,
     uint64_t            count,
     const char         *clobbers,
+    const char        **labels,
+    uint64_t            labels_count,
     char               *err,
     size_t              err_size
 ) {
@@ -435,7 +494,7 @@ bool asm_thunk_add(
     for (uint64_t i = 0; i < count; ++i) {
         const char *c = constraint_letters(ops[i].constraint);
 
-        if (t[i].kind == ASM_OPERAND_IMM || t[i].reg != REG_NONE) {
+        if (t[i].kind == ASM_OPERAND_IMM || t[i].kind == ASM_OPERAND_FLAG || t[i].reg != REG_NONE) {
             continue;
         }
         /* Matching constraint is assigned below. */
@@ -469,12 +528,14 @@ bool asm_thunk_add(
     }
 
     for (uint64_t i = 0; i < count; ++i) {
-        outs += ops[i].output && t[i].kind == ASM_OPERAND_REG;
+        outs += has_value(&t[i]);
     }
 
     /* Stack is aligned to 16 bytes inside the function: return
-       address, 6 saved registers and the frame. */
-    uint64_t frame = 8 + (outs * 8);
+       address, 6 saved registers and the frame. Frame keeps address
+       of slots, values of outputs and number of taken label. */
+    unsigned long long taken = 8 + (outs * 8);
+    uint64_t           frame = taken + 8;
     if (frame % 16 != 8) {
         frame += 8;
     }
@@ -496,7 +557,7 @@ bool asm_thunk_add(
             const char *c        = constraint_letters(ops[i].constraint);
             bool        matching = !ops[i].output && *c >= '0' && *c <= '9';
 
-            if (t[i].kind == ASM_OPERAND_IMM || matching != (pass == 1)) {
+            if (t[i].kind == ASM_OPERAND_IMM || t[i].kind == ASM_OPERAND_FLAG || matching != (pass == 1)) {
                 continue;
             }
 
@@ -520,23 +581,28 @@ bool asm_thunk_add(
         }
     }
 
-    if (!emit_template(templ, t, count, ++uid, err, err_size)) {
+    ++uid;
+    if (!emit_template(templ, t, count, labels, labels_count, uid, err, err_size)) {
         goto out;
     }
 
-    /* Values of output registers, then stores through addresses. */
+    /* Flags first, `mov` does not change them. */
     uint64_t k = 0;
     for (uint64_t i = 0; i < count; ++i) {
-        if (!ops[i].output || t[i].kind != ASM_OPERAND_REG) {
-            continue;
+        if (t[i].kind == ASM_OPERAND_FLAG) {
+            emit("\tmovq $0, %llu(%%rsp)\n", (unsigned long long) (8 + (k * 8)));
+            emit("\tset%s %llu(%%rsp)\n", flag_output(ops[i].constraint), (unsigned long long) (8 + (k * 8)));
         }
-        emit("\tmovq %%%s, %llu(%%rsp)\n", regs[t[i].reg].n64, (unsigned long long) (8 + (k * 8)));
-        ++k;
+        k += has_value(&t[i]);
     }
+    emit_save_outputs(t, count);
+    emit("\tmovq $0, %llu(%%rsp)\n", taken);
+    emit(".Lfcc_out%u:\n", uid);
 
+    /* Stores through addresses. */
     k = 0;
     for (uint64_t i = 0; i < count; ++i) {
-        if (!ops[i].output || t[i].kind != ASM_OPERAND_REG) {
+        if (!has_value(&t[i])) {
             continue;
         }
         emit("\tmovq 0(%%rsp), %%r11\n");
@@ -545,10 +611,18 @@ bool asm_thunk_add(
         emit("\tmov%c %%%s, (%%r11)\n", size_suffix(ops[i].size), reg_name(REG_RAX, ops[i].size));
         ++k;
     }
+    emit("\tmovq %llu(%%rsp), %%rax\n", taken);
 
     emit("\taddq $%llu, %%rsp\n", (unsigned long long) frame);
     emit("\tpopq %%r15\n\tpopq %%r14\n\tpopq %%r13\n\tpopq %%r12\n\tpopq %%rbp\n\tpopq %%rbx\n");
     emit("\tret\n");
+    /* Jumps out of the template return number of label. */
+    for (uint64_t i = 0; i < labels_count; ++i) {
+        emit(".Lfcc_goto%u_%llu:\n", uid, (unsigned long long) i);
+        emit_save_outputs(t, count);
+        emit("\tmovq $%llu, %llu(%%rsp)\n", (unsigned long long) i + 1, taken);
+        emit("\tjmp .Lfcc_out%u\n", uid);
+    }
     emit("\t.size %s, .-%s\n", name, name);
     emit("\t.section .note.GNU-stack,\"\",@progbits\n");
     ok = 1;

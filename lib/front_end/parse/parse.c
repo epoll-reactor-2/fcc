@@ -1304,6 +1304,8 @@ struct decl_spec {
     bool             is_extern;
     bool             is_thread_local;
     bool             is_inline;
+    /** GNU `__auto_type`, type is given by initializer. */
+    bool             is_auto_type;
     /** Known GNU attributes applied to all declarators,
         see enum gnu_attr. */
     uint32_t         attrs;
@@ -1395,7 +1397,6 @@ static bool is_type_qualifier(enum token_type t)
     }
 }
 
-/* Whether token starts declaration specifiers (C11, 6.7). */
 /* GNU `typeof (expr)` or `typeof (type)`. */
 static bool is_typeof(struct token *t)
 {
@@ -1405,6 +1406,13 @@ static bool is_typeof(struct token *t)
         !strcmp(t->data, "__typeof__"));
 }
 
+/* GNU `__auto_type x = init`. */
+static bool is_auto_type(struct token *t)
+{
+    return t->type == TOK_SYMBOL && !strcmp(t->data, "__auto_type");
+}
+
+/* Whether token starts declaration specifiers (C11, 6.7). */
 static bool is_decl_start(struct token *t)
 {
     switch (t->type) {
@@ -1443,7 +1451,7 @@ static bool is_decl_start(struct token *t)
     case TOK_EXTENSION:
         return t + 1 < tok_end && is_decl_start(t + 1);
     case TOK_SYMBOL:
-        return is_typedef_name(t) || is_typeof(t);
+        return is_typedef_name(t) || is_typeof(t) || is_auto_type(t);
     default:
         return 0;
     }
@@ -1681,6 +1689,10 @@ static struct ast_node *parse_struct_body(struct token *start, struct tag *tag)
     ++struct_body_depth;
 
     while (!is_char('}')) {
+        /* Empty member (GNU). */
+        if (accept(TOK_SEMICOLON)) {
+            continue;
+        }
         if (is(TOK_STATIC_ASSERT)) {
             parse_static_assert();
             continue;
@@ -1996,6 +2008,12 @@ static void parse_decl_spec(struct decl_spec *spec)
             if (!any && is_typeof(t)) {
                 parse_typeof(&spec->type);
                 ++n_tagged;
+                break;
+            }
+            if (!any && is_auto_type(t)) {
+                spec->is_auto_type = 1;
+                ++n_tagged;
+                peek_next();
                 break;
             }
             if (any || !is_typedef_name(t)) {
@@ -2327,6 +2345,10 @@ static void parse_declarator_suffix(struct declarator *d)
 /* Type of declared entity: specifiers + declarator. */
 static void type_of(struct type *out, struct decl_spec *spec, struct declarator *d)
 {
+    if (spec->is_auto_type) {
+        parse_error_unsupported(peek_current(), "`__auto_type` outside of local declarations");
+    }
+
     if (d->fn_ptr) {
         struct type ret = {0};
         type_copy(&ret, &spec->type);
@@ -3052,6 +3074,7 @@ static struct ast_node *convert_to(struct ast_node *e, struct type *to, struct t
 static bool             type_is_bool(struct type *t);
 static bool             type_is_arith(struct type *t);
 static bool             type_deref(struct type *t);
+static void             type_decay(struct type *t);
 
 /* Statements, which go before the statement being parsed,
    like declaration of compound literal. */
@@ -3992,6 +4015,55 @@ static bool declare_fn(ast_array_t *out, struct decl_spec *spec, struct declarat
    of asm statements (see asm.h) and ones declared in blocks. */
 static ast_array_t hoisted_protos;
 
+/* `__auto_type x = init;` (GNU). Unlike other declarations, name
+   is visible only after initializer. */
+static void parse_auto_type_decl(ast_array_t *out, struct decl_spec *spec, struct token *spec_cleanup)
+{
+    if (spec->is_typedef || spec->is_static || spec->is_extern || spec->is_thread_local) {
+        parse_error_unsupported(peek_current(), "`__auto_type` with storage class");
+    }
+
+    do {
+        struct type   t    = {0};
+        struct token *name = require_token(TOK_SYMBOL);
+
+        attr_cleanup = NULL;
+        uint32_t      attrs   = spec->attrs | skip_gnu_attributes();
+        struct token *cleanup = attr_cleanup ? attr_cleanup : spec_cleanup;
+
+        require_char('=');
+        struct ast_node *init = parse_assignment();
+        if (!expr_type(init, &t)) {
+            weak_compile_error(name->line_no, name->col_no, "Cannot deduce type of `%s`", name->data);
+        }
+        /* Name is borrowed by expr_type(). */
+        t.type_name = t.type_name ? strdup(t.type_name) : NULL;
+        type_decay(&t);
+        if (t.dims_count > 0 || (t.dt == D_T_VOID && t.ptr_depth == 0)) {
+            parse_error_unsupported(name, "`__auto_type` of this kind");
+        }
+
+        cur_unused = (attrs & ATTR_UNUSED) != 0;
+        ident_put_typed(name->data, IDENT_OBJECT, &t);
+        if (type_is_struct_object(&t)) {
+            init_items_t items = {0};
+            init_value(&t, 0, &items, init);
+            vector_push_back(*out, make_decl(&t, name, NULL, NULL, spec->line_no, spec->col_no));
+            emit_local_init(out, name->data, &t, &items, name);
+            vector_free(items);
+        } else {
+            vector_push_back(*out, make_decl(&t, name, convert_to(init, &t, name), NULL, spec->line_no, spec->col_no));
+        }
+        if (cleanup) {
+            cleanup_register(out, cleanup->data, name);
+        }
+        type_free(&t);
+    } while (accept(TOK_COMMA));
+
+    cur_unused = 0;
+    require_char(';');
+}
+
 static void parse_local_decl(ast_array_t *out)
 {
     struct decl_spec spec = {0};
@@ -4006,6 +4078,12 @@ static void parse_local_decl(ast_array_t *out)
     }
 
     if (accept(TOK_SEMICOLON)) {
+        decl_spec_free(&spec);
+        return;
+    }
+
+    if (spec.is_auto_type) {
+        parse_auto_type_decl(out, &spec, spec_cleanup);
         decl_spec_free(&spec);
         return;
     }
@@ -4588,6 +4666,96 @@ static struct ast_node *parse_offsetof(struct token *t)
     return cast_to_type(value, &size, t);
 }
 
+/* Whether types are compatible (C11, 6.2.7). Qualifiers are not
+   known here, they are ignored. */
+static bool type_is_same(const struct type *l, const struct type *r)
+{
+    bool same = l->dt == r->dt && l->ptr_depth == r->ptr_depth && l->dims_count == r->dims_count &&
+                !strcmp(l->type_name ? l->type_name : "", r->type_name ? r->type_name : "");
+    for (uint16_t i = 0; same && i < l->dims_count; ++i) {
+        same = l->dims[i] == r->dims[i] || l->dims[i] < 0 || r->dims[i] < 0;
+    }
+    return same;
+}
+
+/* Skip expression without comma operator. */
+static void skip_assignment()
+{
+    uint32_t depth = 0;
+
+    while (depth > 0 || (!is_char(',') && !is_char(')'))) {
+        if (is(TOK_EOF)) {
+            require_char(')');
+        }
+        if (is_char('(') || is_char('[') || is_char('{')) { ++depth; }
+        if (is_char(')') || is_char(']') || is_char('}')) { --depth; }
+        peek_next();
+    }
+}
+
+/* _Generic (expr, type: expr, ..., default: expr) (C11, 6.5.1.1).
+   It is replaced with the selected expression, other ones are not
+   parsed at all, as they have no effect. `long` and `long long`
+   are the same type here, so the first association which fits is
+   taken, and repeated ones are not an error. */
+static struct ast_node *parse_generic(struct token *t)
+{
+    struct type   ctrl        = {0};
+    struct token *selected    = NULL;
+    struct token *by_default  = NULL;
+
+    require_char('(');
+    struct ast_node *e = parse_assignment();
+    if (!expr_type(e, &ctrl)) {
+        parse_error_unsupported(t, "Generic selections by expressions of this kind");
+    }
+    /* Name of type is borrowed from the expression. */
+    ctrl.type_name = ctrl.type_name ? strdup(ctrl.type_name) : NULL;
+    ast_node_cleanup(e);
+    type_decay(&ctrl);
+
+    require_char(',');
+    do {
+        if (is(TOK_DEFAULT)) {
+            struct token *d = peek_next();
+            if (by_default) {
+                weak_compile_error(d->line_no, d->col_no, "Duplicate `default` in generic selection");
+            }
+            require_char(':');
+            by_default = tok_begin;
+        } else {
+            struct type assoc = {0};
+            parse_type_name(&assoc);
+            require_char(':');
+            if (!selected && type_is_same(&ctrl, &assoc)) {
+                selected = tok_begin;
+            }
+            type_free(&assoc);
+        }
+        skip_assignment();
+    } while (accept(TOK_COMMA));
+
+    struct token *end = tok_begin;
+    require_char(')');
+    type_free(&ctrl);
+
+    if (!selected) {
+        selected = by_default;
+    }
+    if (!selected) {
+        weak_compile_error(t->line_no, t->col_no, "No association of generic selection fits type of expression");
+    }
+
+    tok_begin = selected;
+    struct ast_node *value = parse_assignment();
+    if (!is_char(',')) {
+        require_char(')');
+    }
+    tok_begin = end;
+    require_char(')');
+    return value;
+}
+
 /* __builtin_types_compatible_p(type, type) (GNU) is integer
    constant. Qualifiers are ignored. */
 static struct ast_node *parse_types_compatible(struct token *t)
@@ -4601,11 +4769,7 @@ static struct ast_node *parse_types_compatible(struct token *t)
     parse_type_name(&r);
     require_char(')');
 
-    bool same = l.dt == r.dt && l.ptr_depth == r.ptr_depth && l.dims_count == r.dims_count &&
-                !strcmp(l.type_name ? l.type_name : "", r.type_name ? r.type_name : "");
-    for (uint16_t i = 0; same && i < l.dims_count; ++i) {
-        same = l.dims[i] == r.dims[i] || l.dims[i] < 0 || r.dims[i] < 0;
-    }
+    bool same = type_is_same(&l, &r);
     type_free(&l);
     type_free(&r);
 
@@ -4724,10 +4888,6 @@ static struct ast_node *parse_primary()
         return parse_wide_string_literal();
     case TOK_WIDE_CHAR_LITERAL:
         return parse_wide_char_literal();
-    case TOK_TRUE:
-    case TOK_FALSE: /* Fall through. */
-        peek_next();
-        return ast_bool_init(t->type == TOK_TRUE, t->line_no, t->col_no);
     case TOK_OPEN_PAREN: {
         peek_next();
         /* GNU statement expression: ({ ...; value; }). */
@@ -4741,7 +4901,8 @@ static struct ast_node *parse_primary()
         return expr;
     }
     case TOK_GENERIC:
-        parse_error_unsupported(t, "Generic selections");
+        peek_next();
+        return parse_generic(t);
     default:
         weak_compile_error(
             t->line_no,
@@ -7123,6 +7284,22 @@ static struct ast_node *parse_stmt_expr(struct token *t)
 
 /* Operands of GNU asm statement: `[name] "constraint" (expr), ...`.
    Expressions are added to `exprs`. */
+/* Template of any length, freed by caller. */
+static char *parse_asm_template()
+{
+    char  *text = weak_calloc(1, 1);
+    size_t len  = 0;
+
+    while (is(TOK_STRING_LITERAL)) {
+        struct token *t = peek_next();
+        text = weak_realloc(text, len + strlen(t->data) + 1);
+        memset(text + len, 0, strlen(t->data) + 1);
+        unescape(t, text + len);
+        len += strlen(text + len);
+    }
+    return text;
+}
+
 /* String literal `t` with decoded escapes is appended to `dst`. */
 static void asm_string_append(char *dst, size_t cap, struct token *t)
 {
@@ -7139,6 +7316,8 @@ struct asm_parsed {
 };
 
 typedef vector_t(struct asm_parsed) asm_parsed_t;
+/* Labels of `asm goto`. */
+typedef vector_t(struct token *) asm_labels_t;
 
 static uint32_t    asm_idx;
 
@@ -7229,13 +7408,22 @@ static enum asm_kind asm_template_kind(const char *text)
      char *__asm_pN = __asm_slotsN;
      *(unsigned long *) (__asm_pN + 0) = (unsigned long) &output;
      *(unsigned long *) (__asm_pN + 8) = (unsigned long) input;
-     __fcc_asm_<unit>_<N>(__asm_pN); */
+     __fcc_asm_<unit>_<N>(__asm_pN);
+
+   Function returns number of label of `asm goto`, which template
+   jumped to, or 0:
+
+     int __asm_rN = __fcc_asm_<unit>_<N>(__asm_pN);
+     if (__asm_rN == 1) goto label; */
+static struct ast_node *make_goto(struct token *label, struct token *t);
+
 static void emit_asm_call(
     ast_array_t  *out,
     struct token *t,
     const char   *templ,
     asm_parsed_t *ops,
-    const char   *clobbers
+    const char   *clobbers,
+    asm_labels_t *labels
 ) {
     struct asm_operand *raw  = weak_calloc(ops->count + 1, sizeof (struct asm_operand));
     char                name[96];
@@ -7262,7 +7450,11 @@ static void emit_asm_call(
         }
     }
 
-    if (!asm_thunk_add(name, templ, raw, ops->count, clobbers, err, sizeof (err)))
+    const char **label_names = weak_calloc(labels->count + 1, sizeof (char *));
+    vector_foreach(*labels, i) {
+        label_names[i] = vector_at(*labels, i)->data;
+    }
+    if (!asm_thunk_add(name, templ, raw, ops->count, clobbers, label_names, labels->count, err, sizeof (err)))
         weak_compile_error(t->line_no, t->col_no, "Inline assembly `%s`: %s", templ, err);
 
     snprintf(slots, sizeof (slots), "__asm_slots%u", ++tmp_idx);
@@ -7290,7 +7482,8 @@ static void emit_asm_call(
         case ASM_OPERAND_IMM:
             ast_node_cleanup(p->expr);
             continue;
-        case ASM_OPERAND_MEM:
+        case ASM_OPERAND_FLAG:
+        case ASM_OPERAND_MEM: /* Fall through. */
             /* Output, or memory operand: its address. */
             value = cast_to_type(address_of(p->expr, t), &ul, t);
             break;
@@ -7306,15 +7499,33 @@ static void emit_asm_call(
 
     ast_array_t args = {0};
     vector_push_back(args, sym(ptr, t));
-    vector_push_back(*out, call_of(name, &args, t));
+    if (labels->count == 0) {
+        vector_push_back(*out, call_of(name, &args, t));
+    } else {
+        struct type taken_type = { .dt = D_T_INT };
+        char        taken[64];
+        snprintf(taken, sizeof (taken), "__asm_r%u", tmp_idx);
+        vector_push_back(*out, make_var(taken, &taken_type, call_of(name, &args, t), t));
+        ident_put_typed(taken, IDENT_OBJECT, &taken_type);
 
-    /* void __fcc_asm_<unit>_<N>(char *slots); */
+        vector_foreach(*labels, i) {
+            ast_array_t body = {0};
+            vector_push_back(body, make_goto(vector_at(*labels, i), t));
+            vector_push_back(*out, ast_if_init(
+                bin(TOK_EQ, sym(taken, t), int_lit((int64_t) i + 1, t), t),
+                make_compound(&body, t), NULL, t->line_no, t->col_no
+            ));
+        }
+    }
+    weak_free(label_names);
+
+    /* int __fcc_asm_<unit>_<N>(char *slots); */
     struct token      pn     = *t;
     struct ast_node **params = weak_calloc(1, sizeof (struct ast_node *));
     pn.data = "slots";
     params[0] = make_decl(&cp, &pn, NULL, NULL, t->line_no, t->col_no);
     vector_push_back(hoisted_protos, ast_fn_decl_init(
-        D_T_VOID, 0, strdup(name),
+        labels->count > 0 ? D_T_INT : D_T_VOID, 0, strdup(name),
         ast_compound_init(1, params, t->line_no, t->col_no),
         NULL, t->line_no, t->col_no
     ));
@@ -7337,17 +7548,15 @@ static void parse_asm_stmt(ast_array_t *out)
 {
     struct token *t       = peek_next();
     asm_parsed_t  ops     = {0};
-    char          text[1024] = {0};
     char          clobbers[256] = {0};
+    asm_labels_t  labels  = {0};
 
     while (is(TOK_VOLATILE) || is(TOK_INLINE) || is(TOK_GOTO)) {
         peek_next();
     }
 
     require_char('(');
-    while (is(TOK_STRING_LITERAL)) {
-        asm_string_append(text, sizeof (text), peek_next());
-    }
+    char *text = parse_asm_template();
 
     if (accept_char(':')) {
         parse_asm_operands(&ops, /*output=*/1);
@@ -7368,7 +7577,9 @@ static void parse_asm_stmt(ast_array_t *out)
             }
             /* Labels of `asm goto`. */
             if (accept_char(':')) {
-                parse_error_unsupported(t, "Labels of `asm goto`");
+                do {
+                    vector_push_back(labels, require_token(TOK_SYMBOL));
+                } while (accept(TOK_COMMA));
             }
         }
     }
@@ -7378,8 +7589,10 @@ static void parse_asm_stmt(ast_array_t *out)
     enum asm_kind kind = asm_template_kind(text);
 
     if (kind == ASM_UNKNOWN) {
-        emit_asm_call(out, t, text, &ops, clobbers);
+        emit_asm_call(out, t, text, &ops, clobbers, &labels);
         vector_free(ops);
+        vector_free(labels);
+        weak_free(text);
         return;
     }
 
@@ -7394,12 +7607,29 @@ static void parse_asm_stmt(ast_array_t *out)
         vector_push_back(*out, p->expr);
     }
     vector_free(ops);
+    vector_free(labels);
+    weak_free(text);
 
     if (kind == ASM_FENCE) {
         ast_array_t args = {0};
         vector_push_back(args, int_lit(5 /* __ATOMIC_SEQ_CST */, t));
         vector_push_back(*out, call_of("atomic_thread_fence", &args, t));
     }
+}
+
+/* `goto label;`, which cleans objects not alive at the label. */
+static struct ast_node *make_goto(struct token *label, struct token *t)
+{
+    struct ast_node *jump = ast_goto_init(strdup(label->data), t->line_no, t->col_no);
+
+    vector_push_back(fn_gotos, label);
+    if (cleanups.count > 0) {
+        ast_array_t body = {0};
+        vector_push_back(body, jump);
+        jump = make_compound(&body, t);
+        jump_put(&goto_jumps, label->data, jump, t);
+    }
+    return jump;
 }
 
 static void parse_stmt_inner(ast_array_t *out)
@@ -7464,15 +7694,7 @@ static void parse_stmt_inner(ast_array_t *out)
         peek_next();
         struct token *label = require_token(TOK_SYMBOL);
         require_char(';');
-        vector_push_back(fn_gotos, label);
-        struct ast_node *jump = ast_goto_init(strdup(label->data), t->line_no, t->col_no);
-        if (cleanups.count > 0) {
-            ast_array_t body = {0};
-            vector_push_back(body, jump);
-            jump = make_compound(&body, t);
-            jump_put(&goto_jumps, label->data, jump, t);
-        }
-        vector_push_back(*out, jump);
+        vector_push_back(*out, make_goto(label, t));
         return;
     }
     case TOK_ASM:

@@ -4,7 +4,7 @@ int main() {
     --num;
     char sym = 'a';
     --sym;
-    bool val = true;
+    _Bool val = 1;
     --val;
     return 0;
 }

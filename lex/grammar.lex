@@ -142,7 +142,6 @@ DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
 [uUL]\'([^\'\\\n]|\\.)+\' LEX_CONSUME_WIDE_LITERAL(TOK_WIDE_CHAR_LITERAL)
 
 "auto"                 LEX_CONSUME_WORD(TOK_AUTO)
-"bool"                 LEX_CONSUME_WORD(TOK_BOOL)
 "break"                LEX_CONSUME_WORD(TOK_BREAK)
 "case"                 LEX_CONSUME_WORD(TOK_CASE)
 "char"                 LEX_CONSUME_WORD(TOK_CHAR)
@@ -154,7 +153,6 @@ DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
 "else"                 LEX_CONSUME_WORD(TOK_ELSE)
 "enum"                 LEX_CONSUME_WORD(TOK_ENUM)
 "extern"               LEX_CONSUME_WORD(TOK_EXTERN)
-"false"                LEX_CONSUME_WORD(TOK_FALSE)
 "float"                LEX_CONSUME_WORD(TOK_FLOAT)
 "for"                  LEX_CONSUME_WORD(TOK_FOR)
 "goto"                 LEX_CONSUME_WORD(TOK_GOTO)
@@ -171,7 +169,6 @@ DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
 "static"               LEX_CONSUME_WORD(TOK_STATIC)
 "struct"               LEX_CONSUME_WORD(TOK_STRUCT)
 "switch"               LEX_CONSUME_WORD(TOK_SWITCH)
-"true"                 LEX_CONSUME_WORD(TOK_TRUE)
 "typedef"              LEX_CONSUME_WORD(TOK_TYPEDEF)
 "union"                LEX_CONSUME_WORD(TOK_UNION)
 "unsigned"             LEX_CONSUME_WORD(TOK_UNSIGNED)

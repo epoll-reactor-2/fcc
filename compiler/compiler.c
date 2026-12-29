@@ -549,8 +549,8 @@ static void parse_options(int argc, char *argv[])
         if (is_ignored_option(arg))
             continue;
 
-        error("unrecognized command-line option '%s'", arg);
-        exit(1);
+        warning("unrecognized command-line option '%s'", arg);
+        // exit(1);
     }
 }
 

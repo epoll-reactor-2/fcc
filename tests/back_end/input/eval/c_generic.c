@@ -1,5 +1,5 @@
 //255
-/* _Generic selection by the controlling type. Checks fcc currently fails. */
+/* _Generic selection by the controlling type. */
 int main(void) {
     int r = 0;
     char c = 0;

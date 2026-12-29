@@ -10,10 +10,10 @@
 #include "util/compiler.h"
 
 enum token_type {
-    /** Keywords (C11, 6.4.1). `bool`, `true` and `false`
-        are accepted as keywords as in C23. */
+    /** Keywords (C11, 6.4.1). `bool`, `true` and `false` are
+        ordinary identifiers, macros of <stdbool.h>. */
     TOK_AUTO,
-    TOK_BOOL,                // _Bool, bool
+    TOK_BOOL,                // _Bool
     TOK_BREAK,
     TOK_CASE,
     TOK_CHAR,
@@ -25,7 +25,6 @@ enum token_type {
     TOK_ELSE,
     TOK_ENUM,
     TOK_EXTERN,
-    TOK_FALSE,
     TOK_FLOAT,
     TOK_FOR,
     TOK_GOTO,
@@ -42,7 +41,6 @@ enum token_type {
     TOK_STATIC,
     TOK_STRUCT,
     TOK_SWITCH,
-    TOK_TRUE,
     TOK_TYPEDEF,
     TOK_UNION,
     TOK_UNSIGNED,

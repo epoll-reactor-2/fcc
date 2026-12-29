@@ -37,7 +37,7 @@
 //        VarDecl <line:140, col:5> double `d`
 //          FloatLiteral <line:140, col:16> 2.500000
 //        VarDecl <line:141, col:5> boolean `flag`
-//          BooleanLiteral <line:141, col:18> true
+//          Number <line:141, col:18> 1
 //        ArrayDecl <line:142, col:5> char [8] `p`
 //        VarDecl <line:143, col:5> struct point * `pp`
 //          ImplicitCastExpr <line:143, col:19> -> struct point *
@@ -138,7 +138,7 @@ int f(void) {
     long long ll = 1;
     signed char sc = 'c';
     double d = 2.5;
-    _Bool flag = true;
+    _Bool flag = 1;
     point_t p;
     point_t *pp = &p;
     complex_t z;

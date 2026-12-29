@@ -30,7 +30,9 @@
 enum asm_operand_kind {
     ASM_OPERAND_REG,
     ASM_OPERAND_MEM,
-    ASM_OPERAND_IMM
+    ASM_OPERAND_IMM,
+    /** Output of condition of flags, `=@ccz`. */
+    ASM_OPERAND_FLAG
 };
 
 struct asm_operand {
@@ -51,14 +53,17 @@ enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const);
 
 /** Assembly function `name`, which executes `templ` (AT&T syntax)
     with operands in slots. `clobbers` are comma separated names of
-    registers, which template changes. Returns 0 and fills `err`
-    if statement is not supported. */
+    registers, which template changes. Function returns 0, or number
+    of label of `asm goto` starting from 1, which template jumped
+    to. Returns 0 and fills `err` if statement is not supported. */
 bool asm_thunk_add(
     const char         *name,
     const char         *templ,
     struct asm_operand *ops,
     uint64_t            count,
     const char         *clobbers,
+    const char        **labels,
+    uint64_t            labels_count,
     char               *err,
     size_t              err_size
 );

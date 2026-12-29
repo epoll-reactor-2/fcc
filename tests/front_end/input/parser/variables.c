@@ -9,11 +9,11 @@
 //          ImplicitCastExpr <line:16, col:9> -> float
 //            FloatLiteral <line:16, col:17> 3.141500
 //        VarDecl <line:17, col:3> boolean `good_boolean`
-//          BooleanLiteral <line:17, col:23> true
+//          Number <line:17, col:24> 1
 //        VarDecl <line:18, col:3> boolean `malevolent_boolean`
-//          BooleanLiteral <line:18, col:29> false
+//          Number <line:18, col:30> 0
 void f() {
   float value = 3.1415;
-  bool good_boolean = true;
-  bool malevolent_boolean = false;
+  _Bool good_boolean = 1;
+  _Bool malevolent_boolean = 0;
 }

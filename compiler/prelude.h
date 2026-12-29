@@ -266,10 +266,10 @@ void __atomic_store_2(volatile void *, unsigned short, int);
 void __atomic_store_4(volatile void *, unsigned int,   int);
 void __atomic_store_8(volatile void *, unsigned long,  int);
 
-_Bool __atomic_compare_exchange_1(volatile void *, void *, unsigned char,  bool, int, int);
-_Bool __atomic_compare_exchange_2(volatile void *, void *, unsigned short, bool, int, int);
-_Bool __atomic_compare_exchange_4(volatile void *, void *, unsigned int,   bool, int, int);
-_Bool __atomic_compare_exchange_8(volatile void *, void *, unsigned long,  bool, int, int);
+_Bool __atomic_compare_exchange_1(volatile void *, void *, unsigned char,  _Bool, int, int);
+_Bool __atomic_compare_exchange_2(volatile void *, void *, unsigned short, _Bool, int, int);
+_Bool __atomic_compare_exchange_4(volatile void *, void *, unsigned int,   _Bool, int, int);
+_Bool __atomic_compare_exchange_8(volatile void *, void *, unsigned long,  _Bool, int, int);
 
 #define __FCC_ATOMIC_RMW(op)                                                    \
     unsigned char  op##_1(volatile void *, unsigned char,  int);                \

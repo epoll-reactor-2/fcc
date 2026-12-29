@@ -8,6 +8,6 @@
 //        ReturnStmt
 //          ImplicitCastExpr -> boolean
 //            Number 1
-bool g() {
+_Bool g() {
     return 1;
 }

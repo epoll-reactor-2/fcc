@@ -11,7 +11,7 @@ const char *tok_to_string(enum token_type t)
 {
     switch (t) {
     case TOK_AUTO:                   return "auto";
-    case TOK_BOOL:                   return "bool";
+    case TOK_BOOL:                   return "_Bool";
     case TOK_BREAK:                  return "break";
     case TOK_CASE:                   return "case";
     case TOK_CHAR:                   return "char";
@@ -23,7 +23,6 @@ const char *tok_to_string(enum token_type t)
     case TOK_ELSE:                   return "else";
     case TOK_ENUM:                   return "enum";
     case TOK_EXTERN:                 return "extern";
-    case TOK_FALSE:                  return "false";
     case TOK_FLOAT:                  return "float";
     case TOK_FOR:                    return "for";
     case TOK_GOTO:                   return "goto";
@@ -40,7 +39,6 @@ const char *tok_to_string(enum token_type t)
     case TOK_STATIC:                 return "static";
     case TOK_STRUCT:                 return "struct";
     case TOK_SWITCH:                 return "switch";
-    case TOK_TRUE:                   return "true";
     case TOK_TYPEDEF:                return "typedef";
     case TOK_UNION:                  return "union";
     case TOK_UNSIGNED:               return "unsigned";

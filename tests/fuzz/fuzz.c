@@ -92,7 +92,7 @@ struct random_type data_types[] = {
     { D_T_INT, "int" },
     { D_T_FLOAT, "float" },
     { D_T_CHAR, "char" },
-    { D_T_BOOL, "bool" }
+    { D_T_BOOL, "_Bool" }
 };
 
 const char letters_set[] = {
@@ -279,7 +279,7 @@ void emit_bin(FILE *s, enum data_type dt)
         emit_bin_char(s);
         break;
     case D_T_BOOL:
-        fprintf(s, "%s", rand() % 2 ? "true" : "false");
+        fprintf(s, "%s", rand() % 2 ? "1" : "0");
         break;
     default:
         break;
