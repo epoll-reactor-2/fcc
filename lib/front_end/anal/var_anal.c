@@ -111,6 +111,9 @@ static void add_use(struct ast_node *ast, bool is_write)
     }
     case AST_SYMBOL: {
         struct ast_sym *sym = ast->ast;
+        /* Local of statement expression, whose scope is ended. */
+        if (!ast_storage_lookup(&storage, sym->value))
+            break;
         usage_add_fun(&storage, sym->value);
         break;
     }
@@ -119,6 +122,8 @@ static void add_use(struct ast_node *ast, bool is_write)
         /* Store through pointer `p[i] = v` writes pointed object,
            but reads pointer itself. */
         struct ast_storage_decl *decl = ast_storage_lookup(&storage, access->name);
+        if (!decl)
+            break;
         if (is_write && decl && decl->ast->type != AST_ARRAY_DECL)
             usage_add_fun = ast_storage_add_read_use;
         usage_add_fun(&storage, access->name);
@@ -137,6 +142,8 @@ static void add_use(struct ast_node *ast, bool is_write)
         struct ast_member *member = ast->ast;
         if (member->structure->type == AST_SYMBOL) {
             struct ast_sym *sym = member->structure->ast;
+            if (!ast_storage_lookup(&storage, sym->value))
+                break;
             usage_add_fun(&storage, sym->value);
         }
         /* Otherwise it can be unary statement like
@@ -630,12 +637,15 @@ static void visit_fn_decl(struct ast_node *ast)
        is visible already, its uses must not be lost. */
     if (!prototyped)
         ast_storage_push(&storage, decl->name, ast);
+    /* Parameters may have the name of function. */
+    ast_storage_start_scope(&storage);
     /* Don't just visit compound AST, which creates and terminates scope. */
     struct ast_compound *args = decl->args->ast;
     for (uint64_t i = 0; i < args->size; ++i)
         visit(args->stmts[i]);
     visit(decl->body);
     make_unused_var_analysis();
+    ast_storage_end_scope(&storage);
     ast_storage_end_scope(&storage);
     /* This is to have function outside. */
     if (!prototyped)

@@ -18,6 +18,17 @@ typedef struct __fcc_va_list_tag {
 extern char __fcc_va_regs[176];
 extern char __fcc_va_stack[8];
 
+/* Return address of current function. Addresses of outer ones are
+   not known without frame pointers, they are 0, as GCC allows. */
+extern char __fcc_ret_addr[8];
+#define __builtin_return_address(level) ((level) == 0 ? *(void **) __fcc_ret_addr : (void *) 0)
+#define __builtin_extract_return_addr(addr) (addr)
+#define __builtin_frob_return_addr(addr)    (addr)
+
+/* Hints. Instruction cache of x86-64 is coherent. */
+#define __builtin_prefetch(addr, ...)       ((void) (addr))
+#define __builtin___clear_cache(from, to)   ((void) (from), (void) (to))
+
 static inline void __fcc_va_start(struct __fcc_va_list_tag *ap, unsigned int gp,
                                   unsigned int fp, void *regs, void *stack)
 {
@@ -81,11 +92,17 @@ static inline void *__fcc_alloca(unsigned long n)
     return malloc(n);
 }
 
-float strtof(const char *s, char **end);
+void free(void *);
 
-static inline float __fcc_atof(const char *s)
+/* Variable length arrays. */
+static inline void *__fcc_vla_alloc(unsigned long n)
 {
-    return strtof(s, 0);
+    return malloc(n ? n : 1);
+}
+
+static inline void __fcc_vla_free(void *array)
+{
+    free(*(void **) array);
 }
 
 static inline int __builtin_ctz(unsigned int x)

@@ -49,6 +49,8 @@ const char *ast_storage_to_string(enum ast_storage_class storage);
     .
    
     \note Cleanup methods for all AST's located in ast_cleanup.c */
+struct sym_attr;
+
 struct ast_node {
     enum ast_type  type;
     void          *ast;
@@ -57,6 +59,9 @@ struct ast_node {
     /** Declaration has __attribute__ ((unused)), so it is
         not reported as unused. */
     bool           attr_unused;
+    /** Attributes of symbol of static local object, which name is
+        known only to IR generator, or NULL. Owned by node. */
+    struct sym_attr *sym_attr;
     /** Expression is operand of `(void)` cast, so its value
         is discarded on purpose. */
     bool           void_cast;

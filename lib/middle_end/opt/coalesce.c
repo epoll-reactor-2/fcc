@@ -12,6 +12,8 @@
 #include "middle_end/ir/ssa.h"
 #include "util/alloc.h"
 #include "util/compiler.h"
+#include "util/hashmap.h"
+#include "util/vector.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -19,16 +21,34 @@
 
 struct coalesce_var {
     struct ir_alloca *alloca;
+    struct ir_node   *stmt;
     bool              param;
     bool              pinned;
 };
 
+typedef vector_t(uint64_t) coalesce_idxs_t;
+
+/* Statements are numbered once, removed ones become NULL. Order of
+   the rest is kept by `next` and `prev`, `count` is the end. */
 struct coalesce_func {
     struct ir_fn_decl   *decl;
     struct ir_node     **stmts;
+    uint64_t            *next;
+    uint64_t            *prev;
+    uint64_t             first;
+    /* Target of jump or condition. */
     uint64_t            *jumps;
-    bool                *target;
+    /* Statements, which jump to the statement. */
+    coalesce_idxs_t     *jumpers;
     uint64_t             count;
+    /* Statements, where variable was used or defined. Some of them
+       may be removed or rewritten since then. */
+    coalesce_idxs_t     *occurs;
+    /* Statements, where variable is live, contain number of the
+       last query. */
+    uint32_t            *live[2];
+    uint32_t             live_query;
+    coalesce_idxs_t      work;
     struct coalesce_var *vars;
     uint64_t             vars_count;
     bool                 supported;
@@ -142,14 +162,33 @@ static bool coalesce_defines(struct ir_node *ir, uint64_t idx)
     return def && def->idx == idx;
 }
 
-static uint64_t coalesce_position(struct coalesce_func *f, struct ir_node *ir)
+struct coalesce_occurrence {
+    uint64_t i;
+};
+
+static void coalesce_occur(struct coalesce_func *f, struct ir_sym *sym, void *arg)
 {
-    for (uint64_t i = 0; i < f->count; ++i) {
-        if (f->stmts[i] == ir) {
-            return i;
-        }
+    uint64_t i = ((struct coalesce_occurrence *) arg)->i;
+
+    if (sym->idx >= f->vars_count) {
+        return;
     }
-    return NONE;
+
+    coalesce_idxs_t *o = &f->occurs[sym->idx];
+    if (o->count == 0 || vector_back(*o) != i) {
+        vector_push_back(*o, i);
+    }
+}
+
+static void coalesce_occurs_add(struct coalesce_func *f, uint64_t i)
+{
+    struct coalesce_occurrence o   = { .i = i };
+    struct ir_sym             *def = coalesce_stmt_def(f->stmts[i]);
+
+    coalesce_stmt_uses(f, f->stmts[i], coalesce_occur, &o);
+    if (def) {
+        coalesce_occur(f, def, &o);
+    }
 }
 
 static void coalesce_var_add(struct coalesce_func *f, struct ir_node *ir, bool param)
@@ -168,6 +207,7 @@ static void coalesce_var_add(struct coalesce_func *f, struct ir_node *ir, bool p
     }
 
     f->vars[alloca->idx].alloca = alloca;
+    f->vars[alloca->idx].stmt   = ir;
     f->vars[alloca->idx].param  = param;
 }
 
@@ -186,38 +226,71 @@ static void coalesce_fn_load(struct coalesce_func *f, struct ir_fn_decl *decl)
         ++f->count;
     }
 
-    f->stmts  = weak_calloc(f->count + 1, sizeof (*f->stmts));
-    f->jumps  = weak_calloc(f->count + 1, sizeof (*f->jumps));
-    f->target = weak_calloc(f->count + 1, sizeof (*f->target));
+    f->stmts   = weak_calloc(f->count + 1, sizeof (*f->stmts));
+    f->next    = weak_calloc(f->count + 1, sizeof (*f->next));
+    f->prev    = weak_calloc(f->count + 1, sizeof (*f->prev));
+    f->jumps   = weak_calloc(f->count + 1, sizeof (*f->jumps));
+    f->jumpers = weak_calloc(f->count + 1, sizeof (*f->jumpers));
+    f->live[0] = weak_calloc(f->count + 1, sizeof (*f->live[0]));
+    f->live[1] = weak_calloc(f->count + 1, sizeof (*f->live[1]));
+    f->occurs  = weak_calloc(f->vars_count + 1, sizeof (*f->occurs));
+
+    hashmap_t positions = {0};
+    hashmap_reset_mixed(&positions, f->count + 1);
 
     uint64_t i = 0;
     for (struct ir_node *it = decl->body; it; it = it->next) {
-        f->stmts[i++] = it;
+        hashmap_put(&positions, (uint64_t) it, i);
+        f->stmts[i] = it;
+        f->next[i]  = i + 1;
+        f->prev[i]  = i == 0 ? NONE : i - 1;
+        ++i;
     }
+    f->prev[f->count] = f->count == 0 ? NONE : f->count - 1;
 
     for (i = 0; i < f->count; ++i) {
-        struct ir_node *it = f->stmts[i];
+        struct ir_node *it     = f->stmts[i];
+        struct ir_node *target = NULL;
 
-        f->jumps[i] = NONE;
         if (it->type == IR_JUMP) {
-            f->jumps[i] = coalesce_position(f, ((struct ir_jump *) it->ir)->target);
+            target = ((struct ir_jump *) it->ir)->target;
         }
         if (it->type == IR_COND) {
-            f->jumps[i] = coalesce_position(f, ((struct ir_cond *) it->ir)->target);
+            target = ((struct ir_cond *) it->ir)->target;
         }
-        if (f->jumps[i] != NONE) {
-            f->target[f->jumps[i]] = 1;
+
+        bool     ok  = 0;
+        uint64_t pos = target ? hashmap_get(&positions, (uint64_t) target, &ok) : 0;
+
+        f->jumps[i] = ok ? pos : NONE;
+        if (ok) {
+            vector_push_back(f->jumpers[pos], i);
         }
 
         coalesce_stmt_uses(f, it, coalesce_pin, NULL);
+        coalesce_occurs_add(f, i);
     }
+
+    hashmap_destroy(&positions);
 }
 
 static void coalesce_fn_free(struct coalesce_func *f)
 {
+    for (uint64_t i = 0; i <= f->count; ++i) {
+        vector_free(f->jumpers[i]);
+    }
+    for (uint64_t i = 0; i <= f->vars_count; ++i) {
+        vector_free(f->occurs[i]);
+    }
+    vector_free(f->work);
     weak_free(f->stmts);
+    weak_free(f->next);
+    weak_free(f->prev);
     weak_free(f->jumps);
-    weak_free(f->target);
+    weak_free(f->jumpers);
+    weak_free(f->live[0]);
+    weak_free(f->live[1]);
+    weak_free(f->occurs);
     weak_free(f->vars);
 }
 
@@ -275,50 +348,64 @@ static uint64_t coalesce_sym_of(struct ir_node *ir)
     return ((struct ir_sym *) ir->ir)->idx;
 }
 
-static bool *coalesce_live_in(struct coalesce_func *f, uint64_t idx)
+/* Does control go to the next statement? */
+static bool coalesce_falls(struct ir_node *ir)
 {
-    bool *in      = weak_calloc(f->count + 1, sizeof (*in));
-    bool  changed = 1;
+    return ir->type != IR_JUMP && ir->type != IR_RET;
+}
 
-    while (changed) {
-        changed = 0;
+static void coalesce_live_push(struct coalesce_func *f, uint32_t *live, uint64_t i)
+{
+    if (live[i] != f->live_query) {
+        live[i] = f->live_query;
+        vector_push_back(f->work, i);
+    }
+}
 
-        for (uint64_t i = f->count; i-- > 0;) {
-            struct ir_node *it  = f->stmts[i];
-            bool            out = 0;
+/* Mark statements, before which variable is live, walking back
+   from its uses. */
+static void coalesce_live_in(struct coalesce_func *f, uint64_t idx, uint32_t *live)
+{
+    vector_clear(f->work);
 
-            if (it->type != IR_JUMP && it->type != IR_RET) {
-                out |= in[i + 1];
-            }
-            if (f->jumps[i] != NONE) {
-                out |= in[f->jumps[i]];
-            }
-
-            bool now = coalesce_uses(f, it, idx) || (out && !coalesce_defines(it, idx));
-
-            changed |= now != in[i];
-            in[i] = now;
+    vector_foreach(f->occurs[idx], k) {
+        uint64_t i = vector_at(f->occurs[idx], k);
+        if (f->stmts[i] && coalesce_uses(f, f->stmts[i], idx)) {
+            coalesce_live_push(f, live, i);
         }
     }
 
-    return in;
+    while (f->work.count > 0) {
+        uint64_t i = vector_back(f->work);
+        uint64_t p = f->prev[i];
+        --f->work.count;
+
+        if (p != NONE && coalesce_falls(f->stmts[p]) && !coalesce_defines(f->stmts[p], idx)) {
+            coalesce_live_push(f, live, p);
+        }
+        vector_foreach(f->jumpers[i], k) {
+            uint64_t j = vector_at(f->jumpers[i], k);
+            if (!coalesce_defines(f->stmts[j], idx)) {
+                coalesce_live_push(f, live, j);
+            }
+        }
+    }
 }
 
-static bool coalesce_live_out(struct coalesce_func *f, const bool *in, uint64_t i)
+static bool coalesce_live_out(struct coalesce_func *f, const uint32_t *live, uint64_t i)
 {
-    struct ir_node *it = f->stmts[i];
-
-    return (it->type != IR_JUMP && it->type != IR_RET && in[i + 1]) ||
-           (f->jumps[i] != NONE && in[f->jumps[i]]);
+    return (coalesce_falls(f->stmts[i]) && live[f->next[i]] == f->live_query) ||
+           (f->jumps[i] != NONE && live[f->jumps[i]] == f->live_query);
 }
 
 /* Is `b` alive when `a` is written? */
-static bool coalesce_clobbers(struct coalesce_func *f, uint64_t a, uint64_t b, bool *in_b)
+static bool coalesce_clobbers(struct coalesce_func *f, uint64_t a, uint64_t b, const uint32_t *live_b)
 {
-    for (uint64_t i = 0; i < f->count; ++i) {
+    vector_foreach(f->occurs[a], k) {
+        uint64_t        i  = vector_at(f->occurs[a], k);
         struct ir_node *it = f->stmts[i];
 
-        if (!coalesce_defines(it, a) || !coalesce_live_out(f, in_b, i)) {
+        if (!it || !coalesce_defines(it, a) || !coalesce_live_out(f, live_b, i)) {
             continue;
         }
 
@@ -334,15 +421,16 @@ static bool coalesce_clobbers(struct coalesce_func *f, uint64_t a, uint64_t b, b
 
 static bool coalesce_interfere(struct coalesce_func *f, uint64_t a, uint64_t b)
 {
-    bool *in_a = coalesce_live_in(f, a);
-    bool *in_b = coalesce_live_in(f, b);
-    bool  res  = coalesce_clobbers(f, a, b, in_b) || coalesce_clobbers(f, b, a, in_a) ||
-                 (f->vars[a].param && in_b[0]) ||
-                 (f->vars[b].param && in_a[0]);
+    uint32_t *live_a = f->live[0];
+    uint32_t *live_b = f->live[1];
 
-    weak_free(in_a);
-    weak_free(in_b);
-    return res;
+    ++f->live_query;
+    coalesce_live_in(f, a, live_a);
+    coalesce_live_in(f, b, live_b);
+
+    return coalesce_clobbers(f, a, b, live_b) || coalesce_clobbers(f, b, a, live_a) ||
+           (f->vars[a].param && live_b[f->first] == f->live_query) ||
+           (f->vars[b].param && live_a[f->first] == f->live_query);
 }
 
 static bool coalesce_is_bool(struct coalesce_func *f, uint64_t idx, int depth)
@@ -353,8 +441,10 @@ static bool coalesce_is_bool(struct coalesce_func *f, uint64_t idx, int depth)
         return 0;
     }
 
-    for (uint64_t i = 0; i < f->count; ++i) {
-        if (!coalesce_defines(f->stmts[i], idx)) {
+    vector_foreach(f->occurs[idx], k) {
+        uint64_t i = vector_at(f->occurs[idx], k);
+
+        if (!f->stmts[i] || !coalesce_defines(f->stmts[i], idx)) {
             continue;
         }
 
@@ -417,9 +507,31 @@ static bool coalesce_simplify_bool(struct coalesce_func *f, struct ir_node *ir)
     return 1;
 }
 
-really_inline static void coalesce_remove(struct ir_fn_decl *decl, struct ir_node *ir)
+static void coalesce_remove(struct coalesce_func *f, uint64_t i)
 {
-    ir_stmt_remove(decl, ir);
+    uint64_t next = f->next[i];
+    uint64_t prev = f->prev[i];
+
+    ir_stmt_remove(f->decl, f->stmts[i]);
+    f->stmts[i] = NULL;
+
+    f->prev[next] = prev;
+    if (prev != NONE) {
+        f->next[prev] = next;
+    } else {
+        f->first = next;
+    }
+
+    /* Jumps land on the next statement, see ir_stmt_remove(). */
+    vector_foreach(f->jumpers[i], k) {
+        uint64_t j = vector_at(f->jumpers[i], k);
+        f->jumps[j] = next == f->count ? NONE : next;
+        if (next != f->count) {
+            vector_push_back(f->jumpers[next], j);
+        }
+    }
+    vector_clear(f->jumpers[i]);
+
     coalesce_changed = 1;
 }
 
@@ -427,9 +539,10 @@ really_inline static void coalesce_remove(struct ir_fn_decl *decl, struct ir_nod
 static bool coalesce_forward(struct coalesce_func *f, uint64_t i)
 {
     struct ir_node *it   = f->stmts[i];
-    struct ir_node *next = i + 1 < f->count ? f->stmts[i + 1] : NULL;
+    uint64_t        n    = f->next[i];
+    struct ir_node *next = n < f->count ? f->stmts[n] : NULL;
 
-    if (!next || !coalesce_stmt_def(it) || !coalesce_stmt_def(next) || f->target[i + 1]) {
+    if (!next || !coalesce_stmt_def(it) || !coalesce_stmt_def(next) || f->jumpers[n].count > 0) {
         return 0;
     }
 
@@ -443,18 +556,18 @@ static bool coalesce_forward(struct coalesce_func *f, uint64_t i)
         return 0;
     }
 
-    bool *in   = coalesce_live_in(f, a);
-    bool  dead = !coalesce_live_out(f, in, i + 1) || coalesce_stmt_def(next)->idx == a;
-    weak_free(in);
+    ++f->live_query;
+    coalesce_live_in(f, a, f->live[0]);
 
-    if (!dead) {
+    if (coalesce_live_out(f, f->live[0], n) && coalesce_stmt_def(next)->idx != a) {
         return 0;
     }
 
     struct ir_node *tmp = copy->body;
     copy->body = def->body;
     def->body  = tmp;
-    coalesce_remove(f->decl, it);
+    coalesce_remove(f, i);
+    coalesce_occurs_add(f, n);
     return 1;
 }
 
@@ -472,8 +585,10 @@ static void coalesce_rename_sym(unused struct coalesce_func *f, struct ir_sym *s
     }
 }
 
-static bool coalesce(struct coalesce_func *f, struct ir_node *ir)
+static bool coalesce(struct coalesce_func *f, uint64_t at)
 {
+    struct ir_node *ir = f->stmts[at];
+
     if (!coalesce_stmt_def(ir)) {
         return 0;
     }
@@ -488,7 +603,7 @@ static bool coalesce(struct coalesce_func *f, struct ir_node *ir)
     uint64_t src = coalesce_sym_of(store->body);
 
     if (dst == src) {
-        coalesce_remove(f->decl, ir);
+        coalesce_remove(f, at);
         return 1;
     }
 
@@ -504,67 +619,80 @@ static bool coalesce(struct coalesce_func *f, struct ir_node *ir)
         .to   = keep_dst ? dst : src
     };
 
-    for (uint64_t i = 0; i < f->count; ++i) {
+    vector_foreach(f->occurs[r.from], k) {
+        uint64_t i = vector_at(f->occurs[r.from], k);
+        if (!f->stmts[i]) {
+            continue;
+        }
+
         struct ir_sym *def = coalesce_stmt_def(f->stmts[i]);
 
+        vector_push_back(f->occurs[r.to], i);
         coalesce_stmt_uses(f, f->stmts[i], coalesce_rename_sym, &r);
         if (def) {
             coalesce_rename_sym(f, def, &r);
         }
     }
 
-    coalesce_remove(f->decl, ir);
+    vector_clear(f->occurs[r.from]);
+    coalesce_remove(f, at);
     return 1;
 }
 
-static bool coalesce_step(struct coalesce_func *f)
+/* One pass over function. After change the previous statement is
+   visited again, others wait for the next pass. */
+static bool coalesce_pass(struct coalesce_func *f)
 {
-    for (uint64_t i = 0; i < f->count; ++i) {
-        if (coalesce_simplify_bool(f, f->stmts[i]) || coalesce_forward(f, i) || coalesce(f, f->stmts[i])) {
-            return 1;
+    bool     changed = 0;
+    uint64_t i       = f->first;
+
+    while (i < f->count) {
+        uint64_t prev = f->prev[i];
+
+        if (coalesce_simplify_bool(f, f->stmts[i])) {
+            coalesce_occurs_add(f, i);
+        } else if (!coalesce_forward(f, i) && !coalesce(f, i)) {
+            i = f->next[i];
+            continue;
         }
+
+        changed = 1;
+        i = prev == NONE ? f->first : prev;
     }
-    return 0;
+
+    return changed;
 }
 
 static void coalesce_allocas_remove(struct coalesce_func *f)
 {
-    for (uint64_t i = 0; i < f->count; ++i) {
-        struct ir_node *it = f->stmts[i];
+    for (uint64_t idx = 0; idx < f->vars_count; ++idx) {
+        struct ir_node *stmt = f->vars[idx].stmt;
+        bool            used = f->vars[idx].param || !stmt;
 
-        if (it->type != IR_ALLOCA) {
-            continue;
-        }
-
-        uint64_t idx  = ((struct ir_alloca *) it->ir)->idx;
-        bool     used = 0;
-
-        for (uint64_t k = 0; k < f->count; ++k) {
-            used |= coalesce_defines(f->stmts[k], idx) || coalesce_uses(f, f->stmts[k], idx);
+        vector_foreach(f->occurs[idx], k) {
+            struct ir_node *it = f->stmts[vector_at(f->occurs[idx], k)];
+            used = used || (it && (coalesce_defines(it, idx) || coalesce_uses(f, it, idx)));
         }
 
         if (!used) {
-            coalesce_remove(f->decl, it);
+            ir_stmt_remove(f->decl, stmt);
+            coalesce_changed = 1;
         }
     }
 }
 
 static void coalesce_fn(struct ir_fn_decl *decl)
 {
-    bool changed = 1;
+    struct coalesce_func f;
 
-    while (changed) {
-        struct coalesce_func f;
+    coalesce_fn_load(&f, decl);
 
-        coalesce_fn_load(&f, decl);
-        changed = f.supported && coalesce_step(&f);
-
-        if (!changed && f.supported) {
-            coalesce_allocas_remove(&f);
-        }
-
-        coalesce_fn_free(&f);
+    if (f.supported) {
+        while (coalesce_pass(&f)) {}
+        coalesce_allocas_remove(&f);
     }
+
+    coalesce_fn_free(&f);
 }
 
 void ir_opt_coalesce(struct ir_unit *ir)

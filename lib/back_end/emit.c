@@ -1396,7 +1396,7 @@ static bool back_end_global_is_local(const char *name)
 
 bool back_end_is_va_object(const char *name)
 {
-    return !strcmp(name, IR_VA_REGS) || !strcmp(name, IR_VA_STACK);
+    return !strcmp(name, IR_VA_REGS) || !strcmp(name, IR_VA_STACK) || !strcmp(name, IR_RET_ADDR);
 }
 
 static void back_end_put_addr(struct ir_addr *addr, int dst)
@@ -1411,6 +1411,12 @@ static void back_end_put_addr(struct ir_addr *addr, int dst)
             dst, back_end_reg_sp,
             back_end_frame_size + back_end_incoming_args_off + back_end_va_named_stack
         );
+        return;
+    }
+
+    /* It is right before arguments passed on stack. */
+    if (!strcmp(addr->name, IR_RET_ADDR)) {
+        back_end_native_addi(dst, back_end_reg_sp, back_end_frame_size + back_end_incoming_args_off - 8);
         return;
     }
 
@@ -2796,9 +2802,12 @@ static void back_end_apply_call_fixups()
 
         back_end_seek_set(f->seek);
 
-        if (!ok && back_end_relocatable) {
+        if (back_end_relocatable) {
             /* Linker puts there the offset of function from
-               the end of instruction: S + A - P, A = -4. */
+               the end of instruction: S + A - P, A = -4. Functions
+               of the unit are called the same way: they may be in
+               different sections, and weak function may be replaced
+               by definition of other unit. */
             struct back_end_reloc r = {
                 .off    = f->seek + back_end_call_rel_off,
                 .addend = -4

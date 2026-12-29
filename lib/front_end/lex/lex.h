@@ -45,6 +45,10 @@ void lex_reset_state();
            of marker itself. */
 wur int lex_line_marker(const char *text);
 
+/** Handle `#pragma pack (...)`, which limits alignment of
+    members of following structures. Other pragmas are ignored. */
+void lex_pragma(const char *text);
+
 /** Name of file with given index, or NULL for the lexed
     file itself (index 0). */
 wur const char *lex_file_name(uint16_t file_idx);

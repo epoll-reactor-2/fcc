@@ -35,6 +35,7 @@ void hashmap_init(hashmap_t *map, uint64_t size)
     map->buckets = (hashmap_bucket_t *) weak_calloc(size, sizeof (hashmap_bucket_t));
     map->capacity = size;
     map->size = 0;
+    map->used = 0;
 }
 
 void hashmap_reset(hashmap_t *map, uint64_t size)
@@ -63,7 +64,10 @@ static void hashmap_resize(hashmap_t *map)
     uint64_t old_capacity = map->capacity;
     hashmap_bucket_t *old_buckets = map->buckets;
 
-    map->capacity *= 2;
+    /* Map full of deleted buckets is only cleaned. */
+    if (map->used >= map->capacity * LOAD_FACTOR / 2) {
+        map->capacity *= 2;
+    }
     map->buckets = (hashmap_bucket_t *) weak_calloc(map->capacity, sizeof (hashmap_bucket_t));
 
     for (uint64_t i = 0; i < map->capacity; i++) {
@@ -73,6 +77,7 @@ static void hashmap_resize(hashmap_t *map)
     }
 
     map->size = 0;
+    map->used = 0;
 
     for (uint64_t i = 0; i < old_capacity; i++) {
         if (old_buckets[i].is_occupied && !old_buckets[i].is_deleted) {
@@ -107,6 +112,7 @@ void hashmap_put(hashmap_t *map, uint64_t key, uint64_t val)
     map->buckets[index].is_occupied = true;
     map->buckets[index].is_deleted = false;
     map->size++;
+    map->used++;
 }
 
 uint64_t hashmap_get(hashmap_t *map, uint64_t key, bool *success)

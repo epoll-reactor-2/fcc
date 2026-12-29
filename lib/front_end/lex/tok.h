@@ -20,6 +20,8 @@ struct token {
     /** Source file of preprocessed input, see lex_file_name().
         0 is the lexed file itself. */
     uint16_t         file_idx;
+    /** Alignment limit set by `#pragma pack`, 0 if there is none. */
+    uint16_t         pack;
 };
 
 wur bool tok_is(const struct token *tok, char symbol);

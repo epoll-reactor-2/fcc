@@ -390,6 +390,9 @@ struct ir_fn_decl {
 #define IR_VA_REGS  "__fcc_va_regs"
 #define IR_VA_STACK "__fcc_va_stack"
 
+/** Place of stack, where return address of function is. */
+#define IR_RET_ADDR "__fcc_ret_addr"
+
 struct ir_fn_call {
     /** Empty for call through pointer to function, then
         the first argument is the called pointer. */

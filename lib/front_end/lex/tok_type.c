@@ -64,6 +64,8 @@ const char *tok_to_string(enum token_type t)
     case TOK_INT_LITERAL:            return "int literal";
     case TOK_FLOAT_LITERAL:          return "float literal";
     case TOK_STRING_LITERAL:         return "string literal";
+    case TOK_WIDE_CHAR_LITERAL:      return "wide char literal";
+    case TOK_WIDE_STRING_LITERAL:    return "wide string literal";
     case TOK_SYMBOL:                 return "symbol";
     case TOK_ASSIGN:                 return "=";
     case TOK_MUL_ASSIGN:             return "*=";

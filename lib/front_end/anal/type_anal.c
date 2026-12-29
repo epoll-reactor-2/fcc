@@ -141,7 +141,14 @@ static bool pointers_compatible(
         return r_indir_lvl > 0;
     if (r_indir_lvl == 1 && r_dt == D_T_VOID)
         return l_indir_lvl > 0;
-    return l_indir_lvl == r_indir_lvl && l_dt == r_dt;
+    if (l_indir_lvl != r_indir_lvl)
+        return 0;
+    /* Pointers to integers, which differ only in signedness, are
+       accepted by GCC (-Wpointer-sign). */
+    return l_dt == r_dt || (
+        data_type_is_integral(l_dt) && data_type_is_integral(r_dt) &&
+        data_type_size[l_dt] == data_type_size[r_dt]
+    );
 }
 
 static void visit_binary_pointer(
@@ -272,9 +279,14 @@ static void visit_binary(struct ast_node *ast)
     }
 }
 
+/* Operand of `&`: &a[N] is address of one past the last element. */
+static struct ast_node *addr_operand;
+
 static void visit_unary(struct ast_node *ast)
 {
     struct ast_unary *stmt = ast->ast;
+    if (stmt->op == TOK_BIT_AND)
+        addr_operand = stmt->operand;
     visit(stmt->operand);
     enum data_type dt = last_dt;
 
@@ -375,16 +387,6 @@ static void visit_array_decl(struct ast_node *ast)
     struct ast_array_decl *decl = ast->ast;
     /* Required to be compound. */
     struct ast_compound *dimensions = decl->arity->ast;
-    for (uint64_t i = 0; i < dimensions->size; ++i) {
-        int32_t num = ( (struct ast_int *) (dimensions->stmts[i]->ast) )->value;
-        if (num == 0)
-            weak_compile_error(
-                ast->line_no,
-                ast->col_no,
-                "Array size cannot be equal '0'"
-            );
-    }
-
     /* Array is converted to pointer to its first element,
        when used as value (C11, 6.3.2.1). */
     ast_storage_push_typed(&storage, decl->name, decl->dt, decl->ptr_depth + dimensions->size, ast);
@@ -393,7 +395,7 @@ static void visit_array_decl(struct ast_node *ast)
 }
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
-static void out_of_range_analysis(struct ast_node *decl_indices_ast, struct ast_node *indices_ast)
+static void out_of_range_analysis(struct ast_node *decl_indices_ast, struct ast_node *indices_ast, bool is_addr)
 {
     struct ast_compound *call_indices = indices_ast->ast;
     struct ast_compound *decl_indices = decl_indices_ast->ast;
@@ -426,7 +428,7 @@ static void out_of_range_analysis(struct ast_node *decl_indices_ast, struct ast_
                 "Array index less than zero"
             );
 
-        if (index >= decl_index)
+        if (index >= decl_index && !(is_addr && index == decl_index))
             weak_compile_error(
                 index_ast->line_no,
                 index_ast->col_no,
@@ -445,7 +447,7 @@ static void visit_array_access(struct ast_node *ast)
 
     if (record->type == AST_ARRAY_DECL) {
         struct ast_array_decl *decl = record->ast;
-        out_of_range_analysis(decl->arity, stmt->indices);
+        out_of_range_analysis(decl->arity, stmt->indices, ast == addr_operand);
         decl_dt = decl->dt;
     } else {
         /* If it is not an array, then obviously variable

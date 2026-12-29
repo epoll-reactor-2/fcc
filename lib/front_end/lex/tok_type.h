@@ -70,6 +70,9 @@ enum token_type {
     TOK_INT_LITERAL,
     TOK_FLOAT_LITERAL,
     TOK_STRING_LITERAL,
+    /** u, U or L literals, prefix is the first character of data. */
+    TOK_WIDE_CHAR_LITERAL,
+    TOK_WIDE_STRING_LITERAL,
     TOK_SYMBOL,
 
     /** Operators. */

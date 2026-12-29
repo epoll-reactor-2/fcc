@@ -22,6 +22,9 @@ typedef struct {
     hashmap_bucket_t* buckets;
     uint64_t          capacity;
     uint64_t          size;
+    /** Occupied buckets, deleted ones are included: they make
+        probe sequences longer until the next rehash. */
+    uint64_t          used;
     /** Bits of key are mixed before they select bucket, see
         hashmap_reset_mixed(). */
     bool              mixed;

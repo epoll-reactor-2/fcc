@@ -707,6 +707,9 @@ void ast_implicit_cast_cleanup(struct ast_implicit_cast *ast)
 void ast_node_cleanup(struct ast_node *ast)
 {
     if (!ast) return;
+    if (ast->sym_attr) {
+        weak_free(ast->sym_attr);
+    }
     switch (ast->type) {
     case AST_CHAR:
         ast_char_cleanup(ast->ast);

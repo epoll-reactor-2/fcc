@@ -130,6 +130,12 @@ enum mode {
 enum input_kind {
     INPUT_C,
     INPUT_PREPROCESSED,
+    /* Header, which is only preprocessed (-E, -M). */
+    INPUT_HEADER,
+    /* Assembler source, which is assembled by system assembler:
+       .s, and .S, which is preprocessed first. */
+    INPUT_ASM,
+    INPUT_ASM_CPP,
     /* Object, archive, shared library, -l and linker options,
        which are passed to linker in order of command line. */
     INPUT_LINK
@@ -146,6 +152,8 @@ static struct {
     enum mode               mode;
     const char             *output;
     str_vector_t            cpp_args;
+    /* Options of assembler, given with -Wa and -Xassembler. */
+    str_vector_t            as_args;
     vector_t(struct input)  inputs;
     bool                    verbose;
     /* Standard input is given without -x, which is allowed
@@ -153,6 +161,10 @@ static struct {
     bool                    stdin_without_lang;
     /* IR optimizations are run for -O1 and higher, as GCC does. */
     bool                    optimize;
+    /* -ffunction-sections, -fdata-sections. */
+    bool                    function_sections;
+    bool                    data_sections;
+    bool                    short_wchar;
     /* Dependency generation (-MD, -MMD) during compilation. */
     bool                    deps;
     bool                    deps_has_file;
@@ -220,6 +232,12 @@ static enum input_kind kind_of_file(const char *path, const char *lang)
         return INPUT_C;
     if (lang && !strcmp(lang, "cpp-output"))
         return INPUT_PREPROCESSED;
+    if (lang && !strcmp(lang, "c-header"))
+        return INPUT_HEADER;
+    if (lang && !strcmp(lang, "assembler"))
+        return INPUT_ASM;
+    if (lang && !strcmp(lang, "assembler-with-cpp"))
+        return INPUT_ASM_CPP;
     if (lang && strcmp(lang, "none"))
         fatal("language %s not recognized", lang);
 
@@ -228,9 +246,11 @@ static enum input_kind kind_of_file(const char *path, const char *lang)
     if (has_suffix(path, ".i"))
         return INPUT_PREPROCESSED;
     if (has_suffix(path, ".h"))
-        fatal("%s: precompiled headers are not supported", path);
-    if (has_suffix(path, ".s") || has_suffix(path, ".S"))
-        fatal("%s: assembler input is not supported", path);
+        return INPUT_HEADER;
+    if (has_suffix(path, ".s"))
+        return INPUT_ASM;
+    if (has_suffix(path, ".S") || has_suffix(path, ".sx"))
+        return INPUT_ASM_CPP;
     if (has_suffix(path, ".cc") || has_suffix(path, ".cpp") || has_suffix(path, ".cxx"))
         fatal("%s: C++ is not supported", path);
 
@@ -260,7 +280,7 @@ static bool is_ignored_option(const char *arg)
         "-w", "-pedantic", "-pedantic-errors", "-pipe", "-ansi"
     };
     static const char *prefixes[] = {
-        "-O", "-g", "-f", "-m", "-Wa,", "-W", "--param="
+        "-O", "-g", "-f", "-m", "-W", "--param="
     };
 
     for (size_t i = 0; i < sizeof (exact) / sizeof (*exact); ++i)
@@ -319,6 +339,7 @@ static void push_stdin(const char *lang)
 }
 
 static void help();
+static int run(str_vector_t *cmd);
 
 static void parse_options(int argc, char *argv[])
 {
@@ -348,8 +369,20 @@ static void parse_options(int argc, char *argv[])
 
         /* Information. */
         if (!strcmp(arg, "--version")) {
-            printf("%s (fcc) %s\n", prog, FCC_VERSION);
+            /* Build systems (Meson) look for the name of the vendor of
+               GCC to find out that command line is compatible with it. */
+            printf("%s (fcc) %s\n"
+                   "Command line is compatible with GCC of Free Software Foundation, Inc.\n",
+                   prog, FCC_VERSION);
             exit(0);
+        }
+        /* Search paths are ones of the linker driver. */
+        if (starts_with(arg, "-print-") || starts_with(arg, "--print-")) {
+            const char  *ld  = getenv("FCC_LD");
+            str_vector_t cmd = {0};
+            vector_push_back(cmd, strdup(ld && *ld ? ld : "cc"));
+            vector_push_back(cmd, strdup(arg));
+            exit(run(&cmd));
         }
         if (!strcmp(arg, "--help")) {
             help();
@@ -366,6 +399,8 @@ static void parse_options(int argc, char *argv[])
         if (!strcmp(arg, "-v")) {
             fprintf(stderr, "%s (fcc) %s\nTarget: %s\n", prog, FCC_VERSION, FCC_MACHINE);
             opts.verbose = 1;
+            /* Preprocessor prints include directories. */
+            push_cpp(arg, NULL);
             continue;
         }
 
@@ -391,7 +426,8 @@ static void parse_options(int argc, char *argv[])
         if (starts_with(arg, "-std=") || !strcmp(arg, "-nostdinc") ||
             !strcmp(arg, "-undef") || !strcmp(arg, "-trigraphs") ||
             !strcmp(arg, "-P") || !strcmp(arg, "-C") || !strcmp(arg, "-CC") ||
-            !strcmp(arg, "-H") || starts_with(arg, "--sysroot")) {
+            !strcmp(arg, "-H") || starts_with(arg, "-d") ||
+            starts_with(arg, "--sysroot")) {
             push_cpp(arg, NULL);
             continue;
         }
@@ -400,17 +436,16 @@ static void parse_options(int argc, char *argv[])
             push_input(INPUT_LINK, arg, NULL);
             continue;
         }
+        /* `cpp` is a driver too: it knows, that -MD in this form has
+           argument, `-Wp,-MD,file`, so options are passed as is. */
         if (starts_with(arg, "-Wp,")) {
-            char *list = strdup(arg + 4);
-            for (char *a = strtok(list, ","); a; a = strtok(NULL, ","))
-                push_cpp(a, NULL);
-            free(list);
+            push_cpp(arg, NULL);
             continue;
         }
         if (!strcmp(arg, "-Xpreprocessor")) {
             if (i + 1 >= argc)
                 fatal("missing argument to '%s'", arg);
-            push_cpp(argv[++i], NULL);
+            push_cpp(arg, argv[++i]);
             continue;
         }
 
@@ -462,7 +497,20 @@ static void parse_options(int argc, char *argv[])
             push_input(INPUT_LINK, arg, NULL);
             continue;
         }
-        if (!strcmp(arg, "-Xassembler") || !strcmp(arg, "--param")) {
+        if (starts_with(arg, "-Wa,")) {
+            char *list = strdup(arg + 4);
+            for (char *a = strtok(list, ","); a; a = strtok(NULL, ","))
+                vector_push_back(opts.as_args, strdup(a));
+            free(list);
+            continue;
+        }
+        if (!strcmp(arg, "-Xassembler")) {
+            if (i + 1 >= argc)
+                fatal("missing argument to '%s'", arg);
+            vector_push_back(opts.as_args, strdup(argv[++i]));
+            continue;
+        }
+        if (!strcmp(arg, "--param")) {
             if (i + 1 >= argc)
                 fatal("missing argument to '%s'", arg);
             ++i;
@@ -479,6 +527,22 @@ static void parse_options(int argc, char *argv[])
            -O3, -Os, -Ofast, -Og enable all of them. */
         if (starts_with(arg, "-O")) {
             opts.optimize = strcmp(arg, "-O0") != 0;
+            continue;
+        }
+
+        if (!strcmp(arg, "-ffunction-sections") || !strcmp(arg, "-fno-function-sections")) {
+            opts.function_sections = !strcmp(arg, "-ffunction-sections");
+            continue;
+        }
+        if (!strcmp(arg, "-fdata-sections") || !strcmp(arg, "-fno-data-sections")) {
+            opts.data_sections = !strcmp(arg, "-fdata-sections");
+            continue;
+        }
+
+        /* Type of wchar_t is known by preprocessor too. */
+        if (!strcmp(arg, "-fshort-wchar") || !strcmp(arg, "-fno-short-wchar")) {
+            opts.short_wchar = !strcmp(arg, "-fshort-wchar");
+            vector_push_back(opts.cpp_args, strdup(arg));
             continue;
         }
 
@@ -576,7 +640,7 @@ static const char *prelude_file()
 /* Run preprocessor on `input`. Result is written to `output`,
    or stdout if it is NULL. `object` is the object file, which
    is made from input, for dependency rules. */
-static void preprocess(const char *input, const char *output, const char *object)
+static void preprocess(enum input_kind kind, const char *input, const char *output, const char *object)
 {
     str_vector_t cmd = {0};
     const char  *cpp = getenv("FCC_CPP");
@@ -616,14 +680,16 @@ static void preprocess(const char *input, const char *output, const char *object
     for (size_t i = 0; i < sizeof (predefined) / sizeof (*predefined); ++i)
         vector_push_back(cmd, strdup(predefined[i]));
 
-    vector_foreach(opts.cpp_args, i)
-        vector_push_back(cmd, strdup(vector_at(opts.cpp_args, i)));
-
-    /* Preprocessed output is for user, not for fcc. */
-    if (opts.mode != MODE_PREPROCESS) {
+    /* Preprocessed output is for user, not for fcc.
+       Prelude goes before files of -include options, which may
+       include system headers. */
+    if (opts.mode != MODE_PREPROCESS && kind != INPUT_ASM_CPP) {
         vector_push_back(cmd, strdup("-include"));
         vector_push_back(cmd, strdup(prelude_file()));
     }
+
+    vector_foreach(opts.cpp_args, i)
+        vector_push_back(cmd, strdup(vector_at(opts.cpp_args, i)));
 
     /* -MD writes dependencies next to the object file and makes
        them about the object file, as GCC does. */
@@ -644,6 +710,10 @@ static void preprocess(const char *input, const char *output, const char *object
         }
     }
 
+    if (kind == INPUT_ASM_CPP) {
+        vector_push_back(cmd, strdup("-x"));
+        vector_push_back(cmd, strdup("assembler-with-cpp"));
+    }
     vector_push_back(cmd, strdup(input));
 
     if (output) {
@@ -692,13 +762,36 @@ static void copy_file(const char *from, const char *to)
         fatal("cannot write %s: %s", to, strerror(errno));
 }
 
+/* Assembler source to object file by the system assembler
+   (`as`, or $FCC_AS). */
+static void assemble(const char *source, const char *object, const str_vector_t *args)
+{
+    const char  *as  = getenv("FCC_AS");
+    str_vector_t cmd = {0};
+
+    vector_push_back(cmd, strdup(as && *as ? as : "as"));
+    vector_push_back(cmd, strdup("--64"));
+    if (args)
+        vector_foreach(*args, i)
+            vector_push_back(cmd, strdup(vector_at(*args, i)));
+    vector_push_back(cmd, strdup(source));
+    vector_push_back(cmd, strdup("-o"));
+    vector_push_back(cmd, strdup(object));
+
+    int rc = run(&cmd);
+    vector_foreach(cmd, i)
+        free(vector_at(cmd, i));
+    vector_free(cmd);
+    if (rc != 0)
+        exit(1);
+}
+
 /* Functions of asm statements with operands (see front_end/parse/
    asm.h) are assembled by the system assembler (`as`, or $FCC_AS)
    and linked into the object by `ld -r`. */
 static void merge_asm(const char *object)
 {
     const char  *text = asm_thunks_text();
-    const char  *as   = getenv("FCC_AS");
     str_vector_t cmd  = {0};
 
     if (!*text)
@@ -712,17 +805,7 @@ static void merge_asm(const char *object)
     if (!f || fputs(text, f) == EOF || fclose(f) != 0)
         fatal("cannot write %s: %s", s_path, strerror(errno));
 
-    vector_push_back(cmd, strdup(as && *as ? as : "as"));
-    vector_push_back(cmd, strdup("--64"));
-    vector_push_back(cmd, strdup(s_path));
-    vector_push_back(cmd, strdup("-o"));
-    vector_push_back(cmd, strdup(o_path));
-    int rc = run(&cmd);
-    vector_foreach(cmd, i)
-        free(vector_at(cmd, i));
-    vector_clear(cmd);
-    if (rc != 0)
-        exit(1);
+    assemble(s_path, o_path, NULL);
 
     vector_push_back(cmd, strdup("ld"));
     vector_push_back(cmd, strdup("-r"));
@@ -730,7 +813,7 @@ static void merge_asm(const char *object)
     vector_push_back(cmd, strdup(o_path));
     vector_push_back(cmd, strdup("-o"));
     vector_push_back(cmd, strdup(merged));
-    rc = run(&cmd);
+    int rc = run(&cmd);
     vector_foreach(cmd, i)
         free(vector_at(cmd, i));
     vector_free(cmd);
@@ -766,7 +849,13 @@ static void compile_object(const char *preprocessed, const char *object)
     struct codegen_output out = {0};
     back_end_init(&out);
     back_end_set_relocatable(1);
+    back_end_set_separate_sections(opts.function_sections, opts.data_sections);
     back_end_gen(&ir);
+    if (opts.mode == MODE_ASSEMBLE) {
+        back_end_emit_asm(&out, object, asm_thunks_text());
+        ir_unit_cleanup(&ir);
+        return;
+    }
     back_end_emit_object(&out, object);
     ir_unit_cleanup(&ir);
     merge_asm(object);
@@ -779,22 +868,24 @@ static char *compile(struct input *in)
     char *object = NULL;
     char *i_path = NULL;
 
-    if (opts.mode == MODE_ASSEMBLE)
-        fatal("-S is not supported, there is no assembly output");
+    if (in->kind == INPUT_HEADER && opts.mode != MODE_PREPROCESS)
+        fatal("%s: precompiled headers are not supported", in->name);
 
     if (opts.mode == MODE_COMPILE)
         object = output_name(in->name, ".o");
+    else if (opts.mode == MODE_ASSEMBLE)
+        object = output_name(in->name, ".s");
     else if (opts.mode == MODE_LINK)
         object = strdup(make_temp(".o"));
 
-    if (in->kind == INPUT_C) {
+    if (in->kind == INPUT_C || in->kind == INPUT_HEADER || in->kind == INPUT_ASM_CPP) {
         if (opts.mode == MODE_PREPROCESS) {
-            preprocess(in->path, opts.output, NULL);
+            preprocess(in->kind, in->path, opts.output, NULL);
             return NULL;
         }
-        i_path = make_temp(".i");
+        i_path = make_temp(in->kind == INPUT_ASM_CPP ? ".s" : ".i");
         /* Dependencies are about the object, which user asked for. */
-        preprocess(in->path, i_path, opts.mode == MODE_COMPILE ? object : NULL);
+        preprocess(in->kind, in->path, i_path, opts.mode != MODE_LINK ? object : NULL);
     } else {
         if (opts.mode == MODE_PREPROCESS) {
             warning("%s: preprocessed input is not preprocessed again", in->path);
@@ -803,9 +894,16 @@ static char *compile(struct input *in)
         i_path = in->path;
     }
 
-    compile_object(i_path, object);
+    if (in->kind == INPUT_ASM || in->kind == INPUT_ASM_CPP) {
+        if (opts.mode == MODE_ASSEMBLE)
+            copy_file(i_path, object);
+        else
+            assemble(i_path, object, &opts.as_args);
+    } else {
+        compile_object(i_path, object);
+    }
 
-    if (opts.mode == MODE_COMPILE) {
+    if (opts.mode != MODE_LINK) {
         free(object);
         return NULL;
     }
@@ -868,8 +966,7 @@ static int driver(int argc, char *argv[])
     atexit(remove_temp_files);
 
     vector_foreach(opts.inputs, i) {
-        enum input_kind k = vector_at(opts.inputs, i).kind;
-        sources += k == INPUT_C || k == INPUT_PREPROCESSED;
+        sources += vector_at(opts.inputs, i).kind != INPUT_LINK;
     }
 
     if (sources == 0 && (opts.mode != MODE_LINK || opts.inputs.count == 0))
@@ -939,6 +1036,7 @@ static tok_array_t *gen_tokens(const char *filename)
 static struct ir_unit gen_ir(const char *filename)
 {
     tok_array_t *tokens = gen_tokens(filename);
+    parse_set_short_wchar(opts.short_wchar);
     struct ast_node *ast = parse(tokens->data, tokens->data + tokens->count);
     tokens_cleanup(tokens);
     return ir_gen(ast);
@@ -1066,7 +1164,7 @@ static void dev_tools(int argc, char *argv[])
     if (!no_cpp && !read_bin_ir) {
         atexit(remove_temp_files);
         input = make_temp(".i");
-        preprocess(source, input, NULL);
+        preprocess(INPUT_C, source, input, NULL);
     }
 
     if (tokens) {
@@ -1083,6 +1181,7 @@ static void dev_tools(int argc, char *argv[])
     if (ast) {
         configure_ast(/*simple=*/ast_simple);
         tok_array_t *tokens = gen_tokens(input);
+        parse_set_short_wchar(opts.short_wchar);
         struct ast_node *ast = parse(tokens->data, tokens->data + tokens->count);
         ast_dump(stdout, ast);
         ast_node_cleanup(ast);
@@ -1148,6 +1247,7 @@ static void help()
         "\n"
         "Options compatible with GCC:\n"
         "  -c                       Compile to object file\n"
+        "  -S                       Compile to assembler source\n"
         "  -E                       Preprocess only\n"
         "  -o <file>                Place the output into <file>\n"
         "  -I <dir>, -D <macro>[=<val>], -U <macro>, -include <file>,\n"
@@ -1157,14 +1257,15 @@ static void help()
         "                           Generate dependencies\n"
         "  -L <dir>, -l <library>, -Wl,<options>, -shared, -static, ...\n"
         "                           Passed to linker\n"
-        "  -x <language>            Language of following inputs (c, cpp-output)\n"
+        "  -x <language>            Language of following inputs (c, cpp-output,\n"
+        "                           c-header, assembler, assembler-with-cpp)\n"
         "  -v, --version, -dumpversion, -dumpmachine\n"
         "\n"
         "  -O0 (default) disables IR optimizations, other -O* enable them.\n"
         "  -W*, -w, -g*, -f*, -m*, -pedantic, -pipe, -static are ignored.\n"
         "\n"
-        "Preprocessor is `cpp` and linker is `cc`, they can be changed with\n"
-        "FCC_CPP and FCC_LD environment variables. Builtins of GCC are defined\n"
+        "Preprocessor is `cpp`, assembler is `as` and linker is `cc`, they can be\n"
+        "changed with FCC_CPP, FCC_AS and FCC_LD environment variables. Builtins of GCC are defined\n"
         "in <bin>/../lib/fcc/prelude.h, included before each file, FCC_PRELUDE\n"
         "changes it.\n"
         "\n"

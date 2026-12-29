@@ -17,6 +17,7 @@
 #include "util/hashmap.h"
 #include "util/unreachable.h"
 #include "util/vector.h"
+#include "util/sym_attr.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,6 +88,8 @@ static bool               ir_value_discarded;
 /* Inside of function definition, declarations of file
    scope define objects with static storage. */
 static bool               ir_in_fn;
+/* Function body is visited, not its arguments. */
+static bool               ir_in_body;
 /* Name of function being generated, for static locals. */
 static const char        *ir_fn_name;
 
@@ -617,6 +620,11 @@ static bool const_addr(struct ast_node *ast, const char **sym, int64_t *addend)
         *addend += bin->op == TOK_PLUS ? off : -off;
         return 1;
     }
+    case AST_CONDITIONAL: {
+        struct ast_conditional *c    = ast->ast;
+        int64_t                 cond = 0;
+        return const_int(c->cond, &cond) && const_addr(cond ? c->lhs : c->rhs, sym, addend);
+    }
     case AST_STRING: {
         struct ast_string *s = ast->ast;
         *sym = global_string(s->value, s->len);
@@ -718,6 +726,9 @@ static void global_init_elem(
     }
 }
 
+/* Attributes of static local, which is being visited. */
+static const struct sym_attr *ir_local_attr;
+
 /* Object with static storage: file scope object, static
    local or extern declaration. */
 static void define_global(
@@ -790,6 +801,19 @@ static void define_global(
         /* Structure is array of bytes, it is aligned as any
            object of its size can be. */
         g->align     = g->size >= 8 ? 8 : (elem > 8 ? 8 : elem);
+
+        if (ir_in_fn && storage == AST_STORAGE_STATIC && ir_local_attr) {
+            sym_attr_put(sym, ir_local_attr);
+        }
+        /* Object in named section is a part of table, which other
+           units add elements to, so it has exact alignment. */
+        const struct sym_attr *attr = sym_attr_get(sym);
+        if (attr && attr->section[0] && attr->type_align > 0) {
+            g->align = attr->type_align;
+        }
+        if (attr && attr->align > g->align) {
+            g->align = attr->align;
+        }
 
         if (body && !g->data) {
             g->data = weak_calloc(1, g->size);
@@ -1436,6 +1460,8 @@ static void visit_for(struct ast_for *ast)
        `continue` jumps to L5, so the increment is not skipped,
        `break` jumps to L7. */
 
+    /* Declaration of the loop is visible only in it. */
+    ir_storage_scope_start();
     ir_meta_is_loop = 1;
     if (ast->init) {
         visit_discarded(ast->init);
@@ -1491,6 +1517,7 @@ static void visit_for(struct ast_for *ast)
 
     insert_last();
     --ir_block_depth;
+    ir_storage_scope_end();
 
     resolve_loop_jumps(&ir_break_stack, breaks_mark, next_instr_idx());
 }
@@ -2216,6 +2243,14 @@ static void visit_member(unused struct ast_member *ast)
 
 static void visit_compound(struct ast_compound *ast)
 {
+    /* Arguments are visible in the body of function, which
+       is the only scope around them. */
+    bool scope = ir_in_fn && ir_in_body;
+
+    if (scope) {
+        ir_storage_scope_start();
+    }
+
     for (uint64_t i = 0; i < ast->size; ++i) {
         struct ast_node *s = ast->stmts[i];
         /* Value of comma operator. */
@@ -2230,6 +2265,10 @@ static void visit_compound(struct ast_compound *ast)
         } else {
             visit_discarded(s);
         }
+    }
+
+    if (scope) {
+        ir_storage_scope_end();
     }
 }
 
@@ -2276,7 +2315,9 @@ static void visit_fn_decl(struct ast_fn_decl *decl)
     ir_fn_ret_dt = decl->data_type;
     ir_fn_ret_ptr = decl->ptr_depth;
 
+    ir_in_body = 0;
     visit(decl->args);
+    ir_in_body = 1;
     struct ir_node *args = ir_first;
 
     ir_first = NULL;
@@ -2470,8 +2511,8 @@ static void visit_node(struct ast_node *ast)
     case AST_STRING:          visit_string(ptr); break;
     case AST_BOOL:            visit_bool(ptr); break;
     case AST_SYMBOL:          visit_sym(ptr); break;
-    case AST_VAR_DECL:        visit_var_decl(ptr); break;
-    case AST_ARRAY_DECL:      visit_array_decl(ptr); break;
+    case AST_VAR_DECL:        ir_local_attr = ast->sym_attr; visit_var_decl(ptr); break;
+    case AST_ARRAY_DECL:      ir_local_attr = ast->sym_attr; visit_array_decl(ptr); break;
     case AST_STRUCT_DECL:     visit_struct_decl(ptr); break;
     case AST_BREAK_STMT:      visit_break(ptr); break;
     case AST_GOTO_STMT:       visit_goto(ptr); break;
@@ -2764,9 +2805,22 @@ static void drop_unused_static_fns()
     vector_t(uint64_t) work = {0};
 
     vector_foreach(ir_fn_decls, i) {
-        if (!((struct ir_fn_decl *) vector_at(ir_fn_decls, i)->ir)->is_static) {
+        struct ir_fn_decl     *decl = vector_at(ir_fn_decls, i)->ir;
+        const struct sym_attr *attr = sym_attr_get(decl->name);
+        if (!decl->is_static || (attr && attr->used)) {
             used[i] = 1;
             vector_push_back(work, i);
+        }
+    }
+
+    /* Function, which has another name. */
+    const char            *alias = NULL;
+    const struct sym_attr *attr  = NULL;
+    for (uint64_t i = 0; (attr = sym_attr_at(i, &alias)); ++i) {
+        int64_t k = attr->alias[0] ? fn_decl_index(attr->alias) : -1;
+        if (k >= 0 && !used[k]) {
+            used[k] = 1;
+            vector_push_back(work, (uint64_t) k);
         }
     }
 

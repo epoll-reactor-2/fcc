@@ -20,11 +20,15 @@
       2: Get variable index (number) by string.
 
     \note
-      1: There is no scope separation as in front-end
-         AST storage, so it does not make sense to go this way
-         since each IR variable is uniquely indexed. */
+      1: Each IR variable is uniquely indexed, scopes only
+         define which one the name means. */
 void ir_storage_init();
 void ir_storage_reset();
+
+/** Names pushed after this call are visible until the end of
+    scope, then names hidden by them are visible again. */
+void ir_storage_scope_start();
+void ir_storage_scope_end();
 
 struct ir_storage_record {
     int32_t         sym_idx;

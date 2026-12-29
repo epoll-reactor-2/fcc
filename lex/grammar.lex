@@ -60,6 +60,19 @@ extern void lex_consume_token(struct token *tok);
     lex_consume_token(&t);                                               \
 } while (0);
 
+/* L"abc" is token with data `Labc`. */
+#define LEX_CONSUME_WIDE_LITERAL(tok_type) do {                          \
+    struct token t = {                                                   \
+        .data    = strdup(yytext + 1),                                   \
+        .type    = tok_type,                                             \
+        .line_no = lex_lineno,                                           \
+        .col_no  = lex_colno                                             \
+    };                                                                   \
+    t.data[0] = yytext[0];                                               \
+    t.data[strlen(t.data) - 1] = '\0';                                   \
+    lex_consume_token(&t);                                               \
+} while (0);
+
 /* Operator can have no data, since all information about it contained
    in type. */
 #define LEX_CONSUME_OPERATOR(tok_type) do {                              \
@@ -108,7 +121,7 @@ DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
 ^[ \t]*"#"[ \t]*("line"[ \t]+)?[0-9]+([ \t]+\"[^\"\n]*\")?[ \t0-9]*  {
                          /* Line marker of preprocessor output. */
                          yylineno = lex_line_marker(yytext); }
-^[ \t]*"#"[ \t]*"pragma".* /* Ignore. */
+^[ \t]*"#"[ \t]*"pragma".* { lex_pragma(yytext); }
 ^[ \t]*("#"|"%:").*    { weak_compile_error(lex_lineno, lex_colno,
                              "Preprocessing directives are not supported, "
                              "use the compiler driver to preprocess"); }
@@ -125,6 +138,8 @@ DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
 
 \"([^\"\\\n]|\\.)*\"   LEX_CONSUME_QUOTED_LITERAL(TOK_STRING_LITERAL)
 \'([^\'\\\n]|\\.)+\'   LEX_CONSUME_QUOTED_LITERAL(TOK_CHAR_LITERAL)
+[uUL]\"([^\"\\\n]|\\.)*\" LEX_CONSUME_WIDE_LITERAL(TOK_WIDE_STRING_LITERAL)
+[uUL]\'([^\'\\\n]|\\.)+\' LEX_CONSUME_WIDE_LITERAL(TOK_WIDE_CHAR_LITERAL)
 
 "auto"                 LEX_CONSUME_WORD(TOK_AUTO)
 "bool"                 LEX_CONSUME_WORD(TOK_BOOL)
@@ -178,7 +193,7 @@ DEC_FLOAT              (({D}+\.{D}*|\.{D}+){E}?|{D}+{E}){FS}?
  /* GNU extensions, which may be used by headers or programs
     regardless of whether compiler pretends to be GCC. */
 ("__attribute"|"__attribute__") LEX_CONSUME_WORD(TOK_ATTRIBUTE)
-("__asm"|"__asm__")    LEX_CONSUME_WORD(TOK_ASM)
+("asm"|"__asm"|"__asm__") LEX_CONSUME_WORD(TOK_ASM)
 "__extension__"        LEX_CONSUME_WORD(TOK_EXTENSION)
 "__builtin_va_list"    LEX_CONSUME_WORD(TOK_BUILTIN_VA_LIST)
 ("__inline"|"__inline__") LEX_CONSUME_WORD(TOK_INLINE)
