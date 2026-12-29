@@ -104,16 +104,18 @@ static void add_use(struct ast_node *ast, bool is_write)
     switch (ast->type) {
     case AST_FUNCTION_CALL: {
         struct ast_fn_call *stmt = ast->ast;
-        if (stmt->callee)
+        if (stmt->callee) {
             break;
+        }
         usage_add_fun(&storage, stmt->name);
         break;
     }
     case AST_SYMBOL: {
         struct ast_sym *sym = ast->ast;
         /* Local of statement expression, whose scope is ended. */
-        if (!ast_storage_lookup(&storage, sym->value))
+        if (!ast_storage_lookup(&storage, sym->value)) {
             break;
+        }
         usage_add_fun(&storage, sym->value);
         break;
     }
@@ -122,10 +124,12 @@ static void add_use(struct ast_node *ast, bool is_write)
         /* Store through pointer `p[i] = v` writes pointed object,
            but reads pointer itself. */
         struct ast_storage_decl *decl = ast_storage_lookup(&storage, access->name);
-        if (!decl)
+        if (!decl) {
             break;
-        if (is_write && decl && decl->ast->type != AST_ARRAY_DECL)
+        }
+        if (is_write && decl && decl->ast->type != AST_ARRAY_DECL) {
             usage_add_fun = ast_storage_add_read_use;
+        }
         usage_add_fun(&storage, access->name);
         break;
     }
@@ -134,16 +138,18 @@ static void add_use(struct ast_node *ast, bool is_write)
         /* Value of `++var` or `var++` (as in `*p++`, `f(i++)`) is
            read of var. Just `var++;` statement is only write. */
         struct ast_unary *unary = ast->ast;
-        if (!is_write && (unary->op == TOK_INC || unary->op == TOK_DEC))
+        if (!is_write && (unary->op == TOK_INC || unary->op == TOK_DEC)) {
             add_use(unary->operand, is_write);
+        }
         break;
     }
     case AST_MEMBER: {
         struct ast_member *member = ast->ast;
         if (member->structure->type == AST_SYMBOL) {
             struct ast_sym *sym = member->structure->ast;
-            if (!ast_storage_lookup(&storage, sym->value))
+            if (!ast_storage_lookup(&storage, sym->value)) {
                 break;
+            }
             usage_add_fun(&storage, sym->value);
         }
         /* Otherwise it can be unary statement like
@@ -166,13 +172,16 @@ static void use_add_write(struct ast_node *ast)
 
 static void uses_mark_top_scope_as_read()
 {
-    for (uint64_t i = 0; i < vector_back(usages).count; ++i)
+    for (uint64_t i = 0; i < vector_back(usages).count; ++i) {
         use_add_read(vector_back(usages).data[i]);
+    }
 }
 
 static void assert_is_declared(const char *name, struct ast_node *loc)
 {
-    if (ast_storage_lookup(&storage, name)) return;
+    if (ast_storage_lookup(&storage, name)) {
+        return;
+    }
     weak_compile_error(
         loc->line_no,
         loc->col_no,
@@ -195,11 +204,18 @@ static void assert_is_not_declared(const char *name, struct ast_node *loc)
 {
     struct ast_storage_decl *decl = ast_storage_lookup(&storage, name);
 
-    if (!decl) return;
+    if (!decl) {
+        return;
+    }
     /* Declaration of outer scope is hidden. */
-    if (decl->depth != storage.scope_depth) return;
+    if (decl->depth != storage.scope_depth) {
+        return;
+    }
     /* Object, which is defined elsewhere, may be declared again. */
-    if (decl_storage(decl->ast) == AST_STORAGE_EXTERN || decl_storage(loc) == AST_STORAGE_EXTERN) return;
+    if (decl_storage(decl->ast) == AST_STORAGE_EXTERN || decl_storage(loc) == AST_STORAGE_EXTERN) {
+        return;
+    }
+
     weak_compile_error(
         loc->line_no,
         loc->col_no,
@@ -215,8 +231,9 @@ static void assert_is_not_declared(const char *name, struct ast_node *loc)
 static const char *enter_decl_file(struct ast_node *decl)
 {
     const char *file = weak_source_filename();
-    if (decl->file)
+    if (decl->file) {
         weak_set_source_filename(decl->file);
+    }
     return file;
 }
 
@@ -229,8 +246,9 @@ void make_unused_var_analysis()
         struct ast_storage_decl *use = set.data[i];
         bool is_func = use->ast->type == AST_FUNCTION_DECL;
         /* __attribute__ ((unused)) */
-        if (use->ast->attr_unused)
+        if (use->ast->attr_unused) {
             continue;
+        }
         if (!is_func && use->read_uses == 0) {
             const char *file = enter_decl_file(use->ast);
             weak_compile_warn(
@@ -270,17 +288,21 @@ void make_unused_var_and_func_analysis()
             /* Prototype is just a declaration, function may
                be used in other translation unit. */
             if (!decl->body || decl->is_inline ||
-                (!ana_whole_program && decl->storage != AST_STORAGE_STATIC))
+                (!ana_whole_program && decl->storage != AST_STORAGE_STATIC)) {
                 continue;
+            }
         }
         /* __attribute__ ((unused)) */
-        if (use->ast->attr_unused)
+        if (use->ast->attr_unused) {
             continue;
+        }
         /* Object may be used in other translation unit. */
-        if (decl_storage(use->ast) == AST_STORAGE_EXTERN)
+        if (decl_storage(use->ast) == AST_STORAGE_EXTERN) {
             continue;
-        if (decl_storage(use->ast) == AST_STORAGE_GLOBAL && !ana_whole_program)
+        }
+        if (decl_storage(use->ast) == AST_STORAGE_GLOBAL && !ana_whole_program) {
             continue;
+        }
         if (!is_main_func && use->read_uses == 0) {
             const char *file = enter_decl_file(use->ast);
             weak_compile_warn(
@@ -307,8 +329,9 @@ static void visit_symbol(struct ast_node *ast)
 
     /* Function designator: function is used. */
     struct ast_storage_decl *decl = ast_storage_lookup(&storage, sym->value);
-    if (decl && decl->ast->type == AST_FUNCTION_DECL)
+    if (decl && decl->ast->type == AST_FUNCTION_DECL) {
         use_add_read(ast);
+    }
 
     collect_ast(ast);
     /* We will decide if there is write use of this statement
@@ -339,8 +362,10 @@ static void visit_array_decl(struct ast_node *ast)
         struct ast_compound *entries = decl->body->ast;
         for (uint64_t i = 0; i < entries->size; ++i) {
             struct ast_node *e = entries->stmts[i];
-            if (e->type == AST_BINARY)
-                visit(((struct ast_binary *) e->ast)->rhs);
+            if (e->type == AST_BINARY) {
+                struct ast_binary *binary = e->ast;
+                visit(binary->rhs);
+            }
         }
     }
 }
@@ -352,10 +377,11 @@ static void visit_binary(struct ast_node *ast)
     visit(stmt->rhs);
 
     /* Only left hand side can be writeable. */
-    if (is_assignment_op(stmt->op))
+    if (is_assignment_op(stmt->op)) {
         use_add_write(stmt->lhs);
-    else
+    } else {
         use_add_read(stmt->lhs);
+    }
     use_add_read(stmt->rhs);
 }
 
@@ -383,12 +409,13 @@ static void visit_unary(struct ast_node *ast)
     is_var |= op->type == AST_PREFIX_UNARY; /* *(*var) */
     /* Pointer to dereference may be any expression. */
     is_var |= stmt->op == TOK_STAR || stmt->op == TOK_BIT_AND;
-    if (!is_var)
+    if (!is_var) {
         weak_compile_error(
             ast->line_no,
             ast->col_no,
             "Variable as argument of unary operator expected"
         );
+    }
 
     switch (stmt->op) {
     case TOK_INC: /* ++var */
@@ -433,8 +460,9 @@ static void visit_if(struct ast_node *ast)
     uses_mark_top_scope_as_read();
     use_end_scope();
     visit(stmt->body);
-    if (stmt->else_body)
+    if (stmt->else_body) {
         visit(stmt->else_body);
+    }
 }
 
 static void visit_conditional(struct ast_node *ast)
@@ -468,16 +496,18 @@ static void visit_for(struct ast_node *ast)
 {
     struct ast_for *stmt = ast->ast;
     ast_storage_start_scope(&storage);
-    if (stmt->init)
+    if (stmt->init) {
         visit(stmt->init);
+    }
     if (stmt->cond) {
         use_start_scope();
         visit(stmt->cond);
         uses_mark_top_scope_as_read();
         use_end_scope();
     }
-    if (stmt->increment)
+    if (stmt->increment) {
         visit(stmt->increment);
+    }
     visit(stmt->body);
     ast_storage_end_scope(&storage);
 }
@@ -538,9 +568,11 @@ static bool has_side_effect(struct ast_node *ast)
     }
     case AST_ARRAY_ACCESS: {
         struct ast_compound *indices = ((struct ast_array_access *) ast->ast)->indices->ast;
-        for (uint64_t i = 0; i < indices->size; ++i)
-            if (has_side_effect(indices->stmts[i]))
+        for (uint64_t i = 0; i < indices->size; ++i) {
+            if (has_side_effect(indices->stmts[i])) {
                 return true;
+            }
+        }
         return false;
     }
     case AST_MEMBER: {
@@ -559,11 +591,14 @@ static bool has_side_effect(struct ast_node *ast)
     }
     case AST_COMPOUND_STMT: {
         struct ast_compound *stmt = ast->ast;
-        if (!stmt->is_comma)
+        if (!stmt->is_comma) {
             return true;
-        for (uint64_t i = 0; i < stmt->size; ++i)
-            if (has_side_effect(stmt->stmts[i]))
+        }
+        for (uint64_t i = 0; i < stmt->size; ++i) {
+            if (has_side_effect(stmt->stmts[i])) {
                 return true;
+            }
+        }
         return false;
     }
     default:
@@ -578,8 +613,9 @@ static void visit_stmt(struct ast_node *ast)
 {
     visit(ast);
 
-    if (ast->void_cast || has_side_effect(ast))
+    if (ast->void_cast || has_side_effect(ast)) {
         return;
+    }
 
     weak_compile_warn(ast->line_no, ast->col_no, "Expression result is unused");
     /* Variable is still used, warn only once. */
@@ -592,10 +628,11 @@ static void visit_compound(struct ast_node *ast)
     ast_storage_start_scope(&storage);
     for (uint64_t i = 0; i < stmt->size; ++i) {
         /* Value of comma expression is its last operand. */
-        if (stmt->is_comma)
+        if (stmt->is_comma) {
             visit(stmt->stmts[i]);
-        else
+        } else {
             visit_stmt(stmt->stmts[i]);
+        }
     }
     make_unused_var_and_func_analysis();
     ast_storage_end_scope(&storage);
@@ -606,8 +643,9 @@ static struct ast_fn_decl *lookup_prototype(const char *name)
 {
     struct ast_storage_decl *decl = ast_storage_lookup(&storage, name);
 
-    if (!decl || decl->ast->type != AST_FUNCTION_DECL)
+    if (!decl || decl->ast->type != AST_FUNCTION_DECL) {
         return NULL;
+    }
 
     return decl->ast->ast;
 }
@@ -646,35 +684,41 @@ static void visit_fn_decl(struct ast_node *ast)
         /* Function may be declared again, also after its
            definition (C11, 6.7.3). */
         struct ast_storage_decl *prev = ast_storage_lookup(&storage, decl->name);
-        if (!prototyped && !(prev && prev->ast->type == AST_FUNCTION_DECL))
+        if (!prototyped && !(prev && prev->ast->type == AST_FUNCTION_DECL)) {
             assert_is_not_declared(decl->name, ast);
+        }
         /* Uses of function are counted by the first declaration. */
-        if (!ast_storage_lookup(&storage, decl->name))
+        if (!ast_storage_lookup(&storage, decl->name)) {
             ast_storage_push(&storage, decl->name, ast);
+        }
         return;
     }
 
-    if (!prototyped)
+    if (!prototyped) {
         assert_is_not_declared(decl->name, ast);
+    }
 
     ast_storage_start_scope(&storage);
     /* This is to have function in recursive calls. Prototype
        is visible already, its uses must not be lost. */
-    if (!prototyped)
+    if (!prototyped) {
         ast_storage_push(&storage, decl->name, ast);
+    }
     /* Parameters may have the name of function. */
     ast_storage_start_scope(&storage);
     /* Don't just visit compound AST, which creates and terminates scope. */
     struct ast_compound *args = decl->args->ast;
-    for (uint64_t i = 0; i < args->size; ++i)
+    for (uint64_t i = 0; i < args->size; ++i) {
         visit(args->stmts[i]);
+    }
     visit(decl->body);
     make_unused_var_analysis();
     ast_storage_end_scope(&storage);
     ast_storage_end_scope(&storage);
     /* This is to have function outside. */
-    if (!prototyped)
+    if (!prototyped) {
         ast_storage_push(&storage, decl->name, ast);
+    }
 }
 
 static void visit_fn_call(struct ast_node *ast)
@@ -703,12 +747,14 @@ static void visit_node(struct ast_node *ast);
 static void visit(struct ast_node *ast)
 {
     const char *file = weak_source_filename();
-    if (ast->file)
+    if (ast->file) {
         weak_set_source_filename(ast->file);
+    }
     visit_node(ast);
     /* (void) a is fictional use of `a`. */
-    if (ast->void_cast)
+    if (ast->void_cast) {
         use_add_read(ast);
+    }
     weak_set_source_filename(file);
 }
 
