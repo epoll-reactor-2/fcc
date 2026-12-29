@@ -85,6 +85,7 @@ static bool correct_bin_ops(enum token_type op, enum data_type t)
     case TOK_OR:
     case TOK_AND: /* Fall through. */
         switch (t) {
+        case D_T_BOOL:
         case D_T_CHAR:
         case D_T_FLOAT:
         case D_T_DOUBLE: /* Fall through. */

@@ -36,7 +36,8 @@ static struct ir_node    *ir_prev;
    So there is a type of last created instruction (if any),
    and mapping between symbol index and type. */
 static enum data_type     ir_last_type;
-static struct type        ir_type_map[65536];
+static struct type       *ir_type_map;
+static uint64_t           ir_type_map_size;
 static uint64_t           ir_type_map_occupied;
 /* Used to count alloca instructions.
    Conditions:
@@ -105,6 +106,21 @@ static vector_t(struct ir_global *)      ir_globals;
 static vector_t(struct ir_gen_global *)  ir_global_names;
 /* Counter of names of string literals and static locals. */
 static uint64_t                          ir_static_idx;
+
+/* Type of variable. Map grows for functions with many variables,
+   returned pointer is valid until the next call. */
+static struct type *ir_type_at(uint64_t idx)
+{
+    if (idx >= ir_type_map_size) {
+        uint64_t size = ir_type_map_size ? ir_type_map_size : 1024;
+        while (size <= idx)
+            size *= 2;
+        ir_type_map = weak_realloc(ir_type_map, size * sizeof (struct type));
+        memset(ir_type_map + ir_type_map_size, 0, (size - ir_type_map_size) * sizeof (struct type));
+        ir_type_map_size = size;
+    }
+    return &ir_type_map[idx];
+}
 
 static void ir_type_map_update_max(uint64_t max)
 {
@@ -217,8 +233,8 @@ static void ir_materialize_last()
     uint64_t        idx   = ir_var_idx++;
     struct ir_node *tmp   = ir_alloca_init(ir_pending_dt, ir_pending_ptr_depth, idx);
 
-    ir_type_map[idx].dt = ir_pending_dt;
-    ir_type_map[idx].ptr_depth = ir_pending_ptr_depth;
+    ir_type_at(idx)->dt = ir_pending_dt;
+    ir_type_at(idx)->ptr_depth = ir_pending_ptr_depth;
     ir_type_map_update_max(idx);
 
     /* Call is numbered when created and shares the number with
@@ -241,11 +257,11 @@ static void store_to_var(uint64_t idx)
 {
     /* Floating point value stored to floating point variable is
        converted by the store. */
-    bool fp = ir_pending_ptr_depth == 0 && ir_type_map[idx].ptr_depth == 0 &&
-              data_type_is_float(ir_pending_dt) && data_type_is_float(ir_type_map[idx].dt);
+    bool fp = ir_pending_ptr_depth == 0 && ir_type_at(idx)->ptr_depth == 0 &&
+              data_type_is_float(ir_pending_dt) && data_type_is_float(ir_type_at(idx)->dt);
 
-    if (ir_pending && !fp && (ir_pending_dt  != ir_type_map[idx].dt ||
-                       ir_pending_ptr_depth != ir_type_map[idx].ptr_depth ||
+    if (ir_pending && !fp && (ir_pending_dt  != ir_type_at(idx)->dt ||
+                       ir_pending_ptr_depth != ir_type_at(idx)->ptr_depth ||
                       (ir_pending_dt  == D_T_STRUCT && ir_pending_ptr_depth == 0))) {
         ir_materialize_last();
     }
@@ -259,7 +275,8 @@ static void reset_fn_state()
 {
     ir_storage_init();
 
-    memset(ir_type_map, 0, sizeof (struct type) * (ir_type_map_occupied + 1));
+    if (ir_type_map)
+        memset(ir_type_map, 0, sizeof (struct type) * (ir_type_map_occupied + 1));
     ir_type_map_occupied = 0;
 
     ir_last_type = D_T_UNKNOWN;
@@ -411,8 +428,8 @@ static uint64_t emit_global_addr(struct ir_gen_global *g)
     uint64_t idx = ir_var_idx++;
 
     ir_last = ir_alloca_init(g->dt, g->ptr_depth + 1, idx);
-    ir_type_map[idx].dt = g->dt;
-    ir_type_map[idx].ptr_depth = g->ptr_depth + 1;
+    ir_type_at(idx)->dt = g->dt;
+    ir_type_at(idx)->ptr_depth = g->ptr_depth + 1;
     ir_type_map_update_max(idx);
     insert_last();
 
@@ -880,7 +897,7 @@ static uint64_t value_ptr_depth(struct ir_node *node)
     }
 
     struct ir_sym *sym = node->ir;
-    uint64_t       pd  = ir_type_map[sym->idx].ptr_depth;
+    uint64_t       pd  = ir_type_at(sym->idx)->ptr_depth;
 
     if (sym->addr_of) {
         return pd + 1;
@@ -1009,7 +1026,7 @@ static void emit_assign(struct ast_binary *ast)
     visit(ast->lhs);
     struct ir_node *lhs = ir_last;
     struct ir_sym  *dst = lhs->ir;
-    visit_expr(stored_value(ast->rhs, ir_type_map[dst->idx].dt, value_ptr_depth(lhs)));
+    visit_expr(stored_value(ast->rhs, ir_type_at(dst->idx)->dt, value_ptr_depth(lhs)));
 
     struct ir_sym *to = lhs->ir;
     if (!to->deref && !to->addr_of) {
@@ -1116,7 +1133,7 @@ static void emit_logical(struct ast_binary *ast, enum token_type op)
     uint64_t idx = ir_var_idx++;
 
     ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, idx);
-    ir_type_map[idx].dt = D_T_INT;
+    ir_type_at(idx)->dt = D_T_INT;
     ir_type_map_update_max(idx);
     insert_last();
 
@@ -1165,7 +1182,7 @@ static void emit_bin(struct ast_binary *ast, enum token_type op)
     } else if (lptr > 0 || rptr > 0) {
         /* Pointer arithmetic gives pointer. */
         struct ir_sym *p = (lptr > 0 ? lhs : rhs)->ir;
-        dt  = ir_type_map[p->idx].dt;
+        dt  = ir_type_at(p->idx)->dt;
         ptr = lptr > 0 ? lptr : rptr;
     }
 
@@ -1701,8 +1718,8 @@ static void visit_conditional(struct ast_conditional *ast)
     visit_expr(ast->lhs);
     alloca->dt = ir_last_type;
     alloca->ptr_depth = ir_pending ? ir_pending_ptr_depth : value_ptr_depth(ir_last);
-    ir_type_map[idx].dt = alloca->dt;
-    ir_type_map[idx].ptr_depth = alloca->ptr_depth;
+    ir_type_at(idx)->dt = alloca->dt;
+    ir_type_at(idx)->ptr_depth = alloca->ptr_depth;
     ir_type_map_update_max(idx);
     store_to_var(idx);
 
@@ -1755,7 +1772,7 @@ static void visit_switch(struct ast_switch *ast)
     bool            wide  = data_type_size[ir_last_type] == 8;
 
     ir_last = ir_alloca_init(ir_last_type, /*ptr_depth=*/0, idx);
-    ir_type_map[idx].dt = ir_last_type;
+    ir_type_at(idx)->dt = ir_last_type;
     ir_type_map_update_max(idx);
     insert_last();
     ir_last = ir_store_sym_init(idx, value);
@@ -1856,7 +1873,7 @@ static void visit_sym(struct ast_sym *ast)
 
     uint64_t idx = name.local->sym_idx;
     ir_last = ir_sym_init(idx);
-    ir_last_type = ir_type_map[idx].dt;
+    ir_last_type = ir_type_at(idx)->dt;
 }
 
 static void visit_unary_arith(enum token_type op, bool postfix, int64_t step)
@@ -1873,8 +1890,9 @@ static void visit_unary_arith(enum token_type op, bool postfix, int64_t step)
         uint64_t depth = value_ptr_depth(sym_node);
         old = ir_var_idx++;
         ir_last = ir_alloca_init(dt, depth, old);
-        ir_type_map[old] = ir_type_map[sym->idx];
-        ir_type_map[old].ptr_depth = depth;
+        struct type t = *ir_type_at(sym->idx);
+        *ir_type_at(old) = t;
+        ir_type_at(old)->ptr_depth = depth;
         ir_type_map_update_max(old);
         insert_last();
         ir_last = ir_store_sym_init(old, sym_reload(sym_node));
@@ -1920,19 +1938,20 @@ static void visit_unary_pointer(enum token_type op, bool immediate)
         /* Value of operand is kept in temporary. */
         uint64_t next_idx = ir_var_idx++;
         uint64_t depth    = value_ptr_depth(sym_node);
-        ir_last = ir_alloca_init(ir_type_map[sym->idx].dt, depth, next_idx);
+        ir_last = ir_alloca_init(ir_type_at(sym->idx)->dt, depth, next_idx);
         insert_last();
         ir_last = ir_store_sym_init(next_idx, sym_node);
         insert_last();
         ir_last = ir_sym_init(next_idx);
-        ir_type_map[next_idx].dt = ir_type_map[sym->idx].dt;
-        ir_type_map[next_idx].ptr_depth = depth;
+        ir_type_at(next_idx)->dt = ir_type_at(sym->idx)->dt;
+        ir_type_at(next_idx)->ptr_depth = depth;
         ir_type_map_update_max(next_idx);
     }
 
     struct ir_sym *new_s = ir_last->ir;
     if (immediate) {
-        ir_type_map[new_s->idx] = ir_type_map[sym->idx];
+        struct type t = *ir_type_at(sym->idx);
+        *ir_type_at(new_s->idx) = t;
         ir_type_map_update_max(new_s->idx);
     }
     new_s->deref   = op == TOK_STAR;
@@ -2033,8 +2052,8 @@ static void emit_var(struct ast_var_decl *ast)
 {
     uint64_t next_idx = ir_var_idx++;
     ir_last = ir_alloca_init(ast->dt, ast->ptr_depth, next_idx);
-    ir_type_map[next_idx].dt = ast->dt;
-    ir_type_map[next_idx].ptr_depth = ast->ptr_depth;
+    ir_type_at(next_idx)->dt = ast->dt;
+    ir_type_at(next_idx)->ptr_depth = ast->ptr_depth;
     ir_type_map_update_max(next_idx);
 
     /* Used as function argument or as function body statement. */
@@ -2112,8 +2131,8 @@ static void visit_array_decl(struct ast_array_decl *ast)
     ir_last = ir_alloca_array_init(elem_dt, lvls, enclosure->size, next_idx);
     insert_last();
     /* Array used as value is pointer to its first element. */
-    ir_type_map[next_idx].dt = ast->dt;
-    ir_type_map[next_idx].ptr_depth = ast->ptr_depth + 1;
+    ir_type_at(next_idx)->dt = ast->dt;
+    ir_type_at(next_idx)->ptr_depth = ast->ptr_depth + 1;
     ir_type_map_update_max(next_idx);
 
     ir_storage_push(ast->name, next_idx, ast->dt, ast->ptr_depth, ir_last);
@@ -2143,7 +2162,7 @@ static void visit_global_access(struct ir_gen_global *g, struct ast_compound *in
         uint64_t off_idx = ir_var_idx++;
 
         ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, off_idx);
-        ir_type_map[off_idx].dt = D_T_INT;
+        ir_type_at(off_idx)->dt = D_T_INT;
         ir_type_map_update_max(off_idx);
         insert_last();
         ir_last = ir_store_sym_init(
@@ -2157,8 +2176,8 @@ static void visit_global_access(struct ir_gen_global *g, struct ast_compound *in
     uint64_t next_idx = ir_var_idx++;
 
     ir_last = ir_alloca_init(g->dt, elem_ptr + 1, next_idx);
-    ir_type_map[next_idx].dt = g->dt;
-    ir_type_map[next_idx].ptr_depth = elem_ptr + 1;
+    ir_type_at(next_idx)->dt = g->dt;
+    ir_type_at(next_idx)->ptr_depth = elem_ptr + 1;
     ir_type_map_update_max(next_idx);
     insert_last();
     ir_last = ir_store_init(ir_sym_init(next_idx), ir_bin_init(TOK_PLUS, base, idx));
@@ -2201,7 +2220,7 @@ static void visit_array_access(struct ast_array_access *ast)
             uint64_t off_idx = ir_var_idx++;
 
             ir_last = ir_alloca_init(D_T_INT, /*ptr_depth=*/0, off_idx);
-            ir_type_map[off_idx].dt = D_T_INT;
+            ir_type_at(off_idx)->dt = D_T_INT;
             ir_type_map_update_max(off_idx);
             insert_last();
             ir_last = ir_store_sym_init(
@@ -2220,8 +2239,8 @@ static void visit_array_access(struct ast_array_access *ast)
             : record->ptr_depth;
 
         ir_last = ir_alloca_init(record->dt, elem_ptr, next_idx);
-        ir_type_map[next_idx].dt = record->dt;
-        ir_type_map[next_idx].ptr_depth = elem_ptr;
+        ir_type_at(next_idx)->dt = record->dt;
+        ir_type_at(next_idx)->ptr_depth = elem_ptr;
         ir_type_map_update_max(next_idx);
         insert_last();
         ir_last = ir_store_init(
@@ -2438,7 +2457,7 @@ static void visit_fn_call(struct ast_fn_call *ast)
         /* `float` variable converted to `double` is passed in
            double precision, through variable of that type. */
         if (ir_last->type == IR_SYM && ir_last_type == D_T_DOUBLE && value_ptr_depth(ir_last) == 0 &&
-            ir_type_map[((struct ir_sym *) ir_last->ir)->idx].dt == D_T_FLOAT) {
+            ir_type_at(((struct ir_sym *) ir_last->ir)->idx)->dt == D_T_FLOAT) {
             ir_set_pending(ir_last, D_T_DOUBLE, 0);
             ir_materialize_last();
         }

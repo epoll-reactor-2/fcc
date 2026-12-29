@@ -926,6 +926,11 @@ static void link_program(str_vector_t *objects)
 
     vector_push_back(cmd, strdup(ld && *ld ? ld : "cc"));
 
+    /* Build systems (CMake) take directories of libraries from
+       verbose output of linker. */
+    if (opts.verbose)
+        vector_push_back(cmd, strdup("-v"));
+
     vector_foreach(opts.inputs, i) {
         struct input *in = &vector_at(opts.inputs, i);
 

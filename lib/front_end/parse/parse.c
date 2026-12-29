@@ -1930,6 +1930,33 @@ static void parse_type_name(struct type *out);
 static struct ast_node *parse_expr();
 static bool expr_type(struct ast_node *ast, struct type *out);
 
+/* Name of function, maybe in parentheses, is not converted to
+   pointer, when it is operand of `sizeof` or `typeof` (C11,
+   6.3.2.1.4).
+
+   \return End of such operand, or NULL if next tokens are not
+           only a name of function. */
+static struct token *fn_name_operand_end()
+{
+    uint32_t depth = 0;
+    while (tok_is(peek_ahead(depth), '(')) {
+        ++depth;
+    }
+
+    struct token *name = peek_ahead(depth);
+    if (name->type != TOK_SYMBOL) {
+        return NULL;
+    }
+    for (uint32_t i = 1; i <= depth; ++i) {
+        if (!tok_is(peek_ahead(depth + i), ')')) {
+            return NULL;
+        }
+    }
+
+    struct ident *id = ident_lookup(name->data);
+    return id && id->kind == IDENT_FUNCTION ? tok_begin + 2 * depth + 1 : NULL;
+}
+
 /* GNU `typeof (expr)` or `typeof (type)`. Expression is not
    evaluated. */
 static void parse_typeof(struct type *out)
@@ -1937,16 +1964,21 @@ static void parse_typeof(struct type *out)
     struct token *t = peek_next();
 
     require_char('(');
+    struct token *fn_end = fn_name_operand_end();
     if (is_decl_start(peek_current())) {
         parse_type_name(out);
     } else {
-        struct ast_node *e = parse_expr();
+        struct ast_node *e     = parse_expr();
+        bool             is_fn = fn_end && tok_begin == fn_end;
         if (!expr_type(e, out)) {
             weak_compile_error(t->line_no, t->col_no, "Cannot take type of expression");
         }
         /* Name is borrowed by expr_type(). */
         out->type_name = out->type_name ? strdup(out->type_name) : NULL;
         ast_node_cleanup(e);
+        if (is_fn && type_is_fn(out)) {
+            out->ptr_depth = 0;
+        }
     }
     require_char(')');
 }
@@ -2904,6 +2936,49 @@ static bool is_wide_init(struct type *t)
            data_type_is_integral(t->dt) && data_type_size[t->dt] == wide_size(peek_current());
 }
 
+/* String literal initializing array of characters may be
+   enclosed in braces (C11, 6.7.9.14):
+
+     char s[] = { "..." };
+
+   \return Whether opening brace of such initializer is taken,
+           see end_braced_string(). */
+static bool accept_braced_string(struct type *t)
+{
+    if (!is_char('{')) {
+        return 0;
+    }
+
+    struct token *str  = peek_ahead(1);
+    bool          wide = str->type == TOK_WIDE_STRING_LITERAL;
+
+    if (wide ? t->ptr_depth > 0 || t->dims_count != 1 || !data_type_is_integral(t->dt)
+             : str->type != TOK_STRING_LITERAL || !type_is_char_array(t)) {
+        return 0;
+    }
+
+    /* Literal may be a part of expression, like { "abc"[0] }. */
+    uint32_t i = 1;
+    while (peek_ahead(i)->type == TOK_STRING_LITERAL || peek_ahead(i)->type == TOK_WIDE_STRING_LITERAL) {
+        ++i;
+    }
+    if (tok_is(peek_ahead(i), ',')) {
+        ++i;
+    }
+    if (!tok_is(peek_ahead(i), '}')) {
+        return 0;
+    }
+
+    require_char('{');
+    return 1;
+}
+
+static void end_braced_string()
+{
+    accept(TOK_COMMA);
+    require_char('}');
+}
+
 static void parse_array_init_values(struct type *t, init_list_t *out)
 {
     struct token *start = peek_current();
@@ -2913,6 +2988,8 @@ static void parse_array_init_values(struct type *t, init_list_t *out)
     if (t->ptr_depth == 0 && t->dt == D_T_STRUCT) {
         parse_error_unsupported(start, "Initializers of structure arrays");
     }
+
+    bool braced = accept_braced_string(t);
 
     if (is_wide_init(t)) {
         uint64_t *chars = NULL;
@@ -2959,6 +3036,10 @@ static void parse_array_init_values(struct type *t, init_list_t *out)
         }
     } else {
         weak_compile_error(start->line_no, start->col_no, "Array initializer must be an initializer list");
+    }
+
+    if (braced) {
+        end_braced_string();
     }
 
     *out = list;
@@ -3142,6 +3223,25 @@ static void init_push(init_items_t *items, uint64_t off, struct type *t, struct 
     vector_push_back(*items, it);
 }
 
+/* Array of characters initialized by string literal. */
+static void init_string(struct type *t, uint64_t off, init_items_t *items, struct ast_node *ast)
+{
+    struct ast_string *str = ast->ast;
+    uint64_t           len = str->len + 1;
+
+    if (t->dims[0] < 0) {
+        t->dims[0] = len;
+    } else if (len > (uint64_t) t->dims[0] + 1) {
+        weak_compile_error(ast->line_no, ast->col_no, "Initializer string is too long");
+    }
+
+    struct type ch = { .dt = t->dt };
+    for (uint64_t i = 0; i < len && i < (uint64_t) t->dims[0]; ++i) {
+        init_push(items, off + i, &ch, ast_char_init(str->value[i], ast->line_no, ast->col_no), 0);
+    }
+    ast_node_cleanup(ast);
+}
+
 /* Leaves of aggregate, taken one by one from enclosing list,
    since braces are omitted (C11, 6.7.9.20).
 
@@ -3160,6 +3260,20 @@ static bool init_elided(struct type *t, uint64_t off, init_items_t *items, struc
         *pre = NULL;
         init_push(items, off, t, value, 0);
         return 1;
+    }
+
+    if (type_is_char_array(t)) {
+        if (!*pre && !*first && is_char(',') && peek_ahead(1)->type == TOK_STRING_LITERAL) {
+            require_char(',');
+            *pre   = parse_assignment();
+            *first = 1;
+        }
+        if (*pre && (*pre)->type == AST_STRING) {
+            init_string(t, off, items, *pre);
+            *pre   = NULL;
+            *first = 0;
+            return 1;
+        }
     }
 
     int64_t n = aggr_count(t, peek_current());
@@ -3272,6 +3386,12 @@ static void init_value(struct type *t, uint64_t off, init_items_t *items, struct
         return;
     }
 
+    if (!pre && accept_braced_string(t)) {
+        init_value(t, off, items, NULL);
+        end_braced_string();
+        return;
+    }
+
     if (!pre && is_char('{')) {
         int64_t count = init_list(t, off, items);
         if (t->dims_count > 0 && t->dims[0] < 0) {
@@ -3299,21 +3419,7 @@ static void init_value(struct type *t, uint64_t off, init_items_t *items, struct
     }
 
     if (!pre && type_is_char_array(t) && is(TOK_STRING_LITERAL)) {
-        struct ast_node   *ast = parse_string_literal();
-        struct ast_string *str = ast->ast;
-        uint64_t           len = str->len + 1;
-
-        if (t->dims[0] < 0) {
-            t->dims[0] = len;
-        } else if (len > (uint64_t) t->dims[0] + 1) {
-            weak_compile_error(ast->line_no, ast->col_no, "Initializer string is too long");
-        }
-
-        struct type ch = { .dt = t->dt };
-        for (uint64_t i = 0; i < len && i < (uint64_t) t->dims[0]; ++i) {
-            init_push(items, off + i, &ch, ast_char_init(str->value[i], ast->line_no, ast->col_no), 0);
-        }
-        ast_node_cleanup(ast);
+        init_string(t, off, items, parse_string_literal());
         return;
     }
 
@@ -3575,6 +3681,10 @@ static bool is_plain_array_init(struct type *t)
         struct token *tok = peek_ahead(i);
         if (tok->type == TOK_EOF) {
             return 1;
+        }
+        /* Strings initialize rows, not elements. */
+        if (tok->type == TOK_STRING_LITERAL && t->dims_count > 1 && t->ptr_depth == 0) {
+            return 0;
         }
         if (tok_is(tok, '{')) {
             ++depth;
@@ -4482,6 +4592,7 @@ static struct ast_node *parse_sizeof()
         parse_type_name(&t);
         require_char(')');
     } else {
+        struct token    *fn   = fn_name_operand_end();
         bool             was  = in_sizeof;
         in_sizeof = 1;
         sizeof_array_node = NULL;
@@ -4491,7 +4602,9 @@ static struct ast_node *parse_sizeof()
 
 
         /* Array of structures is not converted to pointer. */
-        if (expr->type == AST_IMPLICIT_CAST) {
+        if (fn && tok_begin == fn && type_is_fn(&t)) {
+            t.ptr_depth = 0;
+        } else if (expr->type == AST_IMPLICIT_CAST && !type_is_fn(&t)) {
             struct ast_implicit_cast *cast = expr->ast;
             if (cast->body->type == AST_SYMBOL && cast->ptr_depth > 0) {
                 ok = expr_type(cast->body, &t);
@@ -4529,7 +4642,8 @@ static struct ast_node *parse_sizeof()
         t.dims_count = 0;
     }
 
-    int32_t size = type_size(&t, start);
+    /* Size of `void` and of function is 1 (GNU). */
+    int32_t size = t.dt == D_T_VOID && !type_is_pointer(&t) ? 1 : type_size(&t, start);
     type_free(&t);
 
     return ast_int_init(size, start->line_no, start->col_no);
@@ -5657,11 +5771,16 @@ static struct ast_node *make_binary(enum token_type op, struct ast_node *l, stru
         bool        lb = expr_type(l, &lt) && type_is_bool(&lt);
         bool        rb = expr_type(r, &rt) && type_is_bool(&rt);
 
-        if (lb != rb) {
+        /* Integer promotion (C11, 6.3.1.1). Comparison of two
+           `bool` does not need it. */
+        bool compare = op == TOK_EQ || op == TOK_NEQ || op == TOK_LT ||
+                       op == TOK_GT || op == TOK_LE  || op == TOK_GE;
+        if (lb != rb || !compare) {
             struct type i = { .dt = D_T_INT };
             if (lb) {
                 l = cast_to_type(l, &i, loc);
-            } else {
+            }
+            if (rb) {
                 r = cast_to_type(r, &i, loc);
             }
         }
@@ -6597,6 +6716,9 @@ struct switch_ctx {
     vector_t(struct case_label) labels;
     /** Some label is inside nested statement. */
     bool               nested;
+    /** Statements before the first label, control gets there only
+        by `goto`. */
+    ast_array_t        entry;
     /** `break` statements of this switch, which are not
         inside loops or other switches. */
     ast_array_t        breaks;
@@ -6759,6 +6881,11 @@ static struct ast_node *lower_switch(struct switch_ctx *sw, struct ast_node *con
     }
     vector_push_back(stmts, ast_goto_init(strdup(dflt ? dflt : end), start->line_no, start->col_no));
 
+    vector_foreach(sw->entry, i) {
+        vector_push_back(stmts, vector_at(sw->entry, i));
+    }
+    vector_free(sw->entry);
+
     /* Labels at top level with their statements. */
     vector_foreach(sw->labels, i) {
         struct case_label *l = &vector_at(sw->labels, i);
@@ -6836,6 +6963,17 @@ static struct ast_node *parse_switch()
 
         if (t->type == TOK_EOF) {
             require_char('}');
+        }
+
+        /* Label, which `goto` goes to. Everything after it is
+           executed. */
+        if (cur < 0 && (sw.entry.count > 0 || (t->type == TOK_SYMBOL && tok_is(peek_ahead(1), ':')))) {
+            sw.nested = 1;
+            ast_array_t entry = sw.entry;
+            sw.entry = (ast_array_t) {0};
+            parse_stmt(&entry);
+            sw.entry = entry;
+            continue;
         }
 
         if (cur < 0) {

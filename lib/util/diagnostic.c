@@ -48,8 +48,17 @@ const char *weak_intern_filename(const char *filename)
     if (!filename)
         return NULL;
 
+    /* AST nodes keep interned names, this is called for each of
+       them. Names are compared only if the pointer is not known. */
+    if (filename == active_filename)
+        return active_filename;
+
     for (uint64_t i = 0; i < interned_count; ++i)
-        if (interned[i] == filename || !strcmp(interned[i], filename))
+        if (interned[i] == filename)
+            return interned[i];
+
+    for (uint64_t i = 0; i < interned_count; ++i)
+        if (!strcmp(interned[i], filename))
             return interned[i];
 
     char **grown = realloc(interned, (interned_count + 1) * sizeof (char *));

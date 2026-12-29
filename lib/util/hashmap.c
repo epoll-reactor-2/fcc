@@ -65,7 +65,7 @@ static void hashmap_resize(hashmap_t *map)
     hashmap_bucket_t *old_buckets = map->buckets;
 
     /* Map full of deleted buckets is only cleaned. */
-    if (map->used >= map->capacity * LOAD_FACTOR / 2) {
+    if (map->size >= map->capacity * LOAD_FACTOR / 2) {
         map->capacity *= 2;
     }
     map->buckets = (hashmap_bucket_t *) weak_calloc(map->capacity, sizeof (hashmap_bucket_t));
@@ -91,7 +91,9 @@ static void hashmap_resize(hashmap_t *map)
 
 void hashmap_put(hashmap_t *map, uint64_t key, uint64_t val)
 {
-    if (map->size >= map->capacity * LOAD_FACTOR) {
+    /* Deleted buckets are counted too: search stops only at a
+       bucket, which was never used. */
+    if (map->used >= map->capacity * LOAD_FACTOR) {
         hashmap_resize(map);
     }
 

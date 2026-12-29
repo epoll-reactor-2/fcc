@@ -228,8 +228,6 @@ static const int back_end_freg_pool[] = {
    resolved inside of program only. */
 #define back_end_call_rel_off           0
 #define back_end_max_float_call_args    8
-#define back_end_max_symbols            65536
-#define back_end_max_instrs             65536
 
 /* Materializing an immediate which does not fit the instruction
    needs a register. `t1` and `t2` are private to this file: they

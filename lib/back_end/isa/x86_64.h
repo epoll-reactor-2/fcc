@@ -665,8 +665,6 @@ static const int x86_64_arg_regs[] = {
 /* Offset of 32-bit relative address in call instruction. */
 #define back_end_call_rel_off           1
 #define back_end_max_float_call_args    8
-#define back_end_max_symbols            65536
-#define back_end_max_instrs             65536
 
 #define back_end_branch_min_off     (-128 + x86_64_test_size + x86_64_jcc_short_size)
 #define back_end_branch_max_off     ( 127 + x86_64_test_size + x86_64_jcc_short_size)

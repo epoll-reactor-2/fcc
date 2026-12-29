@@ -10,6 +10,7 @@
 #include "middle_end/ir/ir.h"
 #include "middle_end/ir/ir_dump.h"
 #include "middle_end/ir/regalloc.h"
+#include "util/alloc.h"
 #include "util/crc32.h"
 #include "util/hashmap.h"
 #include "util/unreachable.h"
@@ -104,16 +105,21 @@ static epi_fixup_vector_t  back_end_epi_fixups;
 static int     back_end_save_off [back_end_reg_pool_size];
 static int     back_end_fsave_off[back_end_freg_pool_size];
 static int     back_end_save_area;
-static int64_t back_end_sym_off  [back_end_max_symbols]; /* Stack offset relative to sp. */
-static int     back_end_sym_bytes[back_end_max_symbols]; /* Size of stored symbols. */
-static bool    back_end_sym_unsigned[back_end_max_symbols]; /* Value is zero-extended. */
-static int     back_end_sym_elem [back_end_max_symbols]; /* Element size of array symbols. */
-static int64_t back_end_sym_array_bytes[back_end_max_symbols]; /* Total size of array symbols. */
+/* Tables indexed by variables and instructions of function are
+   sized for each function, see back_end_reserve_tables(). */
+#define back_end_min_table  65536
+static uint64_t back_end_max_symbols;
+static uint64_t back_end_max_instrs;
+static int64_t *back_end_sym_off; /* Stack offset relative to sp. */
+static int     *back_end_sym_bytes; /* Size of stored symbols. */
+static bool    *back_end_sym_unsigned; /* Value is zero-extended. */
+static int     *back_end_sym_elem; /* Element size of array symbols. */
+static int64_t *back_end_sym_array_bytes; /* Total size of array symbols. */
 /* Variables whose slot the generated code accesses, collected by
    the discovery pass. Later passes give only these a slot. */
-static bool    back_end_slot_used[back_end_max_symbols];
+static bool    *back_end_slot_used;
 static bool    back_end_trim_slots;
-static int64_t back_end_instr_off[back_end_max_instrs];  /* .text offset of each instruction. */
+static int64_t *back_end_instr_off;  /* .text offset of each instruction. */
 static int                        back_end_frame_size;   /* sp-relative size of the current frame. */
 static enum data_type             back_end_fn_ret_type;
 static uint64_t                   back_end_fn_ret_ptr_depth;
@@ -129,9 +135,9 @@ static struct ir_node            *back_end_fn_body;
 static int64_t                    back_end_fn_epilogue;  /* .text offset of the epilogue. */
 static bool                       back_end_fn_has_call;
 static int                        back_end_br_count;
-static bool                       back_end_live      [back_end_max_instrs];
-static bool                       back_end_target    [back_end_max_instrs];
-static bool                       back_end_short_br  [back_end_max_instrs];
+static bool                       *back_end_live;
+static bool                       *back_end_target;
+static bool                       *back_end_short_br;
 
 /**********************************************
  ** Register budget                          **
@@ -172,9 +178,12 @@ struct back_end_flow_node {
 };
 
 static vector_t(struct back_end_flow_node) back_end_flow;
+/* Position in `back_end_flow`, where a jump to each instruction
+   lands, or -1. */
+static int64_t *back_end_flow_pos;
 /* Registers to preserve around the call of each statement, their
    union over the function, and the set of the current statement. */
-static uint64_t back_end_call_live[back_end_max_instrs];
+static uint64_t *back_end_call_live;
 static uint64_t back_end_call_live_any;
 static uint64_t back_end_fn_call_live;
 
@@ -1259,8 +1268,8 @@ static void back_end_put_call(struct ir_fn_call *call)
 
     /* Arguments, which do not fit into registers, are passed
        on stack, the first one at the lowest address. */
-    struct ir_node *stack_args[64];
-    int             stack_argc = 0;
+    static vector_t(struct ir_node *) stack_args;
+    vector_clear(stack_args);
 
     /* Index of argument, variable arguments of float type are
        promoted to double (C11, 6.5.2.2). */
@@ -1271,10 +1280,7 @@ static void back_end_put_call(struct ir_fn_call *call)
 
         if (( is_float && fargc >= back_end_max_float_call_args) ||
             (!is_float && argc  >= back_end_max_call_args)) {
-            if (stack_argc == 64) {
-                weak_fatal_error("Too many arguments to `%s`", call->name);
-            }
-            stack_args[stack_argc++] = arg;
+            vector_push_back(stack_args, arg);
             arg = arg->next;
             continue;
         }
@@ -1326,20 +1332,21 @@ static void back_end_put_call(struct ir_fn_call *call)
     /* Stack arguments are written below the stack pointer, then
        it is moved, so that slots of the frame keep their offsets
        while arguments are computed. */
+    int stack_argc  = (int) stack_args.count;
     int stack_bytes = back_end_align_to_16_bytes(stack_argc * 8);
 
     for (int i = 0; i < stack_argc; ++i) {
-        if (back_end_is_float_expr(stack_args[i])) {
+        if (back_end_is_float_expr(vector_at(stack_args, i))) {
             int tmp = back_end_fpool_reg(0);
-            back_end_put_fexpr(stack_args[i], tmp, 0);
+            back_end_put_fexpr(vector_at(stack_args, i), tmp, 0);
             back_end_put_fstore(tmp, back_end_reg_sp, -stack_bytes + i * 8,
-                                back_end_is_single_expr(stack_args[i]));
+                                back_end_is_single_expr(vector_at(stack_args, i)));
             continue;
         }
-        if (stack_args[i]->type == IR_IMM) {
-            back_end_put_imm(stack_args[i]->ir, back_end_reg_scratch);
+        if (vector_at(stack_args, i)->type == IR_IMM) {
+            back_end_put_imm(vector_at(stack_args, i)->ir, back_end_reg_scratch);
         } else {
-            back_end_put_sym(stack_args[i], back_end_reg_scratch);
+            back_end_put_sym(vector_at(stack_args, i), back_end_reg_scratch);
         }
         back_end_native_sd(back_end_reg_scratch, back_end_reg_sp, -stack_bytes + i * 8);
     }
@@ -1376,9 +1383,28 @@ static void back_end_put_call(struct ir_fn_call *call)
     back_end_reload_pool(/*callee_saved=*/0, back_end_fn_call_live);
 }
 
+/* Indices of globals of the unit by hash of name. */
+static hashmap_t back_end_globals_map;
+
+static void back_end_index_globals()
+{
+    hashmap_reset(&back_end_globals_map, 256);
+    /* The first one of equal hashes stays. */
+    for (uint64_t i = back_end_unit ? back_end_unit->globals_count : 0; i-- > 0;) {
+        hashmap_put(&back_end_globals_map, crc32_string(back_end_unit->globals[i].name), i);
+    }
+}
+
 static struct ir_global *back_end_global(const char *name)
 {
-    for (uint64_t i = 0; back_end_unit && i < back_end_unit->globals_count; ++i) {
+    bool     ok = 0;
+    uint64_t i  = back_end_unit ? hashmap_get(&back_end_globals_map, crc32_string(name), &ok) : 0;
+
+    if (!ok) {
+        return NULL;
+    }
+    /* Next ones are looked through, if hashes collide. */
+    for (; i < back_end_unit->globals_count; ++i) {
         struct ir_global *g = &back_end_unit->globals[i];
         if (!strcmp(g->name, name))
             return g;
@@ -2046,8 +2072,8 @@ static bool back_end_is_nop(struct ir_node *ir)
 static void back_end_analyze(struct ir_fn_decl *fn)
 {
     bool changed = 1;
-    memset(back_end_live,   0, sizeof (back_end_live));
-    memset(back_end_target, 0, sizeof (back_end_target));
+    memset(back_end_live,   0, back_end_max_instrs * sizeof (*back_end_live));
+    memset(back_end_target, 0, back_end_max_instrs * sizeof (*back_end_target));
     while (changed) {
         bool flow = 1;
         changed = 0;
@@ -2194,11 +2220,12 @@ static bool back_end_call_is_plain(struct ir_node *ir)
     }
 }
 
-/* Live set where a jump to `instr_idx` lands, which is the first
-   reload of the statement. */
-static uint64_t back_end_live_at(uint64_t instr_idx)
+/* Jump to statement lands at the first reload of it. */
+static void back_end_find_flow_pos()
 {
     int64_t reload = -1;
+
+    memset(back_end_flow_pos, 0xFF, back_end_max_instrs * sizeof (*back_end_flow_pos));
 
     vector_foreach(back_end_flow, i) {
         struct ir_node *ir = vector_at(back_end_flow, i).node;
@@ -2208,13 +2235,19 @@ static uint64_t back_end_live_at(uint64_t instr_idx)
                 reload = (int64_t) i;
             }
         } else if (ir->type != IR_PUSH) {
-            if (ir->instr_idx == instr_idx) {
-                return vector_at(back_end_flow, reload < 0 ? i : (uint64_t) reload).live_in;
+            if (back_end_flow_pos[ir->instr_idx] < 0) {
+                back_end_flow_pos[ir->instr_idx] = reload < 0 ? (int64_t) i : reload;
             }
             reload = -1;
         }
     }
-    return 0;
+}
+
+/* Live set where a jump to `instr_idx` lands. */
+static uint64_t back_end_live_at(uint64_t instr_idx)
+{
+    int64_t pos = instr_idx < back_end_max_instrs ? back_end_flow_pos[instr_idx] : -1;
+    return pos < 0 ? 0 : vector_at(back_end_flow, pos).live_in;
 }
 
 static uint64_t back_end_live_out(uint64_t i)
@@ -2250,6 +2283,7 @@ static void back_end_analyze_calls(struct ir_fn_decl *fn)
             vector_push_back(back_end_flow, f);
         }
     }
+    back_end_find_flow_pos();
 
     while (changed) {
         changed = 0;
@@ -2265,7 +2299,7 @@ static void back_end_analyze_calls(struct ir_fn_decl *fn)
         }
     }
 
-    memset(back_end_call_live, 0, sizeof (back_end_call_live));
+    memset(back_end_call_live, 0, back_end_max_instrs * sizeof (*back_end_call_live));
     back_end_call_live_any = 0;
 
     vector_foreach(back_end_flow, i) {
@@ -2351,7 +2385,7 @@ static void back_end_put_jmp_kind(struct back_end_jmp_fixup *f, int off)
 
 static bool back_end_is_short_br(int idx)
 {
-    return idx < back_end_max_instrs && back_end_short_br[idx];
+    return (uint64_t) idx < back_end_max_instrs && back_end_short_br[idx];
 }
 
 static void back_end_put_branch(int reg, bool when_zero, struct ir_node *target)
@@ -2444,7 +2478,7 @@ static void back_end_relax()
 {
     vector_foreach(back_end_jmp_fixups, i) {
         struct back_end_jmp_fixup *f = &vector_at(back_end_jmp_fixups, i);
-        if (f->kind != JMP_KIND_BR_FAR || f->br_idx >= back_end_max_instrs) {
+        if (f->kind != JMP_KIND_BR_FAR || (uint64_t) f->br_idx >= back_end_max_instrs) {
             continue;
         }
         if (f->instr_idx >= back_end_max_instrs || back_end_instr_off[f->instr_idx] < 0) {
@@ -2693,12 +2727,12 @@ static void back_end_gen_pass(struct ir_fn_decl *fn)
 {
     uint64_t locals = 0;
     back_end_save_area = back_end_assign_saves();
-    memset(back_end_sym_off,         0xFF, sizeof (back_end_sym_off));
-    memset(back_end_sym_bytes,       0,    sizeof (back_end_sym_bytes));
-    memset(back_end_sym_unsigned,    0,    sizeof (back_end_sym_unsigned));
-    memset(back_end_sym_elem,        0,    sizeof (back_end_sym_elem));
-    memset(back_end_sym_array_bytes, 0,    sizeof (back_end_sym_array_bytes));
-    memset(back_end_instr_off,       0xFF, sizeof (back_end_instr_off));
+    memset(back_end_sym_off,         0xFF, back_end_max_symbols * sizeof (*back_end_sym_off));
+    memset(back_end_sym_bytes,       0,    back_end_max_symbols * sizeof (*back_end_sym_bytes));
+    memset(back_end_sym_unsigned,    0,    back_end_max_symbols * sizeof (*back_end_sym_unsigned));
+    memset(back_end_sym_elem,        0,    back_end_max_symbols * sizeof (*back_end_sym_elem));
+    memset(back_end_sym_array_bytes, 0,    back_end_max_symbols * sizeof (*back_end_sym_array_bytes));
+    memset(back_end_instr_off,       0xFF, back_end_max_instrs * sizeof (*back_end_instr_off));
     locals = back_end_assign_slots(fn);
     back_end_va_regs_off = back_end_save_area + (int) locals;
     if (back_end_fn_variadic) {
@@ -2711,8 +2745,77 @@ static void back_end_gen_pass(struct ir_fn_decl *fn)
     back_end_put_fn_code(fn);
 }
 
+static void *back_end_grow_table(void *table, uint64_t count, uint64_t size)
+{
+    void *grown = weak_realloc(table, count * size);
+    memset(grown, 0, count * size);
+    return grown;
+}
+
+static uint64_t back_end_table_size(uint64_t capacity, uint64_t need)
+{
+    capacity = capacity ? capacity : back_end_min_table;
+    while (capacity < need) {
+        capacity *= 2;
+    }
+    return capacity;
+}
+
+/* Make tables large enough for all variables and instructions
+   of function. */
+static void back_end_reserve_tables(struct ir_fn_decl *fn)
+{
+    static uint64_t symbols_capacity;
+    static uint64_t instrs_capacity;
+    uint64_t        symbols = back_end_min_table;
+    uint64_t        instrs  = back_end_min_table;
+    struct ir_node *lists[] = { fn->args, fn->body };
+
+    for (uint64_t i = 0; i < 2; ++i) {
+        for (struct ir_node *it = lists[i]; it; it = it->next) {
+            uint64_t idx = 0;
+            if (it->type == IR_ALLOCA) {
+                idx = ((struct ir_alloca *) it->ir)->idx;
+            } else if (it->type == IR_ALLOCA_ARRAY) {
+                idx = ((struct ir_alloca_array *) it->ir)->idx;
+            }
+            symbols = idx >= symbols ? idx + 1 : symbols;
+            instrs  = it->instr_idx >= instrs ? it->instr_idx + 1 : instrs;
+        }
+    }
+
+    uint64_t capacity = back_end_table_size(symbols_capacity, symbols);
+    if (capacity > symbols_capacity) {
+#define grow(table) table = back_end_grow_table(table, capacity, sizeof (*table))
+        grow(back_end_sym_off);
+        grow(back_end_sym_bytes);
+        grow(back_end_sym_unsigned);
+        grow(back_end_sym_elem);
+        grow(back_end_sym_array_bytes);
+        grow(back_end_slot_used);
+        symbols_capacity = capacity;
+    }
+
+    capacity = back_end_table_size(instrs_capacity, instrs);
+    if (capacity > instrs_capacity) {
+        grow(back_end_instr_off);
+        grow(back_end_live);
+        grow(back_end_target);
+        grow(back_end_short_br);
+        grow(back_end_call_live);
+        grow(back_end_flow_pos);
+#undef grow
+        instrs_capacity = capacity;
+    }
+
+    back_end_max_symbols = symbols;
+    back_end_max_instrs  = instrs;
+}
+
 static void back_end_put_fn(struct ir_fn_decl *fn)
 {
+    back_end_reserve_tables(fn);
+
     uint64_t off       = back_end_seek();
     uint64_t jmps      = back_end_jmp_fixups.count;
     uint64_t calls     = back_end_call_fixups.count;
@@ -2748,8 +2851,8 @@ static void back_end_put_fn(struct ir_fn_decl *fn)
     back_end_fn_has_call = 0;
     back_end_used_regs_mask = 0;
     back_end_used_fregs_mask = 0;
-    memset(back_end_short_br, 0, sizeof (back_end_short_br));
-    memset(back_end_slot_used, 0, sizeof (back_end_slot_used));
+    memset(back_end_short_br, 0, back_end_max_instrs * sizeof (*back_end_short_br));
+    memset(back_end_slot_used, 0, back_end_max_symbols * sizeof (*back_end_slot_used));
     back_end_trim_slots = 0;
     back_end_gen_pass(fn);
     back_end_trim_slots = 1;
@@ -2921,6 +3024,7 @@ void back_end_gen(struct ir_unit *unit)
     vector_clear(back_end_relocations);
     vector_clear(back_end_addr_fixups);
     back_end_unit = unit;
+    back_end_index_globals();
 
     if (!back_end_relocatable) {
         back_end_emit_sym("_start", 0);
