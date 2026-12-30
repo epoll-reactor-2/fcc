@@ -2310,6 +2310,17 @@ static void visit_array_access(struct ast_array_access *ast)
 static void visit_member(unused struct ast_member *ast)
 {}
 
+static bool is_void_call(struct ast_node *s)
+{
+    if (s->type != AST_FUNCTION_CALL) {
+        return 0;
+    }
+    struct ast_fn_call *call = s->ast;
+    enum data_type      dt   = call->callee ? call->ret_dt : load_return_type(call->name);
+    uint64_t            ptr  = call->callee ? call->ret_ptr_depth : load_return_ptr_depth(call->name);
+    return dt == D_T_VOID && ptr == 0;
+}
+
 static void visit_compound(struct ast_compound *ast)
 {
     /* Arguments are visible in the body of function, which
@@ -2324,7 +2335,17 @@ static void visit_compound(struct ast_compound *ast)
         struct ast_node *s = ast->stmts[i];
         /* Value of comma operator. */
         if (ast->is_comma && i + 1 == ast->size) {
+            if (!is_void_call(s)) {
+                visit(s);
+                break;
+            }
+            /* `(f(), g())`, where `g` returns void, has no value
+               to store. It is a statement, followed by unused 0. */
+            ir_is_global_scope = 1;
             visit(s);
+            ir_is_global_scope = 0;
+            ir_last = ir_imm_int_init(0);
+            ir_last_type = D_T_INT;
             break;
         }
         if (s->type == AST_FUNCTION_CALL) {

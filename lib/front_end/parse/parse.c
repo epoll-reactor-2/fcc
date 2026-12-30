@@ -5199,9 +5199,6 @@ static struct ast_node *parse_indirect_call(struct ast_node *callee, struct toke
     }
 
     fn_type_ret(&fn, &ret);
-    if (type_is_struct_object(&ret)) {
-        parse_error_unsupported(loc, "Structures returned through pointers to functions");
-    }
 
     require_char('(');
     while (!is_char(')')) {
@@ -5220,6 +5217,24 @@ static struct ast_node *parse_indirect_call(struct ast_node *callee, struct toke
         vector_at(args, i) = indirect_arg(vector_at(args, i), named ? &pt : NULL, loc);
     }
 
+    /* Structure is written to temporary, whose address is the
+       hidden first argument, as in direct calls. */
+    char        tmp_name[64] = {0};
+    struct type object       = {0};
+    if (type_is_struct_object(&ret)) {
+        struct token tmp = *loc;
+        snprintf(tmp_name, sizeof (tmp_name), "__result%u", ++tmp_idx);
+        tmp.data = tmp_name;
+        type_copy(&object, &ret);
+        vector_push_back(pending, make_decl(&object, &tmp, NULL, NULL, loc->line_no, loc->col_no));
+        ident_put_typed(tmp_name, IDENT_OBJECT, &object);
+
+        ret.ptr_depth = 1;
+        vector_push_back(args, NULL);
+        memmove(args.data + 1, args.data, (args.count - 1) * sizeof (struct ast_node *));
+        vector_at(args, 0) = cast_to_type(sym(tmp_name, loc), &ret, loc);
+    }
+
     struct ast_node *call = ast_fn_call_init(
         strdup(""),
         ast_compound_init(args.count, args.data, callee->line_no, callee->col_no),
@@ -5234,6 +5249,11 @@ static struct ast_node *parse_indirect_call(struct ast_node *callee, struct toke
     /* Pointer keeps the name of type it points to. */
     if (ret.ptr_depth > 0 && ret.type_name) {
         call = cast_to_type(call, &ret, loc);
+    }
+
+    /* Value is the structure, which pointer is returned. */
+    if (tmp_name[0]) {
+        call = deref(call, loc);
     }
 
     type_free(&ret);
