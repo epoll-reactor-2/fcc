@@ -3915,7 +3915,8 @@ static struct ast_node *parse_static_object(
     }
 
     /* Declaration of array of unknown size, defined elsewhere. */
-    if (t->dims_count > 0 && t->dims[0] < 0) {
+    bool unsized = t->dims_count > 0 && t->dims[0] < 0;
+    if (unsized) {
         if (storage != AST_STORAGE_EXTERN)
             weak_compile_error(d->name->line_no, d->name->col_no, "Array `%s` has unknown size", d->name->data);
         t->dims[0] = 1;
@@ -3928,6 +3929,9 @@ static struct ast_node *parse_static_object(
 
     struct ast_node *decl = make_decl(t, d->name, body, d->dims_loc, spec->line_no, spec->col_no);
     set_storage(decl, storage);
+    if (unsized && decl->type == AST_ARRAY_DECL) {
+        ((struct ast_array_decl *) decl->ast)->unsized = 1;
+    }
 
     struct sym_attr attr = spec->sym;
     sym_attr_merge(&attr, &d->sym);

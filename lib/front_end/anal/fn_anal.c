@@ -22,6 +22,8 @@ static struct {
     uint32_t line_no;
     uint32_t col_no;
     bool     occurred;
+    /* Function calls one, which never returns. */
+    bool     diverges;
 } last_ret = {0};
 
 static fn_storage_t fn_storage;
@@ -128,7 +130,8 @@ static void visit_fn_decl(struct ast_node *ast)
     }
 
     /* Reaching the end of main() returns 0 (C11, 5.1.2.2.3). */
-    if (!last_ret.occurred && !is_void && strcmp(decl->name, "main")) {
+    /* E.g. switch, which only has `default: unreachable()`. */
+    if (!last_ret.occurred && !last_ret.diverges && !is_void && strcmp(decl->name, "main")) {
         fn_anal_storage_reset();
         weak_compile_error(
             ast->line_no, ast->col_no,
@@ -148,6 +151,11 @@ static void visit_fn_call(struct ast_node *ast)
         for (uint64_t i = 0; i < call_args->size; ++i)
             visit(call_args->stmts[i]);
         return;
+    }
+
+    /* __builtin_unreachable() is abort() too. */
+    if (!strcmp(stmt->name, "abort") || !strcmp(stmt->name, "exit")) {
+        last_ret.diverges = true;
     }
 
     struct ast_fn_decl  *fn        = fn_storage_lookup(&fn_storage, stmt->name);

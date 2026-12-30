@@ -396,10 +396,10 @@ static void visit_array_decl(struct ast_node *ast)
 }
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
-static void out_of_range_analysis(struct ast_node *decl_indices_ast, struct ast_node *indices_ast, bool is_addr)
+static void out_of_range_analysis(struct ast_array_decl *decl, struct ast_node *indices_ast, bool is_addr)
 {
     struct ast_compound *call_indices = indices_ast->ast;
-    struct ast_compound *decl_indices = decl_indices_ast->ast;
+    struct ast_compound *decl_indices = decl->arity->ast;
     assert(call_indices->size);
     assert(decl_indices->size);
     if (decl_indices->size < call_indices->size) {
@@ -429,7 +429,7 @@ static void out_of_range_analysis(struct ast_node *decl_indices_ast, struct ast_
                 "Array index less than zero"
             );
 
-        if (index >= decl_index && !(is_addr && index == decl_index))
+        if (index >= decl_index && !(is_addr && index == decl_index) && !(i == 0 && decl->unsized))
             weak_compile_error(
                 index_ast->line_no,
                 index_ast->col_no,
@@ -448,7 +448,7 @@ static void visit_array_access(struct ast_node *ast)
 
     if (record->type == AST_ARRAY_DECL) {
         struct ast_array_decl *decl = record->ast;
-        out_of_range_analysis(decl->arity, stmt->indices, ast == addr_operand);
+        out_of_range_analysis(decl, stmt->indices, ast == addr_operand);
         decl_dt = decl->dt;
     } else {
         /* If it is not an array, then obviously variable

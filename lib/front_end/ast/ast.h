@@ -122,6 +122,10 @@ struct ast_array_decl {
         Represented as ast_compound of ast_int's. */
     struct ast_node *arity;
 
+    /** `extern int a[];`, size of the first dimension is defined
+        elsewhere, the one in `arity` is a placeholder. */
+    bool unsized;
+
     enum ast_storage_class storage;
     /** `_Thread_local` or `__thread` object with static storage. */
     bool is_thread_local;
