@@ -3329,7 +3329,7 @@ static int64_t init_list(struct type *t, uint64_t off, init_items_t *items)
 
         if (is_char('.') || is_char('[')) {
             k = parse_designator(t, loc);
-            if (n >= 0 && k >= n) {
+            if (t->dims_count > 0 && n >= 0 && k >= n) {
                 weak_compile_error(loc->line_no, loc->col_no, "Designator index out of bounds");
             }
             aggr_sub(t, k, &sub, &sub_off, loc);
