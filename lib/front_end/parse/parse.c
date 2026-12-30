@@ -550,6 +550,15 @@ struct member {
     uint64_t     offset;
 };
 
+/* Anonymous structure or union member: range of members of
+   enclosing one, which braced initializer may cover. */
+struct anon_group {
+    uint64_t    first;
+    uint64_t    count;
+    uint64_t    offset;
+    const char *tag;
+};
+
 /* Layout of structure or union (C11, 6.7.2.1). */
 struct tag {
     char                   *name;
@@ -562,6 +571,7 @@ struct tag {
     /* End of the last member in bits, bit-fields share bytes. */
     uint64_t                bits;
     vector_t(struct member) members;
+    vector_t(struct anon_group) anons;
 };
 
 /* Bit-field member has type of its storage unit, which name
@@ -651,6 +661,7 @@ static void tag_reset_members(struct tag *tag)
         type_free(&vector_at(tag->members, i).type);
     }
     vector_free(tag->members);
+    vector_free(tag->anons);
 }
 
 static void tags_free()
@@ -865,6 +876,14 @@ static void tag_add_anonymous(struct tag *tag, struct tag *anon, struct token *l
 {
     uint64_t align  = tag_align(tag, anon->align);
     uint64_t offset = tag->is_union ? 0 : align_up(tag->size, align);
+
+    struct anon_group g = {
+        .first  = tag->members.count,
+        .count  = anon->members.count,
+        .offset = offset,
+        .tag    = anon->name
+    };
+    vector_push_back(tag->anons, g);
 
     vector_foreach(anon->members, i) {
         struct member *am = &vector_at(anon->members, i);
@@ -3410,6 +3429,24 @@ static int64_t parse_designator(struct type *t, struct token *loc)
     return k;
 }
 
+/* Anonymous member of `t`, which starts at member `k`. */
+static struct anon_group *anon_group_at(struct type *t, int64_t k)
+{
+    if (!type_is_struct_object(t)) {
+        return NULL;
+    }
+    struct tag *tag = tag_lookup(t->type_name);
+    if (!tag) {
+        return NULL;
+    }
+    vector_foreach(tag->anons, i) {
+        if ((int64_t) vector_at(tag->anons, i).first == k) {
+            return &vector_at(tag->anons, i);
+        }
+    }
+    return NULL;
+}
+
 /* Elements of braced list. \return Number of elements of array. */
 static int64_t init_list(struct type *t, uint64_t off, init_items_t *items)
 {
@@ -3423,7 +3460,14 @@ static int64_t init_list(struct type *t, uint64_t off, init_items_t *items)
         struct type   sub    = {0};
         uint64_t      sub_off = 0;
 
-        if (is_char('.') || is_char('[')) {
+        struct anon_group *g = is_char('{') ? anon_group_at(t, k) : NULL;
+
+        if (g) {
+            /* `{ .a = 1, { .b = 2 } }`, braces of anonymous member. */
+            struct type anon = { .dt = D_T_STRUCT, .type_name = (char *) g->tag };
+            init_value(&anon, off + g->offset, items, NULL);
+            k = (int64_t) (g->first + g->count) - 1;
+        } else if (is_char('.') || is_char('[')) {
             k = parse_designator(t, loc);
             if (t->dims_count > 0 && n >= 0 && k >= n) {
                 weak_compile_error(loc->line_no, loc->col_no, "Designator index out of bounds");
