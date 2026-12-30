@@ -4459,10 +4459,6 @@ static struct ast_node *make_cast(struct type *t, struct ast_node *operand, stru
 {
     struct type from = {0};
 
-    if (t->dims_count > 0) {
-        weak_compile_error(loc->line_no, loc->col_no, "Cast to array type");
-    }
-
     /* Vector is converted to type of the same size, its bytes are
        not changed (GNU). */
     if (expr_type(operand, &from) && type_is_vector(&from) && !(t->dt == D_T_VOID && t->ptr_depth == 0)) {
@@ -4475,7 +4471,7 @@ static struct ast_node *make_cast(struct type *t, struct ast_node *operand, stru
     if (t->ptr_depth > 0) {
         struct ast_node          *cast = ast_implicit_cast_init(t->dt, operand, loc->line_no, loc->col_no);
         struct ast_implicit_cast *c    = cast->ast;
-        c->ptr_depth = t->ptr_depth;
+        c->ptr_depth = t->ptr_depth + (t->dims_count > 0 ? 1 : 0);
         c->type_name = t->type_name ? strdup(t->type_name) : NULL;
         return cast;
     }

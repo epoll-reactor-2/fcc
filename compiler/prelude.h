@@ -138,11 +138,13 @@ static inline int __builtin_clz(unsigned int x)
 /* GCC >= 7 has _FloatN types built in, glibc headers use them
    in prototypes. There is no binary128 support, so _Float128
    is just named. */
-typedef float           _Float32;
-typedef double          _Float64;
-typedef double          _Float32x;
-typedef long double     _Float64x;
-typedef long double     _Float128;
+typedef float               _Float32;
+typedef double              _Float64;
+typedef double              _Float32x;
+typedef long double         _Float64x;
+typedef long double         _Float128;
+typedef unsigned long long  __uint128_t __attribute__((vector_size(16)));
+typedef long long           __int128_t  __attribute__((vector_size(16)));
 
 static inline unsigned short __builtin_bswap16(unsigned short x)
 {
