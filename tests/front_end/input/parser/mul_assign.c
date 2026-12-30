@@ -32,17 +32,17 @@
 //                Number <line:52, col:14> 2
 //        ReturnStmt <line:55, col:5>
 //          Symbol <line:55, col:12> `s`
-//    FunctionDecl <line:58, col:1>
-//      FunctionDeclRetType <line:58, col:1> int
-//      FunctionDeclName <line:58, col:1> `main`
-//      FunctionDeclArgs <line:58, col:1>
-//      FunctionDeclBody <line:58, col:1>
-//        CompoundStmt <line:58, col:12>
-//          ReturnStmt <line:59, col:5>
-//            FunctionCall <line:59, col:12> `f`
-//              FunctionCallArgs <line:59, col:12>
-//                CompoundStmt <line:59, col:12>
-//                  Number <line:59, col:14> 1000
+//  FunctionDecl <line:58, col:1>
+//    FunctionDeclRetType <line:58, col:1> int
+//    FunctionDeclName <line:58, col:1> `main`
+//    FunctionDeclArgs <line:58, col:1>
+//    FunctionDeclBody <line:58, col:1>
+//      CompoundStmt <line:58, col:12>
+//        ReturnStmt <line:59, col:5>
+//          FunctionCall <line:59, col:12> `f`
+//            FunctionCallArgs <line:59, col:12>
+//              CompoundStmt <line:59, col:12>
+//                Number <line:59, col:14> 1000
 int f(int n) {
     int s = 0;
     int x = 1;

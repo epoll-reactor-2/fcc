@@ -36,8 +36,9 @@ static int32_t visit(FILE *mem, struct ast_node *ast);
 
 static void fprintf_n(FILE *stream, uint32_t count, char c)
 {
-    for (uint32_t i = 0; i < count; ++i)
+    for (uint32_t i = 0; i < count; ++i) {
         fputc(c, stream);
+    }
 }
 
 static void ast_print_indent(FILE *stream)
@@ -54,13 +55,15 @@ static void ast_print_positioned(
 ) {
     ast_print_indent(mem);
 
-    if (config.colored)
+    if (config.colored) {
         fputs(color_purple, mem);
+    }
 
     vfprintf(mem, fmt, list);
 
-    if (config.colored)
+    if (config.colored) {
         fputs(color_end, mem);
+    }
 
     if (!config.omit_pos) {
         fprintf(
@@ -145,16 +148,17 @@ static void fprintf_escaped(FILE *mem, const char *s, uint64_t len)
     for (uint64_t i = 0; i < len; ++i) {
         unsigned char c = s[i];
         switch (c) {
-        case '\n':  fputs("\\n", mem);  break;
-        case '\t':  fputs("\\t", mem);  break;
-        case '\r':  fputs("\\r", mem);  break;
-        case '\0':  fputs("\\0", mem);  break;
+        case '\n': fputs("\\n", mem);  break;
+        case '\t': fputs("\\t", mem);  break;
+        case '\r': fputs("\\r", mem);  break;
+        case '\0': fputs("\\0", mem);  break;
         case '\\': fputs("\\\\", mem); break;
         default:
-            if (c < 0x20 || c >= 0x7F)
+            if (c < 0x20 || c >= 0x7F) {
                 fprintf(mem, "\\x%02x", c);
-            else
+            } else {
                 fputc(c, mem);
+            }
         }
     }
 }
@@ -189,13 +193,15 @@ static void visit_compound(FILE *mem, struct ast_node *ast)
 {
     struct ast_compound *compound = ast->ast;
 
-    if (!compound)
+    if (!compound) {
         return;
+    }
 
     ast_print_line(mem, ast, "CompoundStmt");
 
-    if (!compound->stmts)
+    if (!compound->stmts) {
         return;
+    }
 
     ast_indent += 2;
     for (uint64_t i = 0; i < compound->size; ++i) {
@@ -494,18 +500,19 @@ static void visit_fn_decl(FILE *mem, struct ast_node *ast)
     struct ast_fn_decl *decl = ast->ast;
     bool is_proto = decl->body == NULL;
 
-    ast_print_line(mem, ast, is_proto ? "FunctionProtoDecl" : "FunctionDecl");
+    ast_print_line(mem, ast, "Function%sDecl", is_proto ? "Proto" : "");
 
     ast_indent += 2;
     ast_print(mem, ast, is_proto ? "FunctionProtoRetType" : "FunctionDeclRetType");
-    if (decl->storage == AST_STORAGE_STATIC)
+    if (decl->storage == AST_STORAGE_STATIC) {
         fprintf(mem, "static ");
+    }
     fprintf(mem, "%s%s%s\n", col_type, data_type_to_string(decl->data_type), col_end);
 
-    ast_print(mem, ast, is_proto ? "FunctionProtoName" : "FunctionDeclName");
+    ast_print(mem, ast, "Function%sName", is_proto ? "Proto" : "Decl");
     fprintf(mem, "%s`%s`%s\n", col_id, decl->name, col_end);
 
-    ast_print_line(mem, ast, is_proto ? "FunctionProtoArgs" : "FunctionDeclArgs");
+    ast_print_line(mem, ast, "Function%sArgs", is_proto ? "Proto" : "Decl");
 
     ast_indent += 2;
     struct ast_compound *args = decl->args->ast;
@@ -523,6 +530,7 @@ static void visit_fn_decl(FILE *mem, struct ast_node *ast)
 
     ast_indent += 2;
     visit(mem, decl->body);
+    ast_indent -= 2;
     ast_indent -= 2;
 }
 
@@ -544,8 +552,9 @@ static void visit_fn_call(FILE *mem, struct ast_node *ast)
 
     ast_indent += 2;
     struct ast_compound *args = stmt->args->ast;
-    if (args && args->size > 0)
+    if (args && args->size > 0) {
         visit(mem, stmt->args);
+    }
     ast_indent -= 2;
     ast_indent -= 2;
 }
@@ -596,10 +605,11 @@ static void visit_implicit_cast(FILE *mem, struct ast_node *ast)
 
     ast_print(mem, ast, "ImplicitCastExpr");
     fprintf(mem, "-> %s", col_type);
-    if (stmt->to == D_T_STRUCT && stmt->type_name)
+    if (stmt->to == D_T_STRUCT && stmt->type_name) {
         fprintf(mem, "struct %s", stmt->type_name);
-    else
+    } else {
         fprintf(mem, "%s", data_type_to_string(stmt->to));
+    }
     if (stmt->ptr_depth > 0) {
         fputc(' ', mem);
         fprintf_n(mem, stmt->ptr_depth, '*');
@@ -661,8 +671,6 @@ int32_t visit(FILE *mem, struct ast_node *ast)
         visit_binary(mem, ast);
         break;
     case AST_PREFIX_UNARY:
-        visit_unary(mem, ast);
-        break;
     case AST_POSTFIX_UNARY:
         visit_unary(mem, ast);
         break;

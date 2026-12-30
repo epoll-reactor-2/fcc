@@ -40,59 +40,59 @@
 //                    Number <line:107, col:16> -1
 //        ReturnStmt <line:109, col:5>
 //          Number <line:109, col:12> 0
-//    FunctionDecl <line:112, col:1>
-//      FunctionDeclRetType <line:112, col:1> unsigned long
-//      FunctionDeclName <line:112, col:1> `switch_ull`
-//      FunctionDeclArgs <line:112, col:1>
-//        CompoundStmt <line:112, col:51>
-//          VarDecl <line:112, col:31> unsigned long `x`
-//      FunctionDeclBody <line:112, col:1>
-//        CompoundStmt <line:112, col:53>
-//          SwitchStmt <line:113, col:5>
-//            SwitchStmtCondition <line:113, col:13>
-//              Symbol <line:113, col:13> `x`
-//            SwitchStmtBody <line:113, col:16>
-//              CompoundStmt <line:113, col:16>
-//                CaseStmt <line:114, col:5>
-//                  ImplicitCastExpr <line:114, col:10> -> unsigned long
-//                    Number <line:114, col:10> 0
-//                  CompoundStmt <line:114, col:5>
-//                    ReturnStmt <line:115, col:9>
-//                      Number <line:115, col:16> 1
-//                CaseStmt <line:116, col:5>
-//                  ImplicitCastExpr <line:116, col:10> -> unsigned long
-//                    Number <line:116, col:10> 2
-//                  CompoundStmt <line:116, col:5>
-//                    ReturnStmt <line:117, col:9>
-//                      Number <line:117, col:16> 2
-//                CaseStmt <line:118, col:5>
-//                  ImplicitCastExpr <line:118, col:10> -> unsigned long
-//                    Number <line:118, col:10> 2863311534
-//                  CompoundStmt <line:118, col:5>
-//                    ReturnStmt <line:119, col:9>
-//                      ImplicitCastExpr <line:119, col:9> -> unsigned long
-//                        ImplicitCastExpr <line:119, col:16> -> unsigned int
-//                          Number <line:119, col:16> 4294967294
-//                CaseStmt <line:120, col:5>
-//                  ImplicitCastExpr <line:120, col:10> -> unsigned long
-//                    Number <line:120, col:10> 4294967295
-//                  CompoundStmt <line:120, col:5>
-//                    ReturnStmt <line:121, col:10>
-//                      ImplicitCastExpr <line:121, col:17> -> unsigned long
-//                        Number <line:121, col:17> 4294967295
-//                CaseStmt <line:122, col:5>
-//                  ImplicitCastExpr <line:122, col:10> -> unsigned long
-//                    Number <line:122, col:10> 72057594037927935
-//                  CompoundStmt <line:122, col:5>
-//                    ReturnStmt <line:123, col:9>
-//                      ImplicitCastExpr <line:123, col:16> -> unsigned long
-//                        Number <line:123, col:16> -1
-//                DefaultStmt <line:124, col:5>
-//                  CompoundStmt <line:124, col:5>
-//                    ReturnStmt <line:125, col:9>
-//                      Number <line:125, col:16> -1
-//          ReturnStmt <line:127, col:5>
-//            Number <line:127, col:12> 0
+//  FunctionDecl <line:112, col:1>
+//    FunctionDeclRetType <line:112, col:1> unsigned long
+//    FunctionDeclName <line:112, col:1> `switch_ull`
+//    FunctionDeclArgs <line:112, col:1>
+//      CompoundStmt <line:112, col:51>
+//        VarDecl <line:112, col:31> unsigned long `x`
+//    FunctionDeclBody <line:112, col:1>
+//      CompoundStmt <line:112, col:53>
+//        SwitchStmt <line:113, col:5>
+//          SwitchStmtCondition <line:113, col:13>
+//            Symbol <line:113, col:13> `x`
+//          SwitchStmtBody <line:113, col:16>
+//            CompoundStmt <line:113, col:16>
+//              CaseStmt <line:114, col:5>
+//                ImplicitCastExpr <line:114, col:10> -> unsigned long
+//                  Number <line:114, col:10> 0
+//                CompoundStmt <line:114, col:5>
+//                  ReturnStmt <line:115, col:9>
+//                    Number <line:115, col:16> 1
+//              CaseStmt <line:116, col:5>
+//                ImplicitCastExpr <line:116, col:10> -> unsigned long
+//                  Number <line:116, col:10> 2
+//                CompoundStmt <line:116, col:5>
+//                  ReturnStmt <line:117, col:9>
+//                    Number <line:117, col:16> 2
+//              CaseStmt <line:118, col:5>
+//                ImplicitCastExpr <line:118, col:10> -> unsigned long
+//                  Number <line:118, col:10> 2863311534
+//                CompoundStmt <line:118, col:5>
+//                  ReturnStmt <line:119, col:9>
+//                    ImplicitCastExpr <line:119, col:9> -> unsigned long
+//                      ImplicitCastExpr <line:119, col:16> -> unsigned int
+//                        Number <line:119, col:16> 4294967294
+//              CaseStmt <line:120, col:5>
+//                ImplicitCastExpr <line:120, col:10> -> unsigned long
+//                  Number <line:120, col:10> 4294967295
+//                CompoundStmt <line:120, col:5>
+//                  ReturnStmt <line:121, col:10>
+//                    ImplicitCastExpr <line:121, col:17> -> unsigned long
+//                      Number <line:121, col:17> 4294967295
+//              CaseStmt <line:122, col:5>
+//                ImplicitCastExpr <line:122, col:10> -> unsigned long
+//                  Number <line:122, col:10> 72057594037927935
+//                CompoundStmt <line:122, col:5>
+//                  ReturnStmt <line:123, col:9>
+//                    ImplicitCastExpr <line:123, col:16> -> unsigned long
+//                      Number <line:123, col:16> -1
+//              DefaultStmt <line:124, col:5>
+//                CompoundStmt <line:124, col:5>
+//                  ReturnStmt <line:125, col:9>
+//                    Number <line:125, col:16> -1
+//        ReturnStmt <line:127, col:5>
+//          Number <line:127, col:12> 0
 int switch_i(int x) {
     switch (x) {
     case 0:
