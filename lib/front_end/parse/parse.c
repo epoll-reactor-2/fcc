@@ -2496,12 +2496,20 @@ static void type_of(struct type *out, struct decl_spec *spec, struct declarator 
         memcpy(array.dims, d->row_dims, d->row_count * sizeof (int32_t));
         row_type_make(out, &array);
         type_free(&array);
+    } else if (base.dims_count > 0 && d->ptr_depth > 0) {
+        /* `T *p` with typedef'ed array T is pointer to array,
+           not array of pointers. */
+        row_type_make(out, &base);
+        out->ptr_depth += d->ptr_depth - 1;
     } else {
         type_copy(out, &base);
+        out->ptr_depth += d->ptr_depth;
+    }
+    if (d->fn_ptr || d->row_count > 0) {
+        out->ptr_depth += d->ptr_depth;
     }
     type_free(&base);
 
-    out->ptr_depth += d->ptr_depth;
     if (d->ptr_depth > 0 || d->fn_ptr || d->row_count > 0) {
         out->align = 0;
     }
@@ -3245,6 +3253,9 @@ static void             type_decay(struct type *t);
 /* Statements, which go before the statement being parsed,
    like declaration of compound literal. */
 static ast_array_t pending;
+/* Declarations, which go before the external declaration
+   being parsed. */
+static ast_array_t hoisted_protos;
 /* Function being parsed returns structure of this type. */
 static struct type cur_sret;
 /* Counter of names of temporaries. */
@@ -3811,6 +3822,26 @@ static void set_thread_local(struct ast_node *decl, bool thread_local)
     }
 }
 
+/* Initializer of object with static storage, which follows `=`. */
+static struct ast_node *parse_static_init(struct type *t)
+{
+    struct token *loc = peek_current();
+
+    if (type_is_aggregate(t) && is_plain_array_init(t)) {
+        init_list_t list = {0};
+        parse_array_init_values(t, &list);
+        return make_static_array_body(t, &list, loc);
+    }
+    if (type_is_aggregate(t)) {
+        init_items_t items = {0};
+        init_value(t, 0, &items, NULL);
+        struct ast_node *body = make_static_entries(&items, loc);
+        vector_free(items);
+        return body;
+    }
+    return parse_scalar_init();
+}
+
 /* Object with static storage: file scope object, static local
    or declaration of object defined elsewhere. Initializer is
    kept in the declaration, see make_static_array_body(). */
@@ -3836,19 +3867,7 @@ static struct ast_node *parse_static_object(
             storage = AST_STORAGE_GLOBAL;
         }
 
-        struct token *loc = peek_current();
-        if (type_is_aggregate(t) && is_plain_array_init(t)) {
-            init_list_t list = {0};
-            parse_array_init_values(t, &list);
-            body = make_static_array_body(t, &list, loc);
-        } else if (type_is_aggregate(t)) {
-            init_items_t items = {0};
-            init_value(t, 0, &items, NULL);
-            body = make_static_entries(&items, loc);
-            vector_free(items);
-        } else {
-            body = parse_scalar_init();
-        }
+        body = parse_static_init(t);
     }
 
     /* Declaration of array of unknown size, defined elsewhere. */
@@ -4215,7 +4234,6 @@ static bool declare_fn(ast_array_t *out, struct decl_spec *spec, struct declarat
 
 /* Prototypes, which go before the function being parsed: functions
    of asm statements (see asm.h) and ones declared in blocks. */
-static ast_array_t hoisted_protos;
 
 /* `__auto_type x = init;` (GNU). Unlike other declarations, name
    is visible only after initializer. */
@@ -5079,11 +5097,17 @@ static struct ast_node *parse_primary()
         if (id && id->kind == IDENT_OBJECT && id->type.dt == D_T_STRUCT &&
             id->type.ptr_depth == 0 && id->type.dims_count > 0) {
             struct type pt = id->type;
-            type_decay(&pt);
-            if (pt.dims_count > 0) {
-                parse_error_unsupported(t, "Multidimensional arrays of structures");
+            if (pt.dims_count == 1) {
+                type_decay(&pt);
+                return cast_to_type(sym, &pt, t);
             }
-            return cast_to_type(sym, &pt, t);
+            /* Multidimensional: pointer to the first row. */
+            struct type row = id->type;
+            memmove(row.dims, row.dims + 1, --row.dims_count * sizeof (int32_t));
+            row_type_make(&pt, &row);
+            struct ast_node *ptr = cast_to_type(sym, &pt, t);
+            type_free(&pt);
+            return ptr;
         }
         return sym;
     }
@@ -6178,14 +6202,31 @@ static struct ast_node *parse_cast()
         char name[64];
         snprintf(name, sizeof (name), "__literal%u", ++tmp_idx);
 
-        init_items_t items = {0};
-        init_value(&type, 0, &items, NULL);
-
         struct token loc = *t;
         loc.data = name;
-        vector_push_back(pending, make_decl(&type, &loc, NULL, NULL, t->line_no, t->col_no));
-        emit_local_init(&pending, name, &type, &items, t);
-        vector_free(items);
+
+        if (scope_depth == 0) {
+            /* At file scope literal has static storage, it is
+               defined before the declaration, which uses it. */
+            struct ast_node *body = parse_static_init(&type);
+            struct ast_node *decl = make_decl(&type, &loc, body, NULL, t->line_no, t->col_no);
+            set_storage(decl, AST_STORAGE_STATIC);
+
+            struct sym_attr attr = {0};
+            uint64_t        size = 0;
+            type_layout(&type, &loc, &size, &attr.type_align);
+            if (attr.type_align == 0) {
+                attr.type_align = 1;
+            }
+            sym_attr_put(name, &attr);
+            vector_push_back(hoisted_protos, decl);
+        } else {
+            init_items_t items = {0};
+            init_value(&type, 0, &items, NULL);
+            vector_push_back(pending, make_decl(&type, &loc, NULL, NULL, t->line_no, t->col_no));
+            emit_local_init(&pending, name, &type, &items, t);
+            vector_free(items);
+        }
 
         ident_put_typed(name, IDENT_OBJECT, &type);
         type_free(&type);

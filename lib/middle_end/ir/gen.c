@@ -499,7 +499,59 @@ static bool const_float(struct ast_node *ast, double *out)
     }
     case AST_IMPLICIT_CAST: {
         struct ast_implicit_cast *cast = ast->ast;
-        return const_float(cast->body, out);
+        if (!data_type_is_float(cast->to)) {
+            if (!const_int(ast, &i)) {
+                return 0;
+            }
+            *out = data_type_is_unsigned(cast->to) ? (double) (uint64_t) i : (double) i;
+            return 1;
+        }
+        if (!const_float(cast->body, out)) {
+            return 0;
+        }
+        if (cast->to == D_T_FLOAT) {
+            *out = (float) *out;
+        }
+        return 1;
+    }
+    case AST_FUNCTION_CALL: {
+        /* INFINITY and NAN, see __fcc_special() of prelude. */
+        struct ast_fn_call  *call = ast->ast;
+        struct ast_compound *args = call->args ? call->args->ast : NULL;
+        if (call->callee || strcmp(call->name, "__fcc_special") ||
+            !args || args->size != 1 || !const_int(args->stmts[0], &i)) {
+            return 0;
+        }
+        *out = i ? __builtin_nan("") : __builtin_inf();
+        return 1;
+    }
+    case AST_CONDITIONAL: {
+        struct ast_conditional *c = ast->ast;
+        double                  v = 0;
+        if (!const_float(c->cond, &v)) {
+            return 0;
+        }
+        return const_float(v != 0 ? c->lhs : c->rhs, out);
+    }
+    case AST_BINARY: {
+        struct ast_binary *b = ast->ast;
+        double             l = 0;
+        double             r = 0;
+        /* Integer operation, e.g. 1 / 2 inside of float expression. */
+        if (const_int(ast, &i)) {
+            *out = (double) i;
+            return 1;
+        }
+        if (!const_float(b->lhs, &l) || !const_float(b->rhs, &r)) {
+            return 0;
+        }
+        switch (b->op) {
+        case TOK_PLUS:  *out = l + r; return 1;
+        case TOK_MINUS: *out = l - r; return 1;
+        case TOK_STAR:  *out = l * r; return 1;
+        case TOK_SLASH: *out = l / r; return 1;
+        default:        return 0;
+        }
     }
     case AST_PREFIX_UNARY: {
         struct ast_unary *u = ast->ast;
@@ -535,13 +587,11 @@ static bool const_int(struct ast_node *ast, int64_t *out)
         if (data_type_is_float(cast->to)) {
             return 0;
         }
-        if (cast->body->type == AST_FLOAT) {
+        if (!const_int(cast->body, &l)) {
             if (!const_float(cast->body, &f)) {
                 return 0;
             }
-            l = (int64_t) f;
-        } else if (!const_int(cast->body, &l)) {
-            return 0;
+            l = cast->to == D_T_BOOL ? f != 0 : (int64_t) f;
         }
         if (cast->to == D_T_BOOL) {
             *out = l != 0;
