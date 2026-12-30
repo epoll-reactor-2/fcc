@@ -1993,7 +1993,9 @@ static void visit_unary_pointer(enum token_type op, bool immediate)
         ir_last = ir_store_sym_init(next_idx, sym_node);
         insert_last();
         ir_last = ir_sym_init(next_idx);
-        ir_type_at(next_idx)->dt = ir_type_at(sym->idx)->dt;
+        /* Map may be moved by ir_type_at(next_idx). */
+        enum data_type dt = ir_type_at(sym->idx)->dt;
+        ir_type_at(next_idx)->dt = dt;
         ir_type_at(next_idx)->ptr_depth = depth;
         ir_type_map_update_max(next_idx);
     }

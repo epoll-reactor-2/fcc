@@ -80,6 +80,13 @@ wur struct ast_node *ast_node_init(enum ast_type type, void *ast, uint32_t line_
           needed all AST header files. */
 void ast_node_cleanup(struct ast_node *ast);
 
+/** Copy expression, which can be evaluated many times instead
+    of once.
+
+    \return NULL if expression has side effects (assignment,
+            function call etc.) or is not an expression. */
+wur struct ast_node *ast_node_clone(const struct ast_node *ast);
+
 
 /**********************************************
  **              Array access                **

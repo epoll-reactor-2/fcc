@@ -3297,11 +3297,20 @@ struct init_item {
     struct type      type;
     struct ast_node *value;
     bool             copy;
+    /* Value is declaration of temporary, which next items refer
+       to, see init_share_values(). Nothing is stored. */
+    bool             decl;
 };
 
 typedef vector_t(struct init_item) init_items_t;
 
 static void init_value(struct type *t, uint64_t off, init_items_t *items, struct ast_node *pre);
+
+static struct ast_node *make_var(const char *name, struct type *t, struct ast_node *body, struct token *loc);
+
+/* Values of overridden initializers. Nodes are known by address
+   (see array_values), so they are freed after parsing. */
+static ast_array_t overridden_values;
 
 /* Number of sub-objects of aggregate, -1 for array of unknown size. */
 static int64_t aggr_count(struct type *t, struct token *loc)
@@ -3403,9 +3412,18 @@ static bool init_elided(struct type *t, uint64_t off, init_items_t *items, struc
     return 1;
 }
 
-/* Designator `.name` or `[index]` (C11, 6.7.9.6). */
-static int64_t parse_designator(struct type *t, struct token *loc)
+/* Member or elements of array, which are initialized. */
+struct designator {
+    int64_t from;
+    int64_t to; /* Inclusive, equal to `from` if not a range. */
+};
+
+/* Designator `.name`, `[index]` (C11, 6.7.9.6) or
+   `[from ... to]` (GNU). */
+static struct designator parse_designator(struct type *t, struct token *loc)
 {
+    struct designator d = {0};
+
     if (accept(TOK_DOT)) {
         struct token *name = require_token(TOK_SYMBOL);
         if (!type_is_struct_object(t)) {
@@ -3414,7 +3432,8 @@ static int64_t parse_designator(struct type *t, struct token *loc)
         struct tag *tag = tag_lookup(t->type_name);
         vector_foreach(tag->members, i) {
             if (!strcmp(vector_at(tag->members, i).name, name->data)) {
-                return (int64_t) i;
+                d.from = d.to = (int64_t) i;
+                return d;
             }
         }
         weak_compile_error(name->line_no, name->col_no, "No member named `%s`", name->data);
@@ -3424,9 +3443,161 @@ static int64_t parse_designator(struct type *t, struct token *loc)
     if (t->dims_count == 0) {
         weak_compile_error(loc->line_no, loc->col_no, "Array designator for non-array");
     }
-    int64_t k = parse_const_expr();
+
+    d.from = d.to = parse_const_expr();
+    if (accept(TOK_ELLIPSIS)) {
+        d.to = parse_const_expr();
+        if (d.to < d.from) {
+            weak_compile_error(loc->line_no, loc->col_no, "Empty index range in initializer");
+        }
+    }
     require_char(']');
-    return k;
+
+    if (d.from < 0 || (t->dims[0] >= 0 && d.to >= t->dims[0])) {
+        weak_compile_error(loc->line_no, loc->col_no, "Designator index out of bounds");
+    }
+    return d;
+}
+
+/* Range designator: `count` sub-objects, `stride` bytes apart. */
+struct init_range {
+    uint64_t count;
+    uint64_t stride;
+};
+
+typedef vector_t(struct init_range) init_ranges_t;
+
+/* Sub-object of type `t` at `off`, repeated by ranges, is initialized
+   again, so the last initializer is used (C11, 6.7.9.19). Items since
+   `begin`, which are inside of it, are removed. */
+static void init_override(
+    init_items_t  *items,
+    uint64_t       begin,
+    struct type   *t,
+    uint64_t       off,
+    init_ranges_t *ranges,
+    struct token  *loc
+) {
+    uint32_t width   = 0;
+    uint32_t boff    = 0;
+    bool     bits    = type_bitfield(t, &width, &boff);
+    bool     unsized = t->dims_count > 0 && t->dims[0] < 0;
+    uint64_t size    = unsized ? UINT64_MAX : (uint64_t) type_size(t, loc);
+    uint64_t kept    = begin;
+
+    for (uint64_t i = begin; i < items->count; ++i) {
+        struct init_item *it     = &vector_at(*items, i);
+        bool              inside = !it->decl && it->off >= off;
+
+        if (inside) {
+            uint64_t rel = it->off - off;
+            vector_foreach(*ranges, j) {
+                struct init_range *r   = &vector_at(*ranges, j);
+                uint64_t           idx = r->stride ? rel / r->stride : 0;
+                if (idx >= r->count) {
+                    idx = r->count - 1;
+                }
+                rel -= idx * r->stride;
+            }
+
+            if (bits) {
+                /* Other fields of the same unit are kept. */
+                uint32_t w = 0;
+                uint32_t o = 0;
+                inside = rel == 0 && type_bitfield(&it->type, &w, &o) && o >= boff && o + w <= boff + width;
+            } else {
+                inside = rel < size && (uint64_t) type_size(&it->type, loc) <= size - rel;
+            }
+        }
+
+        if (inside) {
+            vector_push_back(overridden_values, it->value);
+        } else {
+            vector_at(*items, kept++) = *it;
+        }
+    }
+    items->count = kept;
+}
+
+/* Value of range is evaluated once, so the one with side effects
+   is computed to temporary. */
+static void init_share_values(init_items_t *items, uint64_t begin, struct token *loc)
+{
+    init_items_t shared = {0};
+
+    for (uint64_t i = begin; i < items->count; ++i) {
+        struct init_item  it   = vector_at(*items, i);
+        struct ast_node  *copy = it.decl ? NULL : ast_node_clone(it.value);
+
+        if (it.decl || copy) {
+            ast_node_cleanup(copy);
+            vector_push_back(shared, it);
+            continue;
+        }
+
+        char        name[64];
+        struct type tmp   = it.type;
+        uint32_t    width = 0;
+        uint32_t    boff  = 0;
+
+        snprintf(name, sizeof (name), "__range%u", ++tmp_idx);
+
+        /* Bit-field has type of its unit. */
+        if (type_bitfield(&it.type, &width, &boff)) {
+            tmp.type_name = NULL;
+        }
+
+        struct ast_node *body = NULL;
+        if (it.copy) {
+            /* Address of structure. */
+            struct type p = { .dt = D_T_CHAR, .ptr_depth = 1 };
+            tmp  = p;
+            body = object_address(it.value, loc);
+        } else {
+            body = convert_to(it.value, &tmp, loc);
+        }
+
+        struct init_item decl = { .value = make_var(name, &tmp, body, loc), .decl = 1 };
+        vector_push_back(shared, decl);
+
+        it.value = it.copy ? value_at(sym(name, loc), &it.type, loc) : sym(name, loc);
+        vector_push_back(shared, it);
+    }
+
+    items->count = begin;
+    vector_foreach(shared, i) {
+        vector_push_back(*items, vector_at(shared, i));
+    }
+    vector_free(shared);
+}
+
+/* Items since `begin` initialize the first sub-object of each range,
+   they are repeated for the rest. */
+static void init_repeat(init_items_t *items, uint64_t begin, init_ranges_t *ranges, struct token *loc)
+{
+    if (ranges->count == 0) {
+        return;
+    }
+
+    init_share_values(items, begin, loc);
+
+    /* From the innermost range. */
+    vector_foreach_back(*ranges, i) {
+        struct init_range r   = vector_at(*ranges, i);
+        uint64_t          end = items->count;
+
+        for (uint64_t k = 1; k < r.count; ++k) {
+            for (uint64_t j = begin; j < end; ++j) {
+                struct init_item it = vector_at(*items, j);
+                if (it.decl) {
+                    continue;
+                }
+                it.off  += k * r.stride;
+                it.value = ast_node_clone(it.value);
+                vector_push_back(*items, it);
+            }
+        }
+    }
 }
 
 /* Anonymous member of `t`, which starts at member `k`. */
@@ -3454,40 +3625,70 @@ static int64_t init_list(struct type *t, uint64_t off, init_items_t *items)
     int64_t       n     = aggr_count(t, start);
     int64_t       k     = 0;
     int64_t       max   = 0;
+    uint64_t      begin = items->count;
 
     while (!is_char('}')) {
         struct token *loc    = peek_current();
         struct type   sub    = {0};
         uint64_t      sub_off = 0;
 
+        init_ranges_t ranges = {0};
+
         struct anon_group *g = is_char('{') ? anon_group_at(t, k) : NULL;
 
         if (g) {
             /* `{ .a = 1, { .b = 2 } }`, braces of anonymous member. */
             struct type anon = { .dt = D_T_STRUCT, .type_name = (char *) g->tag };
+            if (k < max) {
+                init_override(items, begin, &anon, off + g->offset, &ranges, loc);
+            }
             init_value(&anon, off + g->offset, items, NULL);
             k = (int64_t) (g->first + g->count) - 1;
         } else if (is_char('.') || is_char('[')) {
-            k = parse_designator(t, loc);
-            if (t->dims_count > 0 && n >= 0 && k >= n) {
-                weak_compile_error(loc->line_no, loc->col_no, "Designator index out of bounds");
-            }
-            aggr_sub(t, k, &sub, &sub_off, loc);
-            /* .a.b = x */
-            while (is_char('.') || is_char('[')) {
-                struct type inner = sub;
-                int64_t     j     = parse_designator(&inner, loc);
-                uint64_t    j_off = 0;
-                aggr_sub(&inner, j, &sub, &j_off, loc);
-                sub_off += j_off;
-            }
+            struct type outer = *t;
+            bool        first = 1;
+            bool        again = 0;
+
+            /* .a[1].b = x */
+            do {
+                struct designator d     = parse_designator(&outer, loc);
+                uint64_t          d_off = 0;
+
+                aggr_sub(&outer, d.from, &sub, &d_off, loc);
+                sub_off += d_off;
+
+                if (d.to > d.from) {
+                    struct init_range r = {
+                        .count  = (uint64_t) (d.to - d.from) + 1,
+                        .stride = (uint64_t) type_size(&sub, loc)
+                    };
+                    vector_push_back(ranges, r);
+                }
+                if (first) {
+                    again = d.from < max;
+                    k     = d.to;
+                    first = 0;
+                }
+                outer = sub;
+            } while (is_char('.') || is_char('['));
+
             require_char('=');
+            if (again) {
+                init_override(items, begin, &sub, off + sub_off, &ranges, loc);
+            }
+
+            uint64_t from = items->count;
             init_value(&sub, off + sub_off, items, NULL);
+            init_repeat(items, from, &ranges, loc);
+            vector_free(ranges);
         } else {
             if (n >= 0 && k >= n) {
                 weak_compile_error(loc->line_no, loc->col_no, "Excess elements in initializer");
             }
             aggr_sub(t, k, &sub, &sub_off, loc);
+            if (k < max) {
+                init_override(items, begin, &sub, off + sub_off, &ranges, loc);
+            }
 
             if (type_is_aggregate(&sub) && !is_char('{') &&
                 !(type_is_char_array(&sub) && is(TOK_STRING_LITERAL)) && !is_wide_init(&sub)) {
@@ -3709,6 +3910,12 @@ static void emit_local_init(ast_array_t *out, const char *name, struct type *t, 
 
     vector_foreach(*items, i) {
         struct init_item *it = &vector_at(*items, i);
+
+        if (it->decl) {
+            vector_push_back(*out, it->value);
+            continue;
+        }
+
         struct ast_node  *p  = char_ptr(sym(name, loc), loc);
 
         if (it->off)
@@ -3795,7 +4002,7 @@ static struct ast_node *make_static_entries(init_items_t *items, struct token *l
             continue;
         }
 
-        if (it->copy) {
+        if (it->copy || it->decl) {
             weak_compile_error(it->value->line_no, it->value->col_no, "Initializer element is not constant");
         }
 
@@ -4240,7 +4447,7 @@ static bool emit_local_init_copy(ast_array_t *out, struct token *name, struct ty
     vector_foreach(*items, i) {
         struct init_item *it = &vector_at(*items, i);
         int64_t           v  = 0;
-        if (it->copy || !it->value || !const_eval(it->value, &v)) {
+        if (it->copy || it->decl || !it->value || !const_eval(it->value, &v)) {
             return 0;
         }
     }
@@ -4304,9 +4511,9 @@ static void parse_auto_type_decl(ast_array_t *out, struct decl_spec *spec, struc
         if (!expr_type(init, &t)) {
             weak_compile_error(name->line_no, name->col_no, "Cannot deduce type of `%s`", name->data);
         }
+        type_decay(&t);
         /* Name is borrowed by expr_type(). */
         t.type_name = t.type_name ? strdup(t.type_name) : NULL;
-        type_decay(&t);
         if (t.dims_count > 0 || (t.dt == D_T_VOID && t.ptr_depth == 0)) {
             parse_error_unsupported(name, "`__auto_type` of this kind");
         }
@@ -4574,8 +4781,22 @@ static bool type_deref(struct type *t)
 }
 
 /* Value of array is pointer to its first element. */
+/* Pointer to `array`, name of type is freed after parsing. */
+static void type_address_of_array(struct type *t)
+{
+    struct type array = *t;
+    row_type_make(t, &array);
+    vector_push_back(borrowed_names, t->type_name);
+}
+
 static void type_decay(struct type *t)
 {
+    /* Multidimensional array is converted to pointer to its row. */
+    if (t->dims_count > 1) {
+        type_deref(t);
+        type_address_of_array(t);
+        return;
+    }
     if (t->dims_count > 0) {
         type_deref(t);
         ++t->ptr_depth;
@@ -4677,7 +4898,8 @@ static bool expr_type(struct ast_node *ast, struct type *out)
             return type_deref(out);
         case TOK_BIT_AND:
             if (out->dims_count > 0) {
-                type_deref(out);
+                type_address_of_array(out);
+                return 1;
             }
             ++out->ptr_depth;
             return 1;
@@ -4762,22 +4984,26 @@ static struct ast_node *parse_sizeof()
     } else {
         struct token    *fn   = fn_name_operand_end();
         bool             was  = in_sizeof;
+        /* Operand may contain another sizeof. */
+        struct ast_node *outer_node = sizeof_array_node;
+        struct type      outer_type = sizeof_array_type;
         in_sizeof = 1;
         sizeof_array_node = NULL;
         struct ast_node *expr = parse_unary();
         in_sizeof = was;
         bool             ok   = expr_type(expr, &t);
 
-
-        /* Array of structures is not converted to pointer. */
         if (fn && tok_begin == fn && type_is_fn(&t)) {
             t.ptr_depth = 0;
-        } else if (expr->type == AST_IMPLICIT_CAST && !type_is_fn(&t)) {
-            struct ast_implicit_cast *cast = expr->ast;
-            if (cast->body->type == AST_SYMBOL && cast->ptr_depth > 0) {
-                ok = expr_type(cast->body, &t);
-            }
         }
+
+        /* Array, which is already converted to pointer. */
+        if (expr == sizeof_array_node) {
+            t  = sizeof_array_type;
+            ok = 1;
+        }
+        sizeof_array_node = outer_node;
+        sizeof_array_type = outer_type;
 
         if (expr->type == AST_SYMBOL) {
             struct ident *vla = ident_lookup(((struct ast_sym *) expr->ast)->value);
@@ -4787,12 +5013,6 @@ static struct ast_node *parse_sizeof()
                 ast_node_cleanup(expr);
                 return sym(name, start);
             }
-        }
-
-        /* Array member or element of multidimensional array. */
-        if (expr == sizeof_array_node) {
-            t  = sizeof_array_type;
-            ok = 1;
         }
 
         if (!ok) {
@@ -4991,10 +5211,13 @@ static struct ast_node *parse_generic(struct token *t)
     if (!expr_type(e, &ctrl)) {
         parse_error_unsupported(t, "Generic selections by expressions of this kind");
     }
+    type_decay(&ctrl);
     /* Name of type is borrowed from the expression. */
     ctrl.type_name = ctrl.type_name ? strdup(ctrl.type_name) : NULL;
+    if (e == sizeof_array_node) {
+        sizeof_array_node = NULL;
+    }
     ast_node_cleanup(e);
-    type_decay(&ctrl);
 
     require_char(',');
     do {
@@ -5145,16 +5368,12 @@ static struct ast_node *parse_primary()
         if (id && id->kind == IDENT_OBJECT && id->type.dt == D_T_STRUCT &&
             id->type.ptr_depth == 0 && id->type.dims_count > 0) {
             struct type pt = id->type;
-            if (pt.dims_count == 1) {
-                type_decay(&pt);
-                return cast_to_type(sym, &pt, t);
-            }
-            /* Multidimensional: pointer to the first row. */
-            struct type row = id->type;
-            memmove(row.dims, row.dims + 1, --row.dims_count * sizeof (int32_t));
-            row_type_make(&pt, &row);
+            type_decay(&pt);
             struct ast_node *ptr = cast_to_type(sym, &pt, t);
-            type_free(&pt);
+            if (in_sizeof) {
+                sizeof_array_node = ptr;
+                sizeof_array_type = id->type;
+            }
             return ptr;
         }
         return sym;
@@ -5454,6 +5673,10 @@ static struct ast_node *cast_to_type(struct ast_node *e, struct type *t, struct 
     if (e->type == AST_IMPLICIT_CAST && t->ptr_depth > 0 &&
         ((struct ast_implicit_cast *) e->ast)->ptr_depth > 0) {
         struct ast_implicit_cast *c = e->ast;
+        /* It is not array value any more. */
+        if (e == sizeof_array_node) {
+            sizeof_array_node = NULL;
+        }
         /* Name may be borrowed by expr_type() result. */
         if (c->type_name) {
             vector_push_back(borrowed_names, c->type_name);
@@ -5501,8 +5724,7 @@ static uint64_t pointee_size(struct type *t, struct token *loc)
         return size;
     }
 
-    type_decay(&e);
-    --e.ptr_depth;
+    type_deref(&e);
     /* Arithmetic on `void *` is done in bytes (GNU). */
     if (e.ptr_depth == 0 && e.dims_count == 0 && e.dt == D_T_VOID) {
         return 1;
@@ -5844,11 +6066,9 @@ static struct ast_node *multidim_access(struct ast_node *array, struct ast_node 
 
     struct ast_node *p = ast_binary_init(TOK_PLUS, char_ptr(array, t), off, t->line_no, t->col_no);
 
-    /* Row is pointer to its first element. */
-    if (count < at.dims_count) {
-        ++elem.ptr_depth;
-        return cast_to_type(p, &elem, t);
-    }
+    /* Row, if there are fewer indices than dimensions. */
+    elem.dims_count = at.dims_count - count;
+    memmove(elem.dims, at.dims + count, elem.dims_count * sizeof (int32_t));
 
     return value_at(p, &elem, t);
 }
@@ -6111,11 +6331,13 @@ static struct ast_node *address_of(struct ast_node *operand, struct token *t)
 
         /* Function designators and arrays of structures are
            already converted to pointers, `&` keeps the value. */
-        if (body->type == AST_SYMBOL &&
-            (is_fn_pointer(operand) ||
-             (expr_type(body, &ot) && ot.dt == D_T_STRUCT &&
-              ot.ptr_depth == 0 && ot.dims_count == 1))) {
+        if (body->type == AST_SYMBOL && is_fn_pointer(operand)) {
             return operand;
+        }
+        if (body->type == AST_SYMBOL && expr_type(body, &ot) &&
+            ot.dt == D_T_STRUCT && ot.ptr_depth == 0 && ot.dims_count > 0) {
+            type_address_of_array(&ot);
+            return cast_to_type(operand, &ot, t);
         }
 
         /* Address of array member or row is its value, which
@@ -6188,7 +6410,7 @@ static struct ast_node *parse_unary()
         /* Array `*p`, where `p` points to array, is converted to
            pointer to its first element. */
         struct type ot = {0};
-        if (!in_sizeof && expr_type(operand, &ot) && type_is_row(&ot)) {
+        if (expr_type(operand, &ot) && type_is_row(&ot)) {
             type_deref(&ot);
             return value_at(operand, &ot, t);
         }
@@ -8642,6 +8864,10 @@ struct ast_node *parse(const struct token *begin, const struct token *end)
         weak_free(vector_at(borrowed_names, i));
     }
     vector_free(borrowed_names);
+    vector_foreach(overridden_values, i) {
+        ast_node_cleanup(vector_at(overridden_values, i));
+    }
+    vector_free(overridden_values);
     vector_free(array_values);
     vector_free(bitfield_values);
     vector_free(fn_labels);

@@ -9,6 +9,7 @@
 #include "util/diagnostic.h"
 #include "util/unreachable.h"
 #include <stdio.h>
+#include <string.h>
 
 
 const char *ast_storage_to_string(enum ast_storage_class storage)
@@ -808,4 +809,158 @@ void ast_node_cleanup(struct ast_node *ast)
     }
     }
     weak_free(ast);
+}
+
+
+static bool is_assignment_op(enum token_type op)
+{
+    switch (op) {
+    case TOK_ASSIGN:
+    case TOK_MUL_ASSIGN:
+    case TOK_DIV_ASSIGN:
+    case TOK_MOD_ASSIGN:
+    case TOK_PLUS_ASSIGN:
+    case TOK_MINUS_ASSIGN:
+    case TOK_SHL_ASSIGN:
+    case TOK_SHR_ASSIGN:
+    case TOK_BIT_AND_ASSIGN:
+    case TOK_BIT_OR_ASSIGN:
+    case TOK_XOR_ASSIGN:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* `*out` is copy of `ast`, or NULL, if there is no operand.
+
+   \return Whether expression can be copied. */
+static bool clone_operand(const struct ast_node *ast, struct ast_node **out)
+{
+    *out = ast ? ast_node_clone(ast) : NULL;
+    return !ast || *out;
+}
+
+static char *clone_name(const char *name)
+{
+    return name ? strdup(name) : NULL;
+}
+
+struct ast_node *ast_node_clone(const struct ast_node *ast)
+{
+    struct ast_node *copy = NULL;
+    struct ast_node *a    = NULL;
+    struct ast_node *b    = NULL;
+    struct ast_node *c    = NULL;
+    uint32_t         line = ast->line_no;
+    uint32_t         col  = ast->col_no;
+
+    switch (ast->type) {
+    case AST_CHAR:
+        copy = ast_char_init(((struct ast_char *) ast->ast)->value, line, col);
+        break;
+    case AST_INT:
+        copy = ast_int_init(((struct ast_int *) ast->ast)->value, line, col);
+        break;
+    case AST_FLOAT:
+        copy = ast_float_init(((struct ast_float *) ast->ast)->value, line, col);
+        break;
+    case AST_BOOL:
+        copy = ast_bool_init(((struct ast_bool *) ast->ast)->value, line, col);
+        break;
+    case AST_SYMBOL:
+        copy = ast_sym_init(strdup(((struct ast_sym *) ast->ast)->value), line, col);
+        break;
+    case AST_STRING: {
+        /* May contain '\0'. */
+        struct ast_string *str   = ast->ast;
+        char              *value = weak_calloc(str->len + 1, 1);
+        memcpy(value, str->value, str->len);
+        copy = ast_string_init(str->len, value, line, col);
+        break;
+    }
+    case AST_BINARY: {
+        struct ast_binary *bin = ast->ast;
+        if (is_assignment_op(bin->op)) {
+            return NULL;
+        }
+        if (clone_operand(bin->lhs, &a) && clone_operand(bin->rhs, &b)) {
+            copy = ast_binary_init(bin->op, a, b, line, col);
+        }
+        break;
+    }
+    case AST_PREFIX_UNARY: {
+        struct ast_unary *unary = ast->ast;
+        if (unary->op == TOK_INC || unary->op == TOK_DEC) {
+            return NULL;
+        }
+        if (clone_operand(unary->operand, &a)) {
+            copy = ast_unary_init(ast->type, unary->op, a, line, col);
+            ((struct ast_unary *) copy->ast)->step = unary->step;
+        }
+        break;
+    }
+    case AST_ARRAY_ACCESS: {
+        struct ast_array_access *access = ast->ast;
+        if (clone_operand(access->indices, &a)) {
+            copy = ast_array_access_init(strdup(access->name), a, line, col);
+        }
+        break;
+    }
+    case AST_MEMBER: {
+        struct ast_member *member = ast->ast;
+        if (clone_operand(member->structure, &a) && clone_operand(member->member, &b)) {
+            copy = ast_member_init(a, b, line, col);
+        }
+        break;
+    }
+    case AST_CONDITIONAL: {
+        struct ast_conditional *cond = ast->ast;
+        if (clone_operand(cond->cond, &a) && clone_operand(cond->lhs, &b) && clone_operand(cond->rhs, &c)) {
+            copy = ast_conditional_init(a, b, c, line, col);
+        }
+        break;
+    }
+    case AST_IMPLICIT_CAST: {
+        struct ast_implicit_cast *cast = ast->ast;
+        if (clone_operand(cast->body, &a)) {
+            copy = ast_implicit_cast_init(cast->to, a, line, col);
+            struct ast_implicit_cast *to = copy->ast;
+            to->ptr_depth = cast->ptr_depth;
+            to->type_name = clone_name(cast->type_name);
+        }
+        break;
+    }
+    case AST_COMPOUND_STMT: {
+        /* Indices of array or comma operator. */
+        struct ast_compound *list  = ast->ast;
+        struct ast_node    **stmts = weak_calloc(list->size ? list->size : 1, sizeof (struct ast_node *));
+        for (uint64_t i = 0; i < list->size; ++i) {
+            if (!clone_operand(list->stmts[i], &stmts[i])) {
+                while (i > 0) {
+                    ast_node_cleanup(stmts[--i]);
+                }
+                weak_free(stmts);
+                return NULL;
+            }
+        }
+        copy = ast_compound_init(list->size, stmts, line, col);
+        ((struct ast_compound *) copy->ast)->is_comma = list->is_comma;
+        break;
+    }
+    default:
+        return NULL;
+    }
+
+    if (!copy) {
+        ast_node_cleanup(a);
+        ast_node_cleanup(b);
+        ast_node_cleanup(c);
+        return NULL;
+    }
+
+    copy->attr_unused = ast->attr_unused;
+    copy->void_cast   = ast->void_cast;
+    copy->file        = ast->file;
+    return copy;
 }
