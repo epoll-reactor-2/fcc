@@ -29,6 +29,9 @@ struct sym_attr {
     uint64_t align;
     /** Alignment of type of defined object, 0 if it is not known. */
     uint64_t type_align;
+    /** Value of `vector_size` in bytes, 0 if there is none. It is
+        applied to declared type by parser. */
+    uint64_t vector_size;
     bool     weak;
     bool     hidden;
     /** Static function or object is kept, even if it is not

@@ -23,7 +23,8 @@
       __fcc_asm_<id>_<n>(slots);
 
     Slot of output operand and of memory operand keeps its
-    address, slot of input register operand keeps its value.
+    address, slot of input register operand keeps its value,
+    or address of value, which is bigger than the slot (vector).
     Function loads operands to registers by their constraints,
     executes the template and stores output operands. */
 
@@ -32,7 +33,9 @@ enum asm_operand_kind {
     ASM_OPERAND_MEM,
     ASM_OPERAND_IMM,
     /** Output of condition of flags, `=@ccz`. */
-    ASM_OPERAND_FLAG
+    ASM_OPERAND_FLAG,
+    /** SSE register, or its AVX extension, `x` and `v`. */
+    ASM_OPERAND_SSE
 };
 
 struct asm_operand {
@@ -50,6 +53,10 @@ struct asm_operand {
 /** How operand with `constraint` is passed. `is_const` tells,
     whether its expression is an integer constant. */
 enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const);
+
+/** The same for operand `i` of statement. Input with matching
+    constraint, like "0", is passed as its output operand. */
+enum asm_operand_kind asm_operand_kind_at(const struct asm_operand *ops, uint64_t i, bool is_const);
 
 /** Assembly function `name`, which executes `templ` (AT&T syntax)
     with operands in slots. `clobbers` are comma separated names of

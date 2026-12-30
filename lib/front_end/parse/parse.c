@@ -708,6 +708,63 @@ static void type_layout(struct type *t, struct token *loc, uint64_t *size, uint6
     }
 }
 
+/* GNU vector, `T __attribute__ ((vector_size (N)))`, is structure
+   with one unnamed member `T [N / sizeof (T)]`, so it is copied,
+   passed and initialized as structure. Its name is
+
+     vec:<data type>:<N>
+
+   and unlike structure it can be subscripted, see make_subscript(),
+   and converted to other vector, see make_cast(). */
+#define VECTOR_TYPE_PREFIX "vec:"
+
+static bool type_is_vector(const struct type *t)
+{
+    return t->dt == D_T_STRUCT && t->ptr_depth == 0 && t->dims_count == 0 && t->type_name &&
+           !strncmp(t->type_name, VECTOR_TYPE_PREFIX, sizeof (VECTOR_TYPE_PREFIX) - 1);
+}
+
+/* Elements of vector, `T [N / sizeof (T)]`. */
+static const struct type *vector_elements(const struct type *t)
+{
+    return &vector_at(tag_lookup(t->type_name)->members, 0).type;
+}
+
+/* Arithmetic type `t` becomes vector of `size` bytes. */
+static void vector_type_make(struct type *t, uint64_t size, struct token *loc)
+{
+    if (t->ptr_depth > 0 || !(data_type_is_integral(t->dt) || data_type_is_float(t->dt))) {
+        weak_compile_error(loc->line_no, loc->col_no, "Invalid type of vector element");
+    }
+
+    uint64_t elem = (uint64_t) data_type_size[t->dt];
+    if (size == 0 || size % elem || (size & (size - 1))) {
+        weak_compile_error(loc->line_no, loc->col_no, "Invalid size of vector");
+    }
+
+    char name[64];
+    snprintf(name, sizeof (name), VECTOR_TYPE_PREFIX "%d:%llu", t->dt, (unsigned long long) size);
+
+    struct tag *tag = tag_declare(name, /*is_union=*/0);
+    if (!tag->complete) {
+        struct member m = {
+            .name = strdup(""),
+            .type = { .dt = t->dt, .dims_count = 1 }
+        };
+        m.type.dims[0] = (int32_t) (size / elem);
+        vector_push_back(tag->members, m);
+        tag->size     = size;
+        tag->align    = size;
+        tag->bits     = size * 8;
+        tag->complete = 1;
+    }
+
+    type_free(t);
+    t->dt        = D_T_STRUCT;
+    t->type_name = strdup(name);
+    t->align     = 0;
+}
+
 /* Alignment of member limited by `#pragma pack` or attribute
    `packed`. */
 static uint64_t tag_align(struct tag *tag, uint64_t align)
@@ -1565,6 +1622,23 @@ static uint64_t parse_alignment()
     return align;
 }
 
+/* Number of bytes in parentheses after `vector_size`. Current
+   token is not changed. */
+static uint64_t parse_vector_size()
+{
+    struct token *start = tok_begin;
+    struct token *loc   = peek_next();
+
+    require_char('(');
+    int64_t size = parse_const_expr();
+    require_char(')');
+    if (size <= 0) {
+        weak_compile_error(loc->line_no, loc->col_no, "Invalid size of vector");
+    }
+    tok_begin = start;
+    return (uint64_t) size;
+}
+
 /* Attributes, which are properties of symbol. */
 static void gnu_symbol_attribute(struct token *t, struct sym_attr *out)
 {
@@ -1578,6 +1652,8 @@ static void gnu_symbol_attribute(struct token *t, struct sym_attr *out)
     } else if (attr_is(t, "aligned")) {
         /* The biggest alignment of target, if it is not given. */
         attr.align = args ? parse_alignment() : 16;
+    } else if (attr_is(t, "vector_size") && args) {
+        attr.vector_size = parse_vector_size();
     } else if (attr_is(t, "weak")) {
         attr.weak = 1;
     } else if (attr_is(t, "used")) {
@@ -2381,9 +2457,17 @@ static void type_of(struct type *out, struct decl_spec *spec, struct declarator 
         parse_error_unsupported(peek_current(), "`__auto_type` outside of local declarations");
     }
 
+    /* `T *p __attribute__ ((vector_size (N)))` is pointer to vector. */
+    struct type base     = {0};
+    uint64_t    vec_size = d->sym.vector_size ? d->sym.vector_size : spec->sym.vector_size;
+    type_copy(&base, &spec->type);
+    if (vec_size > 0) {
+        vector_type_make(&base, vec_size, d->name ? d->name : peek_current());
+    }
+
     if (d->fn_ptr) {
         struct type ret = {0};
-        type_copy(&ret, &spec->type);
+        type_copy(&ret, &base);
         /* Functions returning pointers to functions. */
         for (uint16_t i = d->fn_wraps; i > 0; --i) {
             struct type fn = {0};
@@ -2403,7 +2487,7 @@ static void type_of(struct type *out, struct decl_spec *spec, struct declarator 
         type_free(&ret);
     } else if (d->row_count > 0) {
         struct type array = {0};
-        type_copy(&array, &spec->type);
+        type_copy(&array, &base);
         if (array.dims_count > 0) {
             parse_error_unsupported(d->name ? d->name : peek_current(), "Pointers to arrays of typedef'ed arrays");
         }
@@ -2413,8 +2497,9 @@ static void type_of(struct type *out, struct decl_spec *spec, struct declarator 
         row_type_make(out, &array);
         type_free(&array);
     } else {
-        type_copy(out, &spec->type);
+        type_copy(out, &base);
     }
+    type_free(&base);
 
     out->ptr_depth += d->ptr_depth;
     if (d->ptr_depth > 0 || d->fn_ptr || d->row_count > 0) {
@@ -3392,6 +3477,13 @@ static void init_value(struct type *t, uint64_t off, init_items_t *items, struct
         return;
     }
 
+    /* Elements of vector are listed as ones of array. */
+    if (!pre && is_char('{') && type_is_vector(t)) {
+        struct type elems = *vector_elements(t);
+        (void) init_list(&elems, off, items);
+        return;
+    }
+
     if (!pre && is_char('{')) {
         int64_t count = init_list(t, off, items);
         if (t->dims_count > 0 && t->dims[0] < 0) {
@@ -4360,10 +4452,24 @@ static void parse_expr_list(ast_array_t *out)
     } while (accept(TOK_COMMA));
 }
 
+static struct ast_node *object_address(struct ast_node *e, struct token *loc);
+static struct ast_node *value_at(struct ast_node *p, struct type *t, struct token *loc);
+
 static struct ast_node *make_cast(struct type *t, struct ast_node *operand, struct token *loc)
 {
+    struct type from = {0};
+
     if (t->dims_count > 0) {
         weak_compile_error(loc->line_no, loc->col_no, "Cast to array type");
+    }
+
+    /* Vector is converted to type of the same size, its bytes are
+       not changed (GNU). */
+    if (expr_type(operand, &from) && type_is_vector(&from) && !(t->dt == D_T_VOID && t->ptr_depth == 0)) {
+        if (type_size(t, loc) != type_size(&from, loc)) {
+            weak_compile_error(loc->line_no, loc->col_no, "Cast of vector to type of different size");
+        }
+        return value_at(object_address(operand, loc), t, loc);
     }
 
     if (t->ptr_depth > 0) {
@@ -5677,6 +5783,13 @@ static struct ast_node *make_subscript(struct ast_node *array, struct ast_node *
 
     idx = promote_bool(idx, t);
 
+    /* Element of vector (GNU): ((T *) &v)[idx]. */
+    if (expr_type(array, &st) && type_is_vector(&st)) {
+        struct type elem = *vector_elements(&st);
+        type_decay(&elem);
+        array = cast_to_type(object_address(array, t), &elem, t);
+    }
+
     if (array->type == AST_SYMBOL && expr_type(array, &st)) {
         /* Error is reported by type analysis. */
         if (!type_is_pointer(&st)) {
@@ -5730,6 +5843,15 @@ static struct ast_node *parse_array_access(struct ast_node *array)
 }
 
 
+/* Vectors are only copied, converted and subscripted. */
+static void reject_vector(struct ast_node *e, struct token *loc)
+{
+    struct type t = {0};
+    if (expr_type(e, &t) && type_is_vector(&t)) {
+        parse_error_unsupported(loc, "Arithmetic operations on vectors");
+    }
+}
+
 /* Usual arithmetic conversions (C11, 6.3.1.8): integer
    operand `e` of arithmetic operator with floating point
    operand `other` is converted to floating point. */
@@ -5765,6 +5887,9 @@ static struct ast_node *float_operand(enum token_type op, struct ast_node *e, st
    promoted to `int` (C11, 6.3.1.1). */
 static struct ast_node *make_binary(enum token_type op, struct ast_node *l, struct ast_node *r, struct token *loc)
 {
+    reject_vector(l, loc);
+    reject_vector(r, loc);
+
     if (op != TOK_AND && op != TOK_OR) {
         struct type lt = {0};
         struct type rt = {0};
@@ -5982,9 +6107,12 @@ static struct ast_node *parse_unary()
         return ast_unary_init(AST_PREFIX_UNARY, t->type, operand, t->line_no, t->col_no);
     }
     case TOK_NOT:
-    case TOK_TILDE: /* Fall through. */
+    case TOK_TILDE: { /* Fall through. */
         peek_next();
-        return ast_unary_init(AST_PREFIX_UNARY, t->type, parse_cast(), t->line_no, t->col_no);
+        struct ast_node *operand = parse_cast();
+        reject_vector(operand, t);
+        return ast_unary_init(AST_PREFIX_UNARY, t->type, operand, t->line_no, t->col_no);
+    }
     case TOK_PLUS: {
         peek_next();
         struct ast_node *operand = parse_cast();
@@ -6002,6 +6130,7 @@ static struct ast_node *parse_unary()
     case TOK_MINUS: {
         peek_next();
         struct ast_node *operand = parse_cast();
+        reject_vector(operand, t);
 
         /* Negative literal. */
         if (operand->type == AST_INT) {
@@ -6563,6 +6692,11 @@ static struct ast_node *parse_assignment()
     peek_next();
     struct ast_node *rhs = parse_assignment();
     struct type      lt  = {0};
+
+    if (t->type != TOK_ASSIGN) {
+        reject_vector(expr, t);
+        reject_vector(rhs, t);
+    }
 
     if (bitfield_of(expr)) {
         return bitfield_write(expr, t->type, rhs, /*postfix=*/0, t);
@@ -7586,7 +7720,8 @@ static void emit_asm_call(
 
         raw[i] = p->op;
         raw[i].size = expr_type(p->expr, &et) ? (uint64_t) type_size(&et, t) : 8;
-        if (raw[i].size == 0 || raw[i].size > 8) {
+        if (raw[i].size == 0 ||
+            (raw[i].size > 8 && asm_operand_kind_at(raw, i, 0) != ASM_OPERAND_SSE)) {
             raw[i].size = 8;
         }
         if (!p->op.output && const_eval(p->expr, &v)) {
@@ -7619,8 +7754,10 @@ static void emit_asm_call(
         int64_t               v    = 0;
         enum asm_operand_kind kind = p->op.output
             ? ASM_OPERAND_MEM
-            : asm_operand_kind(p->op.constraint, const_eval(p->expr, &v));
+            : asm_operand_kind_at(raw, i, const_eval(p->expr, &v));
         struct ast_node      *value = NULL;
+        struct ast_node      *slot  = NULL;
+        struct type           et    = {0};
 
         switch (kind) {
         case ASM_OPERAND_IMM:
@@ -7634,10 +7771,29 @@ static void emit_asm_call(
         case ASM_OPERAND_REG:
             value = cast_to_type(p->expr, &ul, t);
             break;
+        case ASM_OPERAND_SSE:
+            if (!expr_type(p->expr, &et)) {
+                weak_compile_error(t->line_no, t->col_no, "Cannot take type of expression");
+            }
+            if (raw[i].size > 8) {
+                /* Big value is passed by address. */
+                value = cast_to_type(object_address(p->expr, t), &ul, t);
+            } else if (type_is_struct_object(&et)) {
+                value = value_at(object_address(p->expr, t), &ul, t);
+            } else if (data_type_is_float(et.dt) && !type_is_pointer(&et)) {
+                /* Bits of value are kept. */
+                struct ast_node *at = ast_binary_init(TOK_PLUS, sym(ptr, t), int_lit((int64_t) i * 8, t), t->line_no, t->col_no);
+                struct type      ft = { .dt = et.dt };
+                slot  = value_at(at, &ft, t);
+                value = p->expr;
+            } else {
+                value = cast_to_type(p->expr, &ul, t);
+            }
+            break;
         }
 
         vector_push_back(*out, ast_binary_init(
-            TOK_ASSIGN, chunk_at(ptr, i * 8, 8, t), value, t->line_no, t->col_no
+            TOK_ASSIGN, slot ? slot : chunk_at(ptr, i * 8, 8, t), value, t->line_no, t->col_no
         ));
     }
 

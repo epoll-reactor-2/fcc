@@ -46,6 +46,9 @@ void sym_attr_merge(struct sym_attr *to, const struct sym_attr *from)
     if (from->type_align > 0) {
         to->type_align = from->type_align;
     }
+    if (from->vector_size > 0) {
+        to->vector_size = from->vector_size;
+    }
     to->weak   |= from->weak;
     to->hidden |= from->hidden;
     to->used   |= from->used;

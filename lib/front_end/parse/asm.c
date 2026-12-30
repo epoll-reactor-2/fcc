@@ -57,6 +57,9 @@ static const int pool[] = {
    any mode. */
 static const int pool_q[] = { REG_RAX, REG_RBX, REG_RCX, REG_RDX };
 
+/* Registers %xmm0-%xmm15, none is kept by calls. */
+#define SSE_REG_COUNT 16
+
 static char    *text;
 static uint64_t text_len;
 static uint64_t text_cap;
@@ -151,8 +154,10 @@ enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const)
     bool        reg = 0;
     bool        mem = 0;
     bool        imm = 0;
+    bool        sse = 0;
 
     for (; *c; ++c) {
+        sse |= *c == 'x' || *c == 'v';
         reg |= is_reg_letter(*c);
         mem |= *c == 'm' || *c == 'o' || *c == 'V';
         imm |= is_imm_letter(*c);
@@ -167,10 +172,27 @@ enum asm_operand_kind asm_operand_kind(const char *constraint, bool is_const)
     if (mem) {
         return ASM_OPERAND_MEM;
     }
+    if (sse) {
+        return ASM_OPERAND_SSE;
+    }
     if (imm && is_const) {
         return ASM_OPERAND_IMM;
     }
     return ASM_OPERAND_REG;
+}
+
+enum asm_operand_kind asm_operand_kind_at(const struct asm_operand *ops, uint64_t i, bool is_const)
+{
+    const char *c = constraint_letters(ops[i].constraint);
+
+    /* Outputs go before inputs. */
+    if (!ops[i].output && *c >= '0' && *c <= '9') {
+        uint64_t m = (uint64_t) (*c - '0');
+        if (m < i && ops[m].output && asm_operand_kind(ops[m].constraint, 0) == ASM_OPERAND_SSE) {
+            return ASM_OPERAND_SSE;
+        }
+    }
+    return asm_operand_kind(ops[i].constraint, is_const);
 }
 
 /* Register of clobber name, like "rax", "eax", "%al", or REG_NONE. */
@@ -188,6 +210,34 @@ static int clobber_reg(const char *name)
         }
     }
     return REG_NONE;
+}
+
+/* Number of register of clobber name, like "xmm0" or "%ymm1", or
+   REG_NONE. */
+static int clobber_sse_reg(const char *name)
+{
+    if (*name == '%') {
+        ++name;
+    }
+    if (strncmp(name, "xmm", 3) && strncmp(name, "ymm", 3) && strncmp(name, "zmm", 3)) {
+        return REG_NONE;
+    }
+    int reg = atoi(name + 3);
+    return reg < SSE_REG_COUNT ? reg : REG_NONE;
+}
+
+/* Value of `size` bytes between SSE register and memory at `mem`. */
+static void emit_sse_move(int reg, uint64_t size, const char *mem, bool store)
+{
+    const char *insn = size == 4 ? "movss" : size <= 8 ? "movq" : size == 16 ? "movups" : "vmovups";
+    char        name[16];
+
+    snprintf(name, sizeof (name), "%%%cmm%d", size <= 16 ? 'x' : size == 32 ? 'y' : 'z', reg);
+    if (store) {
+        emit("\t%s %s, %s\n", insn, name, mem);
+    } else {
+        emit("\t%s %s, %s\n", insn, mem, name);
+    }
 }
 
 static const char *reg_name(int reg, uint64_t size)
@@ -214,7 +264,8 @@ static char size_suffix(uint64_t size)
 struct thunk_op {
     struct asm_operand   *op;
     enum asm_operand_kind kind;
-    /** Register of value, or base register of memory operand. */
+    /** Register of value, or base register of memory operand.
+        Number of SSE register for ASM_OPERAND_SSE. */
     int                   reg;
     bool                  rw;
 };
@@ -260,7 +311,7 @@ static bool emit_template(
         if (*c == '=') { char u[32]; snprintf(u, sizeof (u), "%u", uid); PUT(u); continue; }
 
         char mod = 0;
-        if (strchr("kqwbhcnaP", *c) && (c[1] == '[' || (c[1] >= '0' && c[1] <= '9'))) {
+        if (strchr("kqwbhcnaPxtg", *c) && (c[1] == '[' || (c[1] >= '0' && c[1] <= '9'))) {
             mod = *c++;
         }
         /* `{`, `|` and `}` separate assembler dialects. */
@@ -348,6 +399,14 @@ static bool emit_template(
         case ASM_OPERAND_MEM:
             snprintf(s, sizeof (s), "(%%%s)", regs[o->reg].n64);
             break;
+        case ASM_OPERAND_SSE: {
+            char kind = o->op->size <= 16 ? 'x' : o->op->size == 32 ? 'y' : 'z';
+            if (mod == 'x') { kind = 'x'; }
+            if (mod == 't') { kind = 'y'; }
+            if (mod == 'g') { kind = 'z'; }
+            snprintf(s, sizeof (s), "%%%cmm%d", kind, o->reg);
+            break;
+        }
         case ASM_OPERAND_REG: {
             uint64_t size = o->op->size;
             if (mod == 'k') { size = 4; }
@@ -409,6 +468,7 @@ bool asm_thunk_add(
 ) {
     static unsigned  uid = 0;
     bool             used[REG_COUNT] = {0};
+    bool             used_sse[SSE_REG_COUNT] = {0};
     struct thunk_op *t = weak_calloc(count + 1, sizeof (struct thunk_op));
     uint64_t         outs = 0;
     uint64_t         start = text_len;
@@ -429,6 +489,10 @@ bool asm_thunk_add(
             if (r != REG_NONE) {
                 used[r] = 1;
             }
+            r = clobber_sse_reg(reg);
+            if (r != REG_NONE) {
+                used_sse[r] = 1;
+            }
         }
         c = end ? end + 1 : c + len;
     }
@@ -439,12 +503,16 @@ bool asm_thunk_add(
         t[i].rw   = strchr(ops[i].constraint, '+') != NULL;
         t[i].kind = ops[i].output
             ? asm_operand_kind(ops[i].constraint, 0)
-            : asm_operand_kind(ops[i].constraint, 1);
+            : asm_operand_kind_at(ops, i, 1);
         if (!ops[i].output && t[i].kind == ASM_OPERAND_IMM) {
             continue;
         }
         if (ops[i].output && t[i].kind == ASM_OPERAND_IMM) {
             fail(err, err_size, "Output operand `%s` cannot be immediate", ops[i].constraint);
+            goto out;
+        }
+        if (t[i].kind == ASM_OPERAND_SSE && (ops[i].size > 64 || (ops[i].output && ops[i].size < 4))) {
+            fail(err, err_size, "Unsupported size of operand of constraint `%s`", ops[i].constraint);
             goto out;
         }
         /* Input operands, which are passed as immediate by parser,
@@ -498,7 +566,21 @@ bool asm_thunk_add(
             continue;
         }
         /* Matching constraint is assigned below. */
-        if (t[i].kind == ASM_OPERAND_REG && *c >= '0' && *c <= '9') {
+        if ((t[i].kind == ASM_OPERAND_REG || t[i].kind == ASM_OPERAND_SSE) && *c >= '0' && *c <= '9') {
+            continue;
+        }
+
+        if (t[i].kind == ASM_OPERAND_SSE) {
+            for (int x = 0; x < SSE_REG_COUNT && t[i].reg == REG_NONE; ++x) {
+                if (!used_sse[x]) {
+                    used_sse[x] = 1;
+                    t[i].reg = x;
+                }
+            }
+            if (t[i].reg == REG_NONE) {
+                fail(err, err_size, "No register is left for constraint `%s`", ops[i].constraint);
+                goto out;
+            }
             continue;
         }
 
@@ -516,11 +598,11 @@ bool asm_thunk_add(
     /* 3. Input, which matches output operand, is in its register. */
     for (uint64_t i = 0; i < count; ++i) {
         const char *c = constraint_letters(ops[i].constraint);
-        if (t[i].kind != ASM_OPERAND_REG || t[i].reg != REG_NONE) {
+        if ((t[i].kind != ASM_OPERAND_REG && t[i].kind != ASM_OPERAND_SSE) || t[i].reg != REG_NONE) {
             continue;
         }
         uint64_t m = (uint64_t) (*c - '0');
-        if (m >= count || !ops[m].output || t[m].kind != ASM_OPERAND_REG) {
+        if (m >= count || !ops[m].output || t[m].kind != t[i].kind) {
             fail(err, err_size, "Matching constraint `%s` refers to no output register", ops[i].constraint);
             goto out;
         }
@@ -568,6 +650,20 @@ bool asm_thunk_add(
                 continue;
             }
 
+            if (t[i].kind == ASM_OPERAND_SSE) {
+                char mem[32];
+                snprintf(mem, sizeof (mem), "%llu(%%r11)", (unsigned long long) i * 8);
+                if (ops[i].output && !t[i].rw) {
+                    continue;
+                }
+                if (ops[i].output || ops[i].size > 8) {
+                    emit("\tmovq %s, %%r11\n", mem);
+                    snprintf(mem, sizeof (mem), "(%%r11)");
+                }
+                emit_sse_move(t[i].reg, ops[i].size, mem, /*store=*/0);
+                continue;
+            }
+
             if (ops[i].output) {
                 if (!t[i].rw) {
                     continue;
@@ -602,6 +698,13 @@ bool asm_thunk_add(
     /* Stores through addresses. */
     k = 0;
     for (uint64_t i = 0; i < count; ++i) {
+        /* SSE registers still keep their values. */
+        if (ops[i].output && t[i].kind == ASM_OPERAND_SSE) {
+            emit("\tmovq 0(%%rsp), %%r11\n");
+            emit("\tmovq %llu(%%r11), %%r11\n", (unsigned long long) i * 8);
+            emit_sse_move(t[i].reg, ops[i].size, "(%r11)", /*store=*/1);
+            continue;
+        }
         if (!has_value(&t[i])) {
             continue;
         }
