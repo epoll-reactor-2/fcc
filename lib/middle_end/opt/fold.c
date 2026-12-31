@@ -669,6 +669,9 @@ static struct ir_node *fold_cond(struct ir_fn_decl *decl, struct ir_node *ir)
         struct ir_node *jump = ir_jump_init(cond->goto_label);
 
         ((struct ir_jump *) jump->ir)->target = cond->target;
+        /* Target may be replaced or removed as well, the jump has to
+           follow it. */
+        vector_push_back(cond->target->jump_refs, jump);
         ir_stmt_replace(decl, ir, jump);
         cfg_changed = 1;
         return jump;

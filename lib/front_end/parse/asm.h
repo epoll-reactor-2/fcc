@@ -75,6 +75,23 @@ bool asm_thunk_add(
     size_t              err_size
 );
 
+/** Add definition of function, which generated code calls and no
+    library is sure to provide:
+    - __atomic builtins, like `__atomic_fetch_add_4`, and fences. Not
+      only fcc driver links objects, so libatomic may be missing;
+    - SSE intrinsics, like `_mm_setzero_si128`. These are inline
+      functions of system headers, whose bodies are not compiled.
+    Other names and repeated ones are ignored. */
+void asm_helper_add(const char *name);
+
+/** Assembly at file scope: `__asm__ ("...")`. */
+void asm_file_add(const char *source);
+
+/** Comma separated labels, which are defined by file scope assembly
+    and are not declared global. They are visible in the whole
+    translation unit. */
+const char *asm_file_labels();
+
 /** Assembly of functions of the parsed unit, empty if there are
     none. Assembler of the driver turns it to object file. */
 const char *asm_thunks_text();

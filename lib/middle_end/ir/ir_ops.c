@@ -60,7 +60,7 @@ void ir_jumps_retarget(struct ir_node *from, struct ir_node *to)
 
 struct ir_node *ir_stmt_remove(struct ir_fn_decl *decl, struct ir_node *ir)
 {
-    struct ir_node *to = ir->next;
+    struct ir_node *to = ir->jump_refs.count > 0 ? ir->next : NULL;
 
     /* Jumps land on the first real statement of a join point,
        never on a phi node. */

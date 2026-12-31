@@ -188,6 +188,10 @@ static void phi_insert(
     uint64_t       *has_phi       = weak_calloc(instrs, sizeof (uint64_t));
     uint64_t       *work          = weak_calloc(instrs, sizeof (uint64_t));
     uint64_t        iter          = 0;
+    /* The first known phi node of the chain in front of a join point.
+       Search of the head is continued from it, since chains of functions
+       with thousands of variables are long. */
+    struct ir_node **heads        = weak_calloc(instrs, sizeof (struct ir_node *));
 
     hashmap_foreach(assigns, sym_idx, __list) {
         /* `w` vector generally can be left uncleared, since algorithm
@@ -217,11 +221,13 @@ static void phi_insert(
 
                 /* Operands of the phi node are the control flow
                    predecessors of the join point. */
-                struct ir_node *head = ir_phi_chain_head(y);
+                struct ir_node *known = heads[y->instr_idx];
+                struct ir_node *head = ir_phi_chain_head(known ? known : y);
                 uint64_t       *preds = NULL;
                 uint64_t        preds_cnt = head->cfg.preds.count;
 
                 has_phi[y->instr_idx] = iter;
+                heads[y->instr_idx] = head;
 
                 if (preds_cnt < 2) {
                     /* Not a join point (anymore): nothing to merge. */
@@ -240,6 +246,7 @@ static void phi_insert(
                 phi->instr_idx = ++phi_instr_idx;
 
                 ir_insert_before(decl, head, phi);
+                heads[y->instr_idx] = phi;
                 memcpy(&phi->meta, &y->meta, sizeof (struct meta));
 
                 if (work[y->instr_idx] != iter) {
@@ -253,6 +260,7 @@ static void phi_insert(
     vector_free(w);
     weak_free(has_phi);
     weak_free(work);
+    weak_free(heads);
 }
 
 /* Stack of SSA indices of a symbol. Top of the stack is the version

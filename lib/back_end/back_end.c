@@ -454,8 +454,6 @@ static void obj_collect(struct obj *o, struct codegen_output *output)
 
         if (g->is_extern)
             continue;
-        if (g->is_tls && g->relocs_count > 0)
-            weak_fatal_error("Thread-local `%s` initialized with address is not supported", g->name);
 
         global_sec[i] = obj_section_of_global(o, g);
         global_off[i] = obj_put(o, global_sec[i], g->data, g->size, g->align > 0 ? g->align : 1);

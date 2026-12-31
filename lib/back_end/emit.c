@@ -465,7 +465,9 @@ static bool back_end_is_float_sym(struct ir_sym *sym)
     if (!sym->deref && sym->idx < back_end_max_symbols && back_end_sym_elem[sym->idx] > 0) {
         return 0;
     }
-    if (!sym->deref && sym->type_info.ptr_depth > 0) {
+    /* Pointer, or pointer loaded through another one: `*p`
+       with `float **p`. */
+    if (sym->type_info.ptr_depth > (sym->deref ? 1 : 0)) {
         return 0;
     }
 
@@ -1507,7 +1509,8 @@ static void back_end_put_u64_of_float(struct ir_node *body, int dst)
 
 static void back_end_put_expr(struct ir_node *ir, int dst, int depth)
 {
-    if (ir->type != IR_BIN && back_end_is_float_expr(ir)) {
+    /* Arithmetic as well: `(int) (a + b)`, folded by optimizer. */
+    if (back_end_is_float_expr(ir)) {
         int tmp = back_end_fpool_reg(depth);
 
         back_end_put_fexpr(ir, tmp, depth);
@@ -1675,7 +1678,7 @@ static void back_end_put_store_reg(struct ir_store *store, int to_reg, bool to_f
     }
 
     if (to->type_info.dt == D_T_ULONG && to->type_info.ptr_depth == 0 &&
-        store->body->type != IR_BIN && back_end_is_float_expr(store->body)) {
+        back_end_is_float_expr(store->body)) {
         back_end_put_u64_of_float(store->body, to_reg);
         return;
     }
@@ -1761,7 +1764,7 @@ static void back_end_put_store_mem(struct ir_store *store, bool to_float)
     } else {
         int src = 0;
         if (bytes == 8 && to->type_info.dt == D_T_ULONG &&
-            store->body->type != IR_BIN && back_end_is_float_expr(store->body)) {
+            back_end_is_float_expr(store->body)) {
             src = back_end_pool_reg(0);
             back_end_put_u64_of_float(store->body, src);
         } else {

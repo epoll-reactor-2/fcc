@@ -6,6 +6,7 @@
 
 #include "front_end/parse/asm.h"
 #include "util/alloc.h"
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,8 +95,252 @@ const char *asm_thunks_text()
     return text ? text : "";
 }
 
+/* Registers of 1, 2, 4 and 8 bytes. */
+static const char *atomic_rax[] = { "al",  "ax", "eax", "rax" };
+static const char *atomic_rcx[] = { "cl",  "cx", "ecx", "rcx" };
+static const char *atomic_rdx[] = { "dl",  "dx", "edx", "rdx" };
+static const char *atomic_rsi[] = { "sil", "si", "esi", "rsi" };
+
+/* Operations, which are loops of `cmpxchg`. Old value is in %rax,
+   operand is in %rsi, new value is computed in %rcx. */
+struct atomic_op {
+    const char *name;
+    const char *insn;
+    bool        nand;
+};
+
+static const struct atomic_op atomic_ops[] = {
+    { "add",  "add", 0 },
+    { "sub",  "sub", 0 },
+    { "and",  "and", 0 },
+    { "or",   "or",  0 },
+    { "xor",  "xor", 0 },
+    { "nand", "and", 1 }
+};
+
+/* Return of value in %rax, narrow one is extended. */
+static void emit_atomic_ret(uint32_t k)
+{
+    if (k == 0) {
+        emit("\tmovzbl %%al, %%eax\n");
+    }
+    if (k == 1) {
+        emit("\tmovzwl %%ax, %%eax\n");
+    }
+    emit("\tret\n");
+}
+
+/* Body of `op` with operands of 1 << k bytes. All operations are
+   sequentially consistent, whatever order is asked for. */
+static bool emit_atomic_body(const char *op, uint32_t k)
+{
+    char s = "bwlq"[k];
+
+    if (!strcmp(op, "load")) {
+        emit("\tmov%c (%%rdi), %%%s\n", s, atomic_rax[k]);
+        emit_atomic_ret(k);
+        return 1;
+    }
+    if (!strcmp(op, "store")) {
+        emit("\txchg%c %%%s, (%%rdi)\n\tret\n", s, atomic_rsi[k]);
+        return 1;
+    }
+    if (!strcmp(op, "exchange")) {
+        emit("\txchg%c %%%s, (%%rdi)\n\tmovq %%rsi, %%rax\n", s, atomic_rsi[k]);
+        emit_atomic_ret(k);
+        return 1;
+    }
+    if (!strcmp(op, "compare_exchange")) {
+        /* (object, expected, desired, ...). */
+        emit("\tmov%c (%%rsi), %%%s\n", s, atomic_rax[k]);
+        emit("\tlock cmpxchg%c %%%s, (%%rdi)\n", s, atomic_rdx[k]);
+        emit("\tsete %%cl\n\tje 1f\n");
+        emit("\tmov%c %%%s, (%%rsi)\n", s, atomic_rax[k]);
+        emit("1:\n\tmovzbl %%cl, %%eax\n\tret\n");
+        return 1;
+    }
+
+    for (uint32_t i = 0; i < sizeof (atomic_ops) / sizeof (*atomic_ops); ++i) {
+        const struct atomic_op *o = &atomic_ops[i];
+        char fetch_op[32];
+        char op_fetch[32];
+
+        snprintf(fetch_op, sizeof (fetch_op), "fetch_%s", o->name);
+        snprintf(op_fetch, sizeof (op_fetch), "%s_fetch", o->name);
+        if (strcmp(op, fetch_op) && strcmp(op, op_fetch)) {
+            continue;
+        }
+
+        emit("\tmov%c (%%rdi), %%%s\n1:\n", s, atomic_rax[k]);
+        emit("\tmovq %%rax, %%rcx\n");
+        emit("\t%s%c %%%s, %%%s\n", o->insn, s, atomic_rsi[k], atomic_rcx[k]);
+        if (o->nand) {
+            emit("\tnot%c %%%s\n", s, atomic_rcx[k]);
+        }
+        emit("\tlock cmpxchg%c %%%s, (%%rdi)\n\tjne 1b\n", s, atomic_rcx[k]);
+        if (!strcmp(op, op_fetch)) {
+            emit("\tmovq %%rcx, %%rax\n");
+        }
+        emit_atomic_ret(k);
+        return 1;
+    }
+    return 0;
+}
+
+/* Intrinsics. Vectors are passed and returned by address, as any
+   structure: result is stored to (%rdi), operands are in (%rsi)
+   and (%rdx). Temporaries are not aligned to 16 bytes. */
+struct intrinsic {
+    const char *name;
+    const char *body;
+};
+
+#define INTRINSIC_RET "\tmovdqu %xmm0, (%rdi)\n\tmovq %rdi, %rax\n\tret\n"
+
+static const struct intrinsic intrinsics[] = {
+    { "atomic_thread_fence",   "\tmfence\n\tret\n" },
+    { "atomic_signal_fence",   "\tret\n" },
+    { "_mm_mfence",            "\tmfence\n\tret\n" },
+    { "_mm_setzero_si128",     "\tpxor %xmm0, %xmm0\n" INTRINSIC_RET },
+    { "_mm_set1_epi32",        "\tmovd %esi, %xmm0\n\tpshufd $0, %xmm0, %xmm0\n" INTRINSIC_RET },
+    { "_mm_load_si128",        "\tmovdqu (%rsi), %xmm0\n" INTRINSIC_RET },
+    { "_mm_stream_load_si128", "\tmovntdqa (%rsi), %xmm0\n" INTRINSIC_RET },
+    { "_mm_store_si128",       "\tmovdqu (%rsi), %xmm0\n\tmovdqu %xmm0, (%rdi)\n\tret\n" },
+    { "_mm_max_epu32",         "\tmovdqu (%rsi), %xmm0\n\tmovdqu (%rdx), %xmm1\n\tpmaxud %xmm1, %xmm0\n" INTRINSIC_RET },
+    { "_mm_min_epu32",         "\tmovdqu (%rsi), %xmm0\n\tmovdqu (%rdx), %xmm1\n\tpminud %xmm1, %xmm0\n" INTRINSIC_RET }
+};
+
+/* Body of __atomic_<op>_<size>. */
+static bool emit_atomic(const char *name)
+{
+    static const char prefix[] = "__atomic_";
+    size_t            head     = sizeof (prefix) - 1;
+    size_t            len      = strlen(name);
+    char              op[64]   = {0};
+
+    if (strncmp(name, prefix, head) || len < head + 3 || len >= sizeof (op) || name[len - 2] != '_') {
+        return 0;
+    }
+    memcpy(op, name + head, len - 2 - head);
+
+    switch (name[len - 1]) {
+    case '1': return emit_atomic_body(op, 0);
+    case '2': return emit_atomic_body(op, 1);
+    case '4': return emit_atomic_body(op, 2);
+    case '8': return emit_atomic_body(op, 3);
+    default:  return 0;
+    }
+}
+
+static bool emit_intrinsic(const char *name)
+{
+    for (uint32_t i = 0; i < sizeof (intrinsics) / sizeof (*intrinsics); ++i) {
+        if (!strcmp(name, intrinsics[i].name)) {
+            emit("%s", intrinsics[i].body);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void asm_helper_add(const char *name)
+{
+    char type[192] = {0};
+
+    snprintf(type, sizeof (type), "\t.type %s, @function\n", name);
+    if (strstr(asm_thunks_text(), type)) {
+        return;
+    }
+
+    uint64_t start = text_len;
+
+    /* One copy is kept by linker. */
+    emit("\t.section .text.%s,\"axG\",@progbits,%s,comdat\n", name, name);
+    emit("\t.weak %s\n\t.hidden %s\n%s\t.p2align 4\n%s:\n", name, name, type, name);
+
+    if (!emit_intrinsic(name) && !emit_atomic(name)) {
+        text_len = start;
+        if (text) {
+            text[start] = '\0';
+        }
+        return;
+    }
+    emit("\t.size %s, .-%s\n", name, name);
+    emit("\t.section .note.GNU-stack,\"\",@progbits\n");
+}
+
+/* Labels of file scope assembly, see asm_file_labels(). */
+static char    *labels;
+static uint64_t labels_len;
+
+const char *asm_file_labels()
+{
+    return labels ? labels : "";
+}
+
+static bool is_label_char(char c)
+{
+    return isalnum((unsigned char) c) || c == '_' || c == '.' || c == '$';
+}
+
+/* Whether `name` is declared by .globl or .global in `source`. */
+static bool is_declared_global(const char *source, const char *name, uint64_t len)
+{
+    const char *p = source;
+
+    while ((p = strstr(p, ".glob"))) {
+        while (is_label_char(*p)) { ++p; }
+        while (*p == ' ' || *p == '\t') { ++p; }
+        if (!strncmp(p, name, len) && !is_label_char(p[len])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void label_add(const char *name, uint64_t len)
+{
+    labels = weak_realloc(labels, labels_len + len + 2);
+    if (labels_len > 0) {
+        labels[labels_len++] = ',';
+    }
+    memcpy(labels + labels_len, name, len);
+    labels_len += len;
+    labels[labels_len] = '\0';
+}
+
+void asm_file_add(const char *source)
+{
+    emit_str("\t.text\n");
+    emit_str(source);
+    emit_str("\n\t.section .note.GNU-stack,\"\",@progbits\n");
+
+    /* Statement may start with `label:`. */
+    for (const char *p = source; *p; ) {
+        while (isspace((unsigned char) *p) || *p == ';') { ++p; }
+
+        const char *name = p;
+        while (is_label_char(*p)) { ++p; }
+
+        if (*p == ':' && p > name) {
+            uint64_t len = (uint64_t) (p - name);
+            if (!isdigit((unsigned char) *name) && strncmp(name, ".L", 2) && !is_declared_global(source, name, len)) {
+                label_add(name, len);
+            }
+            ++p;
+            continue;
+        }
+        while (*p && *p != '\n' && *p != ';') { ++p; }
+    }
+}
+
 void asm_thunks_reset()
 {
+    if (labels) {
+        weak_free(labels);
+    }
+    labels = NULL;
+    labels_len = 0;
     if (text) {
         weak_free(text);
     }

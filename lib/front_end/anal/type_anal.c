@@ -225,12 +225,15 @@ static void visit_binary(struct ast_node *ast)
     string_as_char_ptr(&l_dt, &l_indir_lvl);
     string_as_char_ptr(&r_dt, &r_indir_lvl);
 
-    /* Integer constant 0 is null pointer (C11, 6.3.2.3). */
-    if (l_indir_lvl > 0 && r_indir_lvl == 0 && is_null_pointer_constant(stmt->rhs)) {
+    /* Integer constant 0 is null pointer (C11, 6.3.2.3), but not
+       in `p + 0` and `p - 0`. */
+    bool offset = stmt->op == TOK_PLUS || stmt->op == TOK_MINUS ||
+                  stmt->op == TOK_PLUS_ASSIGN || stmt->op == TOK_MINUS_ASSIGN;
+    if (!offset && l_indir_lvl > 0 && r_indir_lvl == 0 && is_null_pointer_constant(stmt->rhs)) {
         r_dt = l_dt;
         r_indir_lvl = l_indir_lvl;
     }
-    if (r_indir_lvl > 0 && l_indir_lvl == 0 && is_null_pointer_constant(stmt->lhs)) {
+    if (!offset && r_indir_lvl > 0 && l_indir_lvl == 0 && is_null_pointer_constant(stmt->lhs)) {
         l_dt = r_dt;
         l_indir_lvl = r_indir_lvl;
     }
@@ -496,6 +499,8 @@ static void require_last_dt_convertible_to_bool(struct ast_node *location)
     case D_T_BOOL:
     case D_T_FLOAT:
     case D_T_DOUBLE:
+    /* Address of literal: assert(!"message"). */
+    case D_T_STRING:
         break;
     default:
         if (data_type_is_extended(dt))

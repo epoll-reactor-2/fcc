@@ -845,8 +845,9 @@ static void assemble(const char *source, const char *object, const str_vector_t 
    and linked into the object by `ld -r`. */
 static void merge_asm(const char *object)
 {
-    const char  *text = asm_thunks_text();
-    str_vector_t cmd  = {0};
+    const char  *text   = asm_thunks_text();
+    str_vector_t cmd    = {0};
+    str_vector_t labels = {0};
 
     if (!*text) {
         return;
@@ -857,7 +858,20 @@ static void merge_asm(const char *object)
     char *merged  = make_temp(".o");
     FILE *f       = fopen(s_path, "w");
 
-    if (!f || fputs(text, f) == EOF || fclose(f) != 0) {
+    if (!f || fputs(text, f) == EOF) {
+        fatal("cannot write %s: %s", s_path, strerror(errno));
+    }
+
+    /* Labels of file scope asm are known to C code of the same unit
+       only. They are global until objects are merged. */
+    char *names = strdup(asm_file_labels());
+    for (char *name = strtok(names, ","); name; name = strtok(NULL, ",")) {
+        fprintf(f, "\t.globl %s\n", name);
+        vector_push_back(labels, strdup(name));
+    }
+    free(names);
+
+    if (fclose(f) != 0) {
         fatal("cannot write %s: %s", s_path, strerror(errno));
     }
 
@@ -880,7 +894,41 @@ static void merge_asm(const char *object)
         exit(1);
     }
 
+    if (labels.count > 0) {
+        str_vector_t local = {0};
+        vector_push_back(local, strdup("objcopy"));
+        vector_foreach(labels, i) {
+            vector_push_back(local, strdup("-L"));
+            vector_push_back(local, vector_at(labels, i));
+        }
+        vector_push_back(local, strdup(merged));
+        rc = run(&local);
+        vector_foreach(local, i) {
+            free(vector_at(local, i));
+        }
+        vector_free(local);
+        vector_free(labels);
+        if (rc != 0) {
+            exit(1);
+        }
+    }
+
     copy_file(merged, object);
+}
+
+/* Definitions of __atomic builtins and intrinsics, which generated
+   code calls. */
+static void add_helpers()
+{
+    uint64_t                     count  = 0;
+    const struct back_end_reloc *relocs = back_end_relocs(&count);
+
+    for (uint64_t i = 0; i < count; ++i) {
+        const char *name = relocs[i].sym;
+        if (strstr(name, "atomic_") || !strncmp(name, "_mm_", 4)) {
+            asm_helper_add(name);
+        }
+    }
 }
 
 /* Preprocessed translation unit to relocatable object file.
@@ -913,6 +961,7 @@ static void compile_object(const char *preprocessed, const char *object)
     back_end_set_relocatable(1);
     back_end_set_separate_sections(opts.function_sections, opts.data_sections);
     back_end_gen(&ir);
+    add_helpers();
     if (opts.mode == MODE_ASSEMBLE) {
         back_end_emit_asm(&out, object, asm_thunks_text());
         ir_unit_cleanup(&ir);
