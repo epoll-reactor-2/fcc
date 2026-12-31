@@ -127,6 +127,15 @@ void ir_opt_loops(struct ir_unit *ir);
     is left at the end, the result has valid CFG and no phi nodes. */
 void ir_opt(struct ir_unit *ir);
 
+/** Called by ir_opt() after each pass, also if the pass changed
+    nothing. `round` is counted from 1, and is 0 for passes, which are
+    run once around the loop. `ir` has functions only, no globals, and
+    must not be changed. */
+typedef void (*ir_opt_observer)(const char *pass, int round, struct ir_unit *ir);
+
+/** Set observer of the pipeline, NULL (default) for none. */
+void ir_opt_set_observer(ir_opt_observer fn);
+
 /** Data flow analysis.
    
     Removes unreachable code and definitions whose values are never

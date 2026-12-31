@@ -65,6 +65,20 @@
    limit only guards against two passes undoing each other forever. */
 #define MAX_ROUNDS 16
 
+static ir_opt_observer observer;
+
+void ir_opt_set_observer(ir_opt_observer fn)
+{
+    observer = fn;
+}
+
+static void observe(const char *pass, int round, struct ir_unit *ir)
+{
+    if (observer) {
+        observer(pass, round, ir);
+    }
+}
+
 static uint32_t fingerprint(struct ir_unit *ir)
 {
     char    *buf  = NULL;
@@ -153,18 +167,25 @@ static void ir_opt_unit(struct ir_unit *ir)
        moving their declarations, and nothing else cares about their
        position. */
     smt_verify_pass(ir, ir_opt_reorder, "reorder");
+    observe("reorder", 0, ir);
     ir_ssa_rebuild(ir);
+    observe("ssa", 0, ir);
 
     for (int round = 0; round < MAX_ROUNDS; ++round) {
         uint32_t curr = 0;
 
         ir_opt_coalesce(ir);
+        observe("coalesce", round + 1, ir);
         ir_opt_fold(ir);
+        observe("fold", round + 1, ir);
         ir_opt_arith(ir);
+        observe("arith", round + 1, ir);
         ir_opt_data_flow(ir);
+        observe("data flow", round + 1, ir);
         /* This breaks RVVM:
            ir_opt_motion(ir); */
         ir_opt_loops(ir);
+        observe("loops", round + 1, ir);
 
         curr = fingerprint(ir);
         if (round > 0 && curr == prev) {
@@ -174,4 +195,5 @@ static void ir_opt_unit(struct ir_unit *ir)
     }
 
     smt_verify_pass(ir, ir_ssa_destroy, "ssa_destroy");
+    observe("ssa destroy", 0, ir);
 }
