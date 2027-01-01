@@ -49,4 +49,14 @@
 
 #define __weak_array_size(x) (sizeof ((x)) / sizeof (*(x)))
 
+#define macro_ident(x) x ## __LINE__
+
+#define weak_do_once(x) {                   \
+    static bool macro_ident(__once) = 0;    \
+    if (!macro_ident(__once)) {             \
+        x                                   \
+        macro_ident(__once) = 1;            \
+    }                                       \
+}
+
 #endif // WEAK_COMPILER_UTIL_COMPILER_H

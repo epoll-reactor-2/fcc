@@ -29,6 +29,7 @@
  *   --no-preprocess. Input is preprocessed as for compilation,
  *   -I, -D and -U options are passed to preprocessor. */
 
+#include "util/compiler.h"
 #include "back_end/back_end.h"
 #include "back_end/emit.h"
 #include "back_end/eval.h"
@@ -74,46 +75,6 @@ extern int yylex_destroy();
 typedef vector_t(char *) str_vector_t;
 
 static const char *prog = "fcc";
-/* Diagnostics are colored only on terminal. */
-static bool        tty;
-#define COLOR(c)   (tty ? (c) : "")
-
-
-
-/**********************************************
- **              Diagnostics                 **
- **********************************************/
-noreturn static void fatal(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    fprintf(stderr, "%s: %sfatal error:%s ", prog, COLOR(color_red), COLOR(color_end));
-    vfprintf(stderr, fmt, args);
-    fputc('\n', stderr);
-    va_end(args);
-    exit(1);
-}
-
-static void error(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    fprintf(stderr, "%s: %serror:%s ", prog, COLOR(color_red), COLOR(color_end));
-    vfprintf(stderr, fmt, args);
-    fputc('\n', stderr);
-    va_end(args);
-}
-
-static void warning(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    fprintf(stderr, "%s: %swarning:%s ", prog, COLOR(color_purple), COLOR(color_end));
-    vfprintf(stderr, fmt, args);
-    fputc('\n', stderr);
-    va_end(args);
-}
-
 
 
 /**********************************************
@@ -188,7 +149,7 @@ static char *make_temp(const char *suffix)
 
     int fd = mkstemps(buf, strlen(suffix));
     if (fd < 0) {
-        fatal("cannot create temporary file: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot create temporary file: %s", strerror(errno));
     }
     close(fd);
 
@@ -245,7 +206,7 @@ static enum input_kind kind_of_file(const char *path, const char *lang)
         return INPUT_ASM_CPP;
     }
     if (lang && !!strcmp(lang, "none")) {
-        fatal("language %s not recognized", lang);
+        weak_driver_fatal(prog, "language %s not recognized", lang);
     }
     if (has_suffix(path, ".c")) {
         return INPUT_C;
@@ -263,7 +224,7 @@ static enum input_kind kind_of_file(const char *path, const char *lang)
         return INPUT_ASM_CPP;
     }
     if (has_suffix(path, ".cc") || has_suffix(path, ".cpp") || has_suffix(path, ".cxx")) {
-        fatal("%s: C++ is not supported", path);
+        weak_driver_fatal(prog, "%s: C++ is not supported", path);
     }
 
     /* Everything else is passed to linker, as GCC does. */
@@ -281,7 +242,7 @@ static const char *option_value(int argc, char *argv[], int *i, const char *opt)
     }
 
     if (*i + 1 >= argc) {
-        fatal("missing argument to '%s'", opt);
+        weak_driver_fatal(prog, "missing argument to '%s'", opt);
     }
 
     return argv[++*i];
@@ -351,11 +312,11 @@ static void push_stdin(const char *lang)
     size_t n   = 0;
 
     if (!out) {
-        fatal("cannot write %s: %s", path, strerror(errno));
+        weak_driver_fatal(prog, "cannot write %s: %s", path, strerror(errno));
     }
     while ((n = fread(buf, 1, sizeof (buf), stdin)) > 0) {
         if (fwrite(buf, 1, n, out) != n) {
-            fatal("cannot write %s: %s", path, strerror(errno));
+            weak_driver_fatal("cannot write %s: %s", path, strerror(errno));
         }
     }
     fclose(out);
@@ -440,7 +401,7 @@ static void parse_options(int argc, char *argv[])
             !strcmp(arg, "-idirafter") || !strcmp(arg, "-iprefix") ||
             !strcmp(arg, "-isysroot")) {
             if (i + 1 >= argc) {
-                fatal("missing argument to '%s'", arg);
+                weak_driver_fatal(prog, "missing argument to '%s'", arg);
             }
             push_cpp(arg, argv[++i]);
             continue;
@@ -470,7 +431,7 @@ static void parse_options(int argc, char *argv[])
         }
         if (!strcmp(arg, "-Xpreprocessor")) {
             if (i + 1 >= argc) {
-                fatal("missing argument to '%s'", arg);
+                weak_driver_fatal(prog, "missing argument to '%s'", arg);
             }
             push_cpp(arg, argv[++i]);
             continue;
@@ -513,7 +474,7 @@ static void parse_options(int argc, char *argv[])
         if (!strcmp(arg, "-Xlinker") || !strcmp(arg, "-T") ||
             !strcmp(arg, "-u") || !strcmp(arg, "-z")) {
             if (i + 1 >= argc) {
-                fatal("missing argument to '%s'", arg);
+                weak_driver_fatal(prog, "missing argument to '%s'", arg);
             }
             push_input(INPUT_LINK, arg, NULL);
             push_input(INPUT_LINK, argv[++i], NULL);
@@ -537,14 +498,15 @@ static void parse_options(int argc, char *argv[])
             continue;
         }
         if (!strcmp(arg, "-Xassembler")) {
-            if (i + 1 >= argc)
-                fatal("missing argument to '%s'", arg);
+            if (i + 1 >= argc) {
+                weak_driver_fatal(prog, "missing argument to '%s'", arg);
+            }
             vector_push_back(opts.as_args, strdup(argv[++i]));
             continue;
         }
         if (!strcmp(arg, "--param")) {
             if (i + 1 >= argc) {
-                fatal("missing argument to '%s'", arg);
+                weak_driver_fatal(prog, "missing argument to '%s'", arg);
             }
             ++i;
             continue;
@@ -583,7 +545,7 @@ static void parse_options(int argc, char *argv[])
             continue;
         }
 
-        warning("unrecognized command-line option '%s'", arg);
+        weak_driver_warning(prog, "unrecognized command-line option '%s'", arg);
     }
 }
 
@@ -605,7 +567,7 @@ static int run(str_vector_t *cmd)
 
     pid_t pid = fork();
     if (pid < 0) {
-        fatal("fork(): %s", strerror(errno));
+        weak_driver_fatal(prog, "fork(): %s", strerror(errno));
     }
 
     if (pid == 0) {
@@ -617,7 +579,7 @@ static int run(str_vector_t *cmd)
 
     int status = 0;
     if (waitpid(pid, &status, 0) < 0) {
-        fatal("waitpid(): %s", strerror(errno));
+        weak_driver_fatal(prog, "waitpid(): %s", strerror(errno));
     }
 
     vector_pop_back(*cmd);
@@ -665,14 +627,14 @@ static const char *prelude_file()
 
     n = readlink("/proc/self/exe", exe, sizeof (exe) - 1);
     if (n <= 0) {
-        fatal("cannot find compiler executable: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot find compiler executable: %s", strerror(errno));
     }
     exe[n] = '\0';
     *strrchr(exe, '/') = '\0';
 
     snprintf(path, sizeof (path), "%s/../../compiler/prelude.h", exe);
     if (access(path, R_OK) != 0) {
-        fatal("cannot read prelude `%s`: %s", path, strerror(errno));
+        weak_driver_fatal(prog, "cannot read prelude `%s`: %s", path, strerror(errno));
     }
     return path;
 }
@@ -798,17 +760,17 @@ static void copy_file(const char *from, const char *to)
     size_t n   = 0;
 
     if (!in || !out) {
-        fatal("cannot copy %s to %s: %s", from, to, strerror(errno));
+        weak_driver_fatal(prog, "cannot copy %s to %s: %s", from, to, strerror(errno));
     }
     while ((n = fread(buf, 1, sizeof (buf), in)) > 0) {
         if (fwrite(buf, 1, n, out) != n) {
-            fatal("cannot write %s: %s", to, strerror(errno));
+            weak_driver_fatal(prog, "cannot write %s: %s", to, strerror(errno));
         }
     }
 
     fclose(in);
     if (fclose(out) != 0) {
-        fatal("cannot write %s: %s", to, strerror(errno));
+        weak_driver_fatal(prog, "cannot write %s: %s", to, strerror(errno));
     }
 }
 
@@ -859,7 +821,7 @@ static void merge_asm(const char *object)
     FILE *f       = fopen(s_path, "w");
 
     if (!f || fputs(text, f) == EOF) {
-        fatal("cannot write %s: %s", s_path, strerror(errno));
+        weak_driver_fatal(prog, "cannot write %s: %s", s_path, strerror(errno));
     }
 
     /* Labels of file scope asm are known to C code of the same unit
@@ -872,7 +834,7 @@ static void merge_asm(const char *object)
     free(names);
 
     if (fclose(f) != 0) {
-        fatal("cannot write %s: %s", s_path, strerror(errno));
+        weak_driver_fatal(prog, "cannot write %s: %s", s_path, strerror(errno));
     }
 
     assemble(s_path, o_path, NULL);
@@ -980,7 +942,7 @@ static char *compile(struct input *in)
     char *i_path = NULL;
 
     if (in->kind == INPUT_HEADER && opts.mode != MODE_PREPROCESS) {
-        fatal("%s: precompiled headers are not supported", in->name);
+        weak_driver_fatal(prog, "%s: precompiled headers are not supported", in->name);
     }
 
     if (opts.mode == MODE_COMPILE) {
@@ -1001,7 +963,7 @@ static char *compile(struct input *in)
         preprocess(in->kind, in->path, i_path, opts.mode != MODE_LINK ? object : NULL);
     } else {
         if (opts.mode == MODE_PREPROCESS) {
-            warning("%s: preprocessed input is not preprocessed again", in->path);
+            weak_driver_warning(prog, "%s: preprocessed input is not preprocessed again", in->path);
             return NULL;
         }
         i_path = in->path;
@@ -1084,7 +1046,7 @@ static int driver(int argc, char *argv[])
 
     parse_options(argc, argv);
     if (opts.stdin_without_lang && opts.mode != MODE_PREPROCESS) {
-        fatal("-E or -x required when input is from standard input");
+        weak_driver_fatal(prog, "-E or -x required when input is from standard input");
     }
     configure_diag();
     atexit(remove_temp_files);
@@ -1094,11 +1056,11 @@ static int driver(int argc, char *argv[])
     }
 
     if (sources == 0 && (opts.mode != MODE_LINK || opts.inputs.count == 0)) {
-        fatal("no input files");
+        weak_driver_fatal(prog, "no input files");
     }
 
     if (opts.output && opts.mode != MODE_LINK && sources > 1) {
-        fatal("cannot specify '-o' with '-c', '-S' or '-E' with multiple files");
+        weak_driver_fatal(prog, "cannot specify '-o' with '-c', '-S' or '-E' with multiple files");
     }
 
     vector_foreach(opts.inputs, i) {
@@ -1106,7 +1068,7 @@ static int driver(int argc, char *argv[])
 
         if (in->kind == INPUT_LINK) {
             if (opts.mode != MODE_LINK && in->path[0] != '-') {
-                warning("%s: linker input file unused because linking not done", in->name);
+                weak_driver_warning(prog, "%s: linker input file unused because linking not done", in->name);
             }
             continue;
         }
@@ -1414,10 +1376,9 @@ static void help()
 int main(int argc, char *argv[])
 {
     prog = strrchr(argv[0], '/') ? strrchr(argv[0], '/') + 1 : argv[0];
-    tty  = isatty(STDERR_FILENO);
 
     if (argc < 2) {
-        fatal("no input files");
+        weak_driver_fatal(prog, "no input files");
     }
 
     for (int i = 1; i < argc; ++i) {

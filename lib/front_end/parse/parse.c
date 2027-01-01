@@ -5469,6 +5469,10 @@ static struct ast_node *parse_primary()
                                is_char('(') ? "Function" : "Variable", t->data);
         }
 
+        if (!id && ident_lookup_fn(t->data)) {
+            weak_compile_error(t->line_no, t->col_no, "%s `%s` not found", is_char('(') ? "Function" : "Variable", t->data);
+        }
+
         struct ast_node *sym = ast_sym_init(strdup(t->data), t->line_no, t->col_no);
 
         /* Function designator, which is not called, is pointer

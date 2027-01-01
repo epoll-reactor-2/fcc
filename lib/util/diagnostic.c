@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 jmp_buf weak_fatal_error_buf;
 
@@ -250,5 +251,36 @@ void weak_compile_warn(uint32_t line_no, uint32_t col_no, const char *fmt, ...)
     va_list args;
     va_start(args, fmt);
     weak_compile_diag(line_no, col_no, fmt, args, false);
+    va_end(args);
+}
+
+static void weak_driver_message(const char *prog, const char *color, const char *label, const char *fmt, va_list args)
+{
+    static bool atty = 0;
+    weak_do_once({
+        atty = isatty(STDERR_FILENO);
+    });
+    #define color(c) (atty ? (c) : "")
+
+    fprintf(stderr, "%s: %s%s:%s ", prog, color(color), label, color(color_end));
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
+    exit(1);
+}
+
+noreturn void weak_driver_fatal(const char *prog, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    weak_driver_message(prog, color_red, "fatal error", fmt, args);
+    va_end(args);
+    exit(1);
+}
+
+void weak_driver_warning(const char *prog, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    weak_driver_message(prog, color_purple, "warning", fmt, args);
     va_end(args);
 }

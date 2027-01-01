@@ -41,6 +41,8 @@ extern int yylex();
 
 typedef vector_t(char *) str_vector_t;
 
+static const char *prog = "fcc-examine";
+
 static struct {
     const char   *source;
     str_vector_t  args;     /* Everything for `fcc -E`. */
@@ -48,18 +50,6 @@ static struct {
     bool          all;
     bool          short_wchar;
 } opts = { .optimize = 1 };
-
-noreturn static void fatal(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    fprintf(stderr, "compiler_examine: ");
-    vfprintf(stderr, fmt, args);
-    fputc('\n', stderr);
-    va_end(args);
-    exit(1);
-}
-
 
 
 /**********************************************
@@ -103,7 +93,7 @@ static FILE *stage_begin()
 {
     stage_mem = open_memstream(&stage_buf, &stage_size);
     if (!stage_mem) {
-        fatal("open_memstream(): %s", strerror(errno));
+        weak_driver_fatal(prog, "open_memstream(): %s", strerror(errno));
     }
     return stage_mem;
 }
@@ -117,7 +107,7 @@ static void stage_write(enum stage_kind kind, const char *title, const char *tex
     fwrite(text, 1, size, stage_file);
     /* The next pass may crash. */
     if (fflush(stage_file) != 0) {
-        fatal("cannot write stage: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot write stage: %s", strerror(errno));
     }
 }
 
@@ -151,7 +141,7 @@ static char *read_rest(FILE *f, size_t size)
     char *text = weak_calloc(size + 1, 1);
 
     if (fread(text, 1, size, f) != size) {
-        fatal("cannot read temporary file");
+        weak_driver_fatal(prog, "cannot read temporary file");
     }
     /* Text is shown as C string. */
     for (size_t i = 0; i < size; ++i) {
@@ -215,7 +205,7 @@ static void examine_source()
     int     no   = 0;
 
     if (!f) {
-        fatal("%s: %s", opts.source, strerror(errno));
+        weak_driver_fatal(prog, "%s: %s", opts.source, strerror(errno));
     }
     while (getline(&line, &cap, f) >= 0) {
         line[strcspn(line, "\r\n")] = '\0';
@@ -234,7 +224,7 @@ static void examine_tokens(const char *input)
     lex_init_state();
     yyin = fopen(input, "r");
     if (!yyin) {
-        fatal("%s: %s", input, strerror(errno));
+        weak_driver_fatal(prog, "%s: %s", input, strerror(errno));
     }
     weak_set_source_filename(input);
     weak_set_source_stream(yyin);
@@ -378,7 +368,7 @@ static void examine_asm(struct ir_unit *ir, const char *object)
     snprintf(cmd, sizeof (cmd), "%s %s '%s'", __back_end_tool_objdump, flags, object);
     FILE *p = popen(cmd, "r");
     if (!p) {
-        fatal("cannot run objdump: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot run objdump: %s", strerror(errno));
     }
 
     FILE *mem = stage_begin();
@@ -401,7 +391,7 @@ static void examine_asm(struct ir_unit *ir, const char *object)
     }
     free(line);
     if (pclose(p) != 0) {
-        fatal("objdump failed");
+        weak_driver_fatal(prog, "objdump failed");
     }
     stage_end(STAGE_TEXT, "Assembly");
 }
@@ -453,7 +443,7 @@ static char *make_temp(const char *suffix)
     snprintf(path, sizeof (path), "%s/fcc-examine-XXXXXX%s", dir && *dir ? dir : "/tmp", suffix);
     int fd = mkstemps(path, strlen(suffix));
     if (fd < 0) {
-        fatal("cannot create temporary file: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot create temporary file: %s", strerror(errno));
     }
     close(fd);
     return strdup(path);
@@ -469,7 +459,7 @@ static void preprocess(const char *output)
     ssize_t       n = readlink("/proc/self/exe", dir, sizeof (dir) - 1);
 
     if (n <= 0) {
-        fatal("cannot find own executable: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot find own executable: %s", strerror(errno));
     }
     dir[n] = '\0';
     *strrchr(dir, '/') = '\0';
@@ -489,7 +479,7 @@ static void preprocess(const char *output)
     vector_push_back(cmd, NULL);
 
     execv(fcc, cmd.data);
-    fatal("cannot execute `%s`: %s", fcc, strerror(errno));
+    weak_driver_fatal(prog, "cannot execute `%s`: %s", fcc, strerror(errno));
 }
 
 /* Returns wait status. Output of the child goes to `log`. */
@@ -501,7 +491,7 @@ static int run_child(FILE *log, void (*fn)(const char *, const char *), const ch
     fflush(NULL);
     pid = fork();
     if (pid < 0) {
-        fatal("fork(): %s", strerror(errno));
+        weak_driver_fatal(prog, "fork(): %s", strerror(errno));
     }
     if (pid == 0) {
         dup2(fileno(log), STDOUT_FILENO);
@@ -511,7 +501,7 @@ static int run_child(FILE *log, void (*fn)(const char *, const char *), const ch
     }
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) {
-            fatal("waitpid(): %s", strerror(errno));
+            weak_driver_fatal(prog, "waitpid(): %s", strerror(errno));
         }
     }
     return status;
@@ -532,7 +522,7 @@ static bool compile()
 
     stage_file = tmpfile();
     if (!log || !stage_file) {
-        fatal("cannot create temporary file: %s", strerror(errno));
+        weak_driver_fatal(prog, "cannot create temporary file: %s", strerror(errno));
     }
 
     examine_source();
@@ -624,7 +614,7 @@ static void term_init()
     struct sigaction sa;
 
     if (tcgetattr(STDIN_FILENO, &term_orig) < 0) {
-        fatal("tcgetattr(): %s", strerror(errno));
+        weak_driver_fatal(prog, "tcgetattr(): %s", strerror(errno));
     }
     raw = term_orig;
     /* Ctrl-C is read as a key, so terminal is always restored. */
@@ -971,7 +961,7 @@ static void parse_options(int argc, char *argv[])
         }
         if (arg[0] != '-') {
             if (opts.source) {
-                fatal("only one file can be examined, got `%s` and `%s`", opts.source, arg);
+                weak_driver_fatal(prog, "only one file can be examined, got `%s` and `%s`", opts.source, arg);
             }
             opts.source = arg;
         }

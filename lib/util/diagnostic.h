@@ -80,4 +80,8 @@ void weak_compile_error(uint32_t line_no, uint32_t col_no, const char *fmt, ...)
 /** \brief Emit compile warning according to \ref weak_diagnostic_streams rule. */
 void weak_compile_warn (uint32_t line_no, uint32_t col_no, const char *fmt, ...);
 
+noreturn
+void weak_driver_fatal  (const char *prog, const char *fmt, ...);
+void weak_driver_warning(const char *prog, const char *fmt, ...);
+
 #endif // WEAK_COMPILER_UTIL_DIAGNOSTICS_H
