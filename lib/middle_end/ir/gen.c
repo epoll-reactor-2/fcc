@@ -1328,8 +1328,6 @@ static void visit_break(unused struct ast_break *ast)
     insert(ir);
 }
 
-static uint64_t next_instr_idx();
-
 static void visit_goto(struct ast_goto *ast)
 {
     struct ir_gen_label g = {
@@ -1361,8 +1359,9 @@ static void resolve_gotos()
                 found = 1;
             }
         }
-        if (!found)
+        if (!found) {
             weak_unreachable("Label `%s` is not defined", g->name);
+        }
     }
 }
 
@@ -2194,8 +2193,9 @@ static void visit_array_decl(struct ast_array_decl *ast)
    address of element is base + index * sizeof (element). */
 static void visit_global_access(struct ir_gen_global *g, struct ast_compound *indices)
 {
-    if (indices->size != 1)
+    if (indices->size != 1) {
         weak_unreachable("Multidimensional access to `%s` is not supported", g->sym);
+    }
 
     uint64_t base_idx = emit_global_addr(g);
     /* Array is the address of the elements, pointer holds it. */

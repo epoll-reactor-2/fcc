@@ -5,6 +5,7 @@
  */
 
 #include "util/diagnostic.h"
+#include "util/alloc.h"
 #include "util/lexical.h"
 #include "util/compiler.h"
 #include <stdarg.h>
@@ -46,25 +47,29 @@ void weak_diag_set_config(struct diag_config *new_config)
 
 const char *weak_intern_filename(const char *filename)
 {
-    if (!filename)
+    if (!filename) {
         return NULL;
+    }
 
     /* AST nodes keep interned names, this is called for each of
        them. Names are compared only if the pointer is not known. */
-    if (filename == active_filename)
+    if (filename == active_filename) {
         return active_filename;
+    }
 
-    for (uint64_t i = 0; i < interned_count; ++i)
-        if (interned[i] == filename)
+    for (uint64_t i = 0; i < interned_count; ++i) {
+        if (interned[i] == filename) {
             return interned[i];
+        }
+    }
 
-    for (uint64_t i = 0; i < interned_count; ++i)
-        if (!strcmp(interned[i], filename))
+    for (uint64_t i = 0; i < interned_count; ++i) {
+        if (!strcmp(interned[i], filename)) {
             return interned[i];
+        }
+    }
 
-    char **grown = realloc(interned, (interned_count + 1) * sizeof (char *));
-    if (!grown)
-        return NULL;
+    char **grown = weak_realloc(interned, (interned_count + 1) * sizeof (char *));
     interned = grown;
     interned[interned_count] = strdup(filename);
     return interned[interned_count++];
@@ -89,17 +94,21 @@ void weak_set_source_stream(FILE *stream)
 /* Stream to read source lines of active file from. */
 static FILE *source_stream()
 {
-    if (active_filename == stream_filename)
+    if (active_filename == stream_filename) {
         return active_stream;
+    }
 
-    if (!active_filename)
+    if (!active_filename) {
         return NULL;
+    }
 
-    if (active_filename == cached_filename)
+    if (active_filename == cached_filename) {
         return cached_stream;
+    }
 
-    if (cached_stream)
+    if (cached_stream) {
         fclose(cached_stream);
+    }
 
     cached_filename = active_filename;
     cached_stream   = fopen(active_filename, "r");
@@ -117,8 +126,9 @@ static noreturn void weak_terminate_compilation()
 really_inline static void replace_newline(char *buf)
 {
     while (*buf) {
-        if (*buf == '\n')
+        if (*buf == '\n') {
             *buf = ' ';
+        }
         ++buf;
     }
 }
@@ -155,8 +165,9 @@ static bool print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
     uint64_t curr_line_no =  1;
     char     buf[4096]    = {0};
 
-    for (uint64_t i = 1; i < start && fgets(buf, sizeof (buf), stream) != NULL; ++i)
+    for (uint64_t i = 1; i < start && fgets(buf, sizeof (buf), stream) != NULL; ++i) {
         ++curr_line_no;
+    }
 
     char     report[16384] = {0};
     uint64_t w             =  0;
@@ -165,8 +176,9 @@ static bool print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
     char *msg_color = is_error ? color_red : color_yellow;
     char *line_color = color_purple;
 
-    if (active_filename)
+    if (active_filename) {
         w += sprintf(report + w, "%s%s:%lu:%lu:%s\n", msg_color, active_filename, line_no, col_no, color_end);
+    }
 
 #define DO() \
         { replace_newline(buf); \
@@ -198,8 +210,9 @@ static bool print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
     for (uint64_t i = line_no + 1; i <= line_no + range && GET() != NULL; ++i)
         DO()
 
-    if (found)
+    if (found) {
         flush(report, is_error);
+    }
     return found;
 
 #undef GET
@@ -211,8 +224,9 @@ static bool print_file_range(FILE *stream, uint64_t line_no, uint64_t col_no, ch
 
 static void weak_compile_diag(uint32_t line_no, uint32_t col_no, const char *fmt, va_list args, bool is_error)
 {
-    if (!is_error && config.ignore_warns)
+    if (!is_error && config.ignore_warns) {
         return;
+    }
 
     FILE *stream = is_error
         ? (diag_error_memstream ?: stderr)
