@@ -9,6 +9,7 @@
 #include "middle_end/ir/meta.h"
 #include "util/unreachable.h"
 #include <assert.h>
+#include <ctype.h>
 #include <stdio.h>
 
 /**********************************************
@@ -338,20 +339,39 @@ static void ir_dump_global(FILE *mem, struct ir_global *g)
 
     if (g->data) {
         fprintf(mem, " =");
-        for (uint64_t b = 0; b < g->size; ++b) {
-            bool reloc = 0;
-            for (uint64_t r = 0; r < g->relocs_count; ++r) {
-                if (g->relocs[r].off == b) {
-                    fprintf(mem, " &%s", g->relocs[r].sym);
-                    if (g->relocs[r].addend)
-                        fprintf(mem, " + %ld", (long) g->relocs[r].addend);
-                    b += 7;
-                    reloc = 1;
-                    break;
+
+        bool string = !!strstr(g->name, ".L.str");
+
+        if (string) {
+            fputs(" \"", mem);
+            for (uint64_t b = 0; b < g->size; ++b) {
+                char c = g->data[b];
+                if (c == '\n') {
+                    fputs("\\n", mem);
+                } else {
+                    if (c != '\0') {
+                        fputc(g->data[b], mem);
+                    }
                 }
             }
-            if (!reloc)
-                fprintf(mem, " %02x", g->data[b]);
+            fputc('"', mem);
+        } else {
+            for (uint64_t b = 0; b < g->size; ++b) {
+                bool reloc = 0;
+                for (uint64_t r = 0; r < g->relocs_count; ++r) {
+                    if (g->relocs[r].off == b) {
+                        fprintf(mem, " &%s", g->relocs[r].sym);
+                        if (g->relocs[r].addend)
+                            fprintf(mem, " + %ld", (long) g->relocs[r].addend);
+                        b += 7;
+                        reloc = 1;
+                        break;
+                    }
+                }
+                if (!reloc) {
+                    fprintf(mem, " %02x", g->data[b]);
+                }
+            }
         }
     }
     fputc('\n', mem);

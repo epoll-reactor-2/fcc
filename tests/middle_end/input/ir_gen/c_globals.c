@@ -2,13 +2,13 @@
 //global big[8] static = 00 5e d0 b2 00 00 00 00
 //global table[16] = 01 00 00 00 fe ff ff ff 00 00 00 00 00 00 00 00
 //global names[16] = &.L.str.0 &.L.str.1
-//global .L.str.0[5] static const = 7a 65 72 6f 00
-//global .L.str.1[4] static const = 6f 6e 65 00
+//global .L.str.0[5] static const = "zero"
+//global .L.str.1[4] static const = "one"
 //global second[8] = &table + 4
 //global buf[3] static
 //global defined_elsewhere[0] extern
 //global next.calls.2[4] static = 00 00 00 00
-//global .L.str.3[8] static const = 6c 69 74 65 72 61 6c 00
+//global .L.str.3[8] static const = "literal"
 //fun next():
 //       0:   int * t0
 //       1:   t0 = &next.calls.2

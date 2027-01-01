@@ -1,4 +1,4 @@
-//global .L.str.0[4] static const = 61 62 63 00
+//global .L.str.0[4] static const = "abc"
 //fun main():
 //       0:   char * t0
 //       1:   t0 = &.L.str.0
