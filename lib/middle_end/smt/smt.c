@@ -422,6 +422,9 @@ static smt_term smt_input(struct smt_ctx *ctx, const struct ir_sym *sym)
 
     vector_foreach(ctx->inputs, i) {
         known |= vector_at(ctx->inputs, i) == key;
+        if (known) {
+            break;
+        }
     }
 
     if (!known) {
@@ -613,7 +616,7 @@ static smt_term smt_load(struct smt_ctx *ctx, const struct smt_state *st, const 
     struct smt_type t    = smt_type_of(ctx, sym);
     bool            zext = data_type_is_unsigned(t.dt);
 
-    return smt_bv(ctx, "((_ %s %d) %s)", zext ? "zero_extend" : "sign_extend", 64 - 8 * bytes, v);
+    return smt_bv(ctx, "((_ %s %d) %s)", zext ? "zero_extend" : "sign_extend", 64 - (8 * bytes), v);
 }
 
 static bool smt_store_mem(struct smt_ctx *ctx, struct smt_state *st, const struct ir_sym *sym, smt_term v)
@@ -629,7 +632,7 @@ static bool smt_store_mem(struct smt_ctx *ctx, struct smt_state *st, const struc
 
     for (int i = 0; i < bytes; ++i) {
         st->mem = smt_mem(ctx, "(store %s (bvadd %s #x%016x) ((_ extract %d %d) %s))",
-            st->mem ? st->mem : "mem0", addr, i, 8 * i + 7, 8 * i, v);
+            st->mem ? st->mem : "mem0", addr, i, (8 * i) + 7, 8 * i, v);
     }
 
     return 1;
@@ -785,46 +788,33 @@ static smt_term smt_eval_call(struct smt_ctx *ctx, struct smt_state *st, struct 
     return smt_bv(ctx, "(|call-ret| %s)", st->trace);
 }
 
-static smt_term smt_eval_bin(struct smt_ctx *ctx, struct smt_state *st, struct ir_bin *bin)
+static smt_term smt_eval_bin_f(struct smt_ctx *ctx, struct ir_bin *bin, smt_term l, smt_term r)
 {
-    smt_term l = smt_eval(ctx, st, bin->lhs);
-    smt_term r = smt_eval(ctx, st, bin->rhs);
-    smt_term z = SMT_ZERO;
-    bool     u = smt_is_unsigned(ctx, bin->lhs) || smt_is_unsigned(ctx, bin->rhs);
-    bool     fl = smt_is_float(ctx, bin->lhs) || smt_is_float(ctx, bin->rhs);
+    const char *op = NULL;
 
-    if (!l || !r) {
-        return NULL;
-    }
-
-    /* IEEE-754 single precision, rounded to nearest, as SSE does.
-       Comparisons yield a 0/1 integer. No float traps. */
-    if (fl) {
-        const char *op = NULL;
-
-        l = smt_float_operand(ctx, bin->lhs, l);
-        r = smt_float_operand(ctx, bin->rhs, r);
+    l = smt_float_operand(ctx, bin->lhs, l);
+    r = smt_float_operand(ctx, bin->rhs, r);
 
 #define FCMP(fmt, ...) smt_bv(ctx, "(ite " fmt " " SMT_ONE " " SMT_ZERO ")", __VA_ARGS__)
 #define TRUE_F "(not (fp.eq %s (_ +zero 8 24)))"
 
-        switch (bin->op) {
-        case TOK_PLUS:  op = "fp.add"; break;
-        case TOK_MINUS: op = "fp.sub"; break;
-        case TOK_STAR:  op = "fp.mul"; break;
-        case TOK_SLASH: op = "fp.div"; break;
-        case TOK_EQ:    return FCMP("(fp.eq %s %s)", l, r);
-        case TOK_NEQ:   return FCMP("(not (fp.eq %s %s))", l, r);
-        case TOK_LT:    return FCMP("(fp.lt %s %s)", l, r);
-        case TOK_LE:    return FCMP("(fp.leq %s %s)", l, r);
-        case TOK_GT:    return FCMP("(fp.gt %s %s)", l, r);
-        case TOK_GE:    return FCMP("(fp.geq %s %s)", l, r);
-        case TOK_AND:   return FCMP("(and " TRUE_F " " TRUE_F ")", l, r);
-        case TOK_OR:    return FCMP("(or " TRUE_F " " TRUE_F ")", l, r);
-        default:
-            smt_unsupported(ctx, smt_fmt(ctx, "float operator %d", bin->op));
-            return NULL;
-        }
+    switch (bin->op) {
+    case TOK_PLUS:  op = "fp.add"; break;
+    case TOK_MINUS: op = "fp.sub"; break;
+    case TOK_STAR:  op = "fp.mul"; break;
+    case TOK_SLASH: op = "fp.div"; break;
+    case TOK_EQ:    return FCMP("(fp.eq %s %s)", l, r);
+    case TOK_NEQ:   return FCMP("(not (fp.eq %s %s))", l, r);
+    case TOK_LT:    return FCMP("(fp.lt %s %s)", l, r);
+    case TOK_LE:    return FCMP("(fp.leq %s %s)", l, r);
+    case TOK_GT:    return FCMP("(fp.gt %s %s)", l, r);
+    case TOK_GE:    return FCMP("(fp.geq %s %s)", l, r);
+    case TOK_AND:   return FCMP("(and " TRUE_F " " TRUE_F ")", l, r);
+    case TOK_OR:    return FCMP("(or " TRUE_F " " TRUE_F ")", l, r);
+    default:
+        smt_unsupported(ctx, smt_fmt(ctx, "float operator %d", bin->op));
+        return NULL;
+    }
 
 #undef FCMP
 #undef TRUE_F
@@ -832,7 +822,12 @@ static smt_term smt_eval_bin(struct smt_ctx *ctx, struct smt_state *st, struct i
         smt_term res = smt_def(ctx, "(_ FloatingPoint 8 24)", "(%s RNE %s %s)", op, l, r);
 
         return smt_bv(ctx, "((_ zero_extend 32) (ite (fp.isNaN %s) " SMT_NAN " (fp.to_ieee_bv %s)))", res, res);
-    }
+}
+
+static smt_term smt_eval_bin_i(struct smt_ctx *ctx, struct smt_state *st, struct ir_bin *bin, smt_term l, smt_term r)
+{
+    smt_term z = SMT_ZERO;
+    bool     u = smt_is_unsigned(ctx, bin->lhs) || smt_is_unsigned(ctx, bin->rhs);
 
 #define ARITH(op) smt_bv(ctx, "(" op " %s %s)", l, r)
 #define CMP(op)   smt_bv(ctx, "(ite (" op " %s %s) " SMT_ONE " " SMT_ZERO ")", l, r)
@@ -845,8 +840,11 @@ static smt_term smt_eval_bin(struct smt_ctx *ctx, struct smt_state *st, struct i
 
         if (es > 1) {
             r = smt_bv(ctx, "(bvmul %s #x%016x)", r, es);
-        } else if ((es = smt_array_elem_size(ctx, bin->rhs)) > 1) {
-            l = smt_bv(ctx, "(bvmul %s #x%016x)", l, es);
+        } else {
+            es = smt_array_elem_size(ctx, bin->rhs);
+            if (es > 1) {
+                l = smt_bv(ctx, "(bvmul %s #x%016x)", l, es);
+            }
         }
         return bin->op == TOK_PLUS ? ARITH("bvadd") : ARITH("bvsub");
     }
@@ -885,6 +883,26 @@ static smt_term smt_eval_bin(struct smt_ctx *ctx, struct smt_state *st, struct i
 
 #undef ARITH
 #undef CMP
+
+}
+
+static smt_term smt_eval_bin(struct smt_ctx *ctx, struct smt_state *st, struct ir_bin *bin)
+{
+    smt_term l = smt_eval(ctx, st, bin->lhs);
+    smt_term r = smt_eval(ctx, st, bin->rhs);
+    bool     fl = smt_is_float(ctx, bin->lhs) || smt_is_float(ctx, bin->rhs);
+
+    if (!l || !r) {
+        return NULL;
+    }
+
+    /* IEEE-754 single precision, rounded to nearest, as SSE does.
+       Comparisons yield a 0/1 integer. No float traps. */
+    if (fl) {
+        return smt_eval_bin_f(ctx, bin, l, r);
+    }
+
+    return smt_eval_bin_i(ctx, st, bin, l, r);
 }
 
 static smt_term smt_eval(struct smt_ctx *ctx, struct smt_state *st, struct ir_node *ir)
@@ -1364,7 +1382,7 @@ static struct smt_query smt_query_init(const struct smt_model *a, const struct s
     return q;
 }
 
-static void smt_sanitize(char *s)
+static void smt_name_to_path(char *s)
 {
     char *out = s;
 
@@ -1624,7 +1642,7 @@ static enum smt_result smt_solve(struct smt_query *q, const char *what, const ch
 
     if (smt_dir[0]) {
         snprintf(base, sizeof (base), "%04lu_%s_%s", smt_query_no++, q->name, what);
-        smt_sanitize(base);
+        smt_name_to_path(base);
         snprintf(path, sizeof (path), "%s/%s.smt2", smt_dir, base);
     } else {
         const char *t  = getenv("TMPDIR");
@@ -1701,11 +1719,19 @@ static enum smt_result smt_solve(struct smt_query *q, const char *what, const ch
     none, find out how much of the inputs that covers. */
 static enum smt_result smt_check(struct smt_query *q)
 {
-    char  a_trap[SMT_TERM_SIZE], a_cut[SMT_TERM_SIZE], a_ret[SMT_TERM_SIZE];
-    char  b_trap[SMT_TERM_SIZE], b_cut[SMT_TERM_SIZE], b_ret[SMT_TERM_SIZE];
+    char  a_trap[SMT_TERM_SIZE];
+    char  a_cut[SMT_TERM_SIZE];
+    char  a_ret[SMT_TERM_SIZE];
+    char  b_trap[SMT_TERM_SIZE];
+    char  b_cut[SMT_TERM_SIZE];
+    char  b_ret[SMT_TERM_SIZE];
     char  goal[768];
-    char  a_tr[SMT_TERM_SIZE], b_tr[SMT_TERM_SIZE], calls[64] = "";
-    char  a_mem[SMT_TERM_SIZE], b_mem[SMT_TERM_SIZE], mem[64] = "";
+    char  a_tr[SMT_TERM_SIZE];
+    char  b_tr[SMT_TERM_SIZE];
+    char  calls[64] = "";
+    char  a_mem[SMT_TERM_SIZE];
+    char  b_mem[SMT_TERM_SIZE];
+    char  mem[64] = "";
 
     smt_side_term(a_trap, q->a->trap, 'a');
     smt_side_term(a_cut,  q->a->cut,  'a');
